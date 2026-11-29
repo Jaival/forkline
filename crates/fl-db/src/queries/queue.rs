@@ -1,9 +1,12 @@
 //! Work queue: the grouped list behind Inbox, Pull requests, Issues and
 //! Review requests. See `fl_types::queue`.
 
-use fl_types::{CheckState, IssueState, Page, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow, RowReason};
+use fl_types::{
+    BatchPr, CheckState, IssueId, IssueState, MergeMethod, Page, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow,
+    RepoId, RowReason,
+};
 use rusqlite::types::Value;
-use rusqlite::{Connection, Row, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, Row, params_from_iter};
 
 /// Inbox group as an integer: the index of the group in `QueueGroup::ALL`.
 const INBOX_RANK: &str = "CASE n.reason WHEN 'review_requested' THEN 0 \
@@ -263,4 +266,74 @@ pub fn inbox_keys(
         sql.push_str(" AND i.state IN ('closed', 'merged')");
     }
     conn.prepare(&sql)?.query_map(params_from_iter(args), |r| r.get(0))?.collect()
+}
+
+/// Home only: the PRs of "Waiting on me" (under `q` and `cond`) that Merge
+/// all green looks at: opened by a GitHub App on a repo the viewer owns or
+/// is a member of. Whether each one is green is `merge_batch`'s job.
+pub fn merge_candidates(conn: &Connection, q: &QueueQuery, cond: Option<&Cond>) -> rusqlite::Result<Vec<IssueId>> {
+    debug_assert_eq!(q.kind, QueueKind::Home);
+    let (from_where, args) = from_where(q, cond, true);
+    let waiting = QueueGroup::ALL.iter().position(|g| *g == QueueGroup::WaitingOnMe).unwrap_or_default();
+    let sql = format!(
+        "SELECT i.id FROM {from_where} AND ({}) = {waiting} AND i.is_pr = 1 \
+         AND u.avatar_url LIKE '%/in/%' AND (r.owner = {VIEWER} COLLATE NOCASE OR r.member = 1) \
+         ORDER BY r.owner, r.name, i.number",
+        home_rank()
+    );
+    conn.prepare(&sql)?.query_map(params_from_iter(args), |r| r.get(0))?.collect()
+}
+
+/// The PRs `ids` with the first reason each one cannot be merged in a batch
+/// now, from cached data (D7 in `docs/design/g4-plan.md`). Ordered by repo,
+/// then number (oldest first); ids that are not cached PRs are left out.
+pub fn merge_batch(conn: &Connection, ids: &[IssueId]) -> rusqlite::Result<Vec<BatchPr>> {
+    let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
+    conn.prepare_cached(
+        "SELECT i.id, i.repo_id, r.owner || '/' || r.name, i.number, i.title, u.login,
+           CASE
+             WHEN i.state = 'merged' THEN 'Merged'
+             WHEN i.state <> 'open' THEN 'Closed'
+             WHEN COALESCE(d.is_draft, 0) = 1 THEN 'Draft'
+             WHEN d.check_state IS NULL THEN 'No checks'
+             WHEN d.check_state = 'PENDING' THEN 'Checks pending'
+             WHEN d.check_state <> 'SUCCESS' THEN 'Checks failed'
+             WHEN d.mergeable = 'CONFLICTING' THEN 'Has conflicts'
+             WHEN COALESCE(d.mergeable, '') <> 'MERGEABLE' THEN 'Mergeability unknown'
+             WHEN d.review_decision = 'CHANGES_REQUESTED' THEN 'Changes requested'
+             WHEN EXISTS (SELECT 1 FROM pending_fields p WHERE p.table_name = 'issues' AND p.row_id = i.id)
+               THEN 'A change is waiting to sync'
+           END
+         FROM issues i JOIN repos r ON r.id = i.repo_id
+         LEFT JOIN users u ON u.id = i.author_id
+         LEFT JOIN pr_details d ON d.issue_id = i.id
+         WHERE i.is_pr = 1 AND i.id IN (SELECT value FROM json_each(?1))
+         ORDER BY r.owner, r.name, i.number",
+    )?
+    .query_map([ids], |r| {
+        Ok(BatchPr {
+            issue_id: r.get(0)?,
+            repo_id: r.get(1)?,
+            repo: r.get(2)?,
+            number: r.get(3)?,
+            title: r.get(4)?,
+            author: r.get(5)?,
+            blocker: r.get(6)?,
+        })
+    })?
+    .collect()
+}
+
+/// The batch's default merge method: the one most of `repos` used last,
+/// else a merge commit (GitHub's default).
+pub fn batch_method(conn: &Connection, repos: &[RepoId]) -> rusqlite::Result<MergeMethod> {
+    let repos = serde_json::to_string(repos).unwrap_or_else(|_| "[]".into());
+    let method: Option<String> = conn
+        .prepare_cached(
+            "SELECT method FROM repo_merge_methods WHERE repo_id IN (SELECT value FROM json_each(?1))
+             GROUP BY method ORDER BY count(*) DESC, method LIMIT 1",
+        )?
+        .query_row([repos], |r| r.get(0))
+        .optional()?;
+    Ok(method.as_deref().and_then(MergeMethod::parse).unwrap_or(MergeMethod::Merge))
 }

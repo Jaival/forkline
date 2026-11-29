@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 
 use crate::appearance::{Appearance, AppearanceEvent};
+use crate::merge_batch::{MergeBatch, MergeBatchEvent};
 use crate::drafts::{self, Drafts};
 use crate::footer::{Footer, FooterEvent};
 use crate::palette::{Palette, PaletteEvent, Run};
@@ -66,6 +67,12 @@ pub struct SetViewRef(pub ViewRef);
 #[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
 #[action(namespace = forkline, no_json)]
 pub struct RemoveTab(pub gpui_kit::EntityId);
+
+/// Show the "Merge all green" dialog for these PRs (Home's "Waiting on me"
+/// header sends it).
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = forkline, no_json)]
+pub struct OpenMergeBatch(pub Vec<fl_types::IssueId>);
 
 /// Settings key of the saved dock layout. Not `ui_layout`: that row was the
 /// removed Tauri app's layout.
@@ -113,12 +120,17 @@ pub struct Workspace {
     appearance: Option<Entity<Appearance>>,
     appearance_return: Option<FocusHandle>,
     _appearance_subscription: Option<Subscription>,
+    /// The "Merge all green" dialog, while open, and the focus it came from.
+    merge_batch: Option<Entity<MergeBatch>>,
+    merge_batch_return: Option<FocusHandle>,
+    _merge_batch_subscription: Option<Subscription>,
     /// `--open-menu`: menus shown at launch for screenshots.
     menu_preview: Vec<Entity<PopupMenu>>,
     /// The palette and dialogs as drawn, kept while they animate out.
     palette_exit: motion::Exiting<Palette>,
     sign_in_exit: motion::Exiting<SignIn>,
     appearance_exit: motion::Exiting<Appearance>,
+    merge_batch_exit: motion::Exiting<MergeBatch>,
     _save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -198,10 +210,14 @@ impl Workspace {
             appearance: None,
             appearance_return: None,
             _appearance_subscription: None,
+            merge_batch: None,
+            merge_batch_return: None,
+            _merge_batch_subscription: None,
             menu_preview: Vec::new(),
             palette_exit: Default::default(),
             sign_in_exit: Default::default(),
             appearance_exit: Default::default(),
+            merge_batch_exit: Default::default(),
             _save_task: None,
             _subscriptions: subscriptions,
         };
@@ -462,6 +478,44 @@ impl Workspace {
     /// The open "Appearance…" dialog, if any.
     pub(crate) fn appearance(&self) -> Option<&Entity<Appearance>> {
         self.appearance.as_ref()
+    }
+
+    fn on_open_merge_batch(&mut self, action: &OpenMergeBatch, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_merge_batch(action.0.clone(), window, cx);
+    }
+
+    /// Show the "Merge all green" dialog for `ids`.
+    pub(crate) fn open_merge_batch(&mut self, ids: Vec<fl_types::IssueId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.merge_batch.is_some() || self.sign_in.is_some() || self.appearance.is_some() {
+            return;
+        }
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
+        self.merge_batch_return = window.focused(cx);
+        let dialog = cx.new(|cx| MergeBatch::new(ids, window, cx));
+        self._merge_batch_subscription =
+            Some(cx.subscribe_in(&dialog, window, |this, _, _: &MergeBatchEvent, window, cx| {
+                this.merge_batch = None;
+                this._merge_batch_subscription = None;
+                match this.merge_batch_return.take() {
+                    Some(focus) => window.focus(&focus, cx),
+                    None => {
+                        if let Some((_, id)) = this.focused_group(window, cx) {
+                            this.focus_panel(id, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }));
+        self.merge_batch = Some(dialog);
+        cx.notify();
+    }
+
+    /// The open "Merge all green" dialog, if any.
+    #[cfg(test)]
+    pub(crate) fn merge_batch(&self) -> Option<&Entity<MergeBatch>> {
+        self.merge_batch.as_ref()
     }
 
     fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -828,6 +882,7 @@ impl Render for Workspace {
         let palette = self.palette_exit.sample("palette", self.palette.as_ref(), motion::MENU, window, cx);
         let sign_in = self.sign_in_exit.sample("sign-in", self.sign_in.as_ref(), motion::DIALOG, window, cx);
         let appearance = self.appearance_exit.sample("appearance", self.appearance.as_ref(), motion::DIALOG, window, cx);
+        let merge_batch = self.merge_batch_exit.sample("merge-batch", self.merge_batch.as_ref(), motion::DIALOG, window, cx);
         v_flex()
             .id("workspace")
             .key_context("Workspace")
@@ -844,6 +899,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_sign_out))
             .on_action(cx.listener(Self::on_toggle_open_home))
             .on_action(cx.listener(Self::on_open_appearance))
+            .on_action(cx.listener(Self::on_open_merge_batch))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_prev_tab))
             .on_action(cx.listener(Self::on_toggle_sidebar))
@@ -908,6 +964,29 @@ impl Render for Workspace {
                         .flex()
                         .justify_center()
                         .pt(px(120.))
+                        .child(motion::surface(
+                            div().relative().child(dialog).when(!live, |d| d.child(motion::shield())),
+                            t,
+                            12.,
+                        )),
+                )
+                .with_priority(2)
+            }))
+            .children(merge_batch.map(|(dialog, t, live)| {
+                // Modal like sign-in: the backdrop takes clicks but does not close it.
+                let backdrop = cx.palette().backdrop;
+                deferred(
+                    div()
+                        .id("merge-batch-backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .when(live, |d| d.occlude())
+                        .bg(backdrop.opacity(backdrop.a * t))
+                        .flex()
+                        .justify_center()
+                        .pt(px(96.))
                         .child(motion::surface(
                             div().relative().child(dialog).when(!live, |d| d.child(motion::shield())),
                             t,

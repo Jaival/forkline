@@ -867,3 +867,26 @@ fn rfc3339(t: i64) -> String {
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs % 3600 / 60, secs % 60)
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refresh_fetches_items_even_when_github_updated_at_did_not_move() {
+    let env = common::env().await;
+    // Cached and as new as GitHub's copy: a search pass would skip it.
+    env.db.write(|c| c.execute_batch("UPDATE issues SET updated_at = 1704067200 WHERE id = 1")).unwrap();
+    let mut node = issue_node(1, 1, "2024-01-01T00:00:00Z");
+    node["id"] = json!("I1");
+    node["__typename"] = json!("Issue");
+    node["repository"] = json!({ "databaseId": 1 });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("nodes(ids:$ids)"))
+        .and(body_string_contains("\"ids\":[\"I1\"]"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "nodes": [node] } })))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+
+    env.engine.refresh(vec![1]).await.unwrap();
+    assert_eq!(env.q::<String>("SELECT title FROM issues WHERE id = 1"), "Title 1");
+    assert!(env.emitted.lock().unwrap().iter().any(|s| s == "pr"));
+}

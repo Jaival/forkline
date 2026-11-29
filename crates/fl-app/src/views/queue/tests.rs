@@ -678,3 +678,30 @@ fn switching_theme_keeps_the_selection(cx: &mut TestAppContext) {
     });
     assert_eq!(selected(cx, &queue), before);
 }
+
+#[gpui_kit::test]
+fn home_offers_merge_all_green_for_green_bot_prs(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    // PR 3 waits on checks: not counted.
+    let seed = format!(
+        "{} INSERT INTO issues(id,node_id,repo_id,number,is_pr,state,title,author_id,created_at,updated_at) VALUES
+           (3,'P3',1,3,1,'open','Bump c',3,0,30);
+         INSERT INTO pr_details(issue_id,base_ref,head_ref,base_oid,head_oid,check_state,mergeable) VALUES
+           (3,'m','h','b','h3','PENDING','MERGEABLE');",
+        crate::merge_batch::tests::SEED
+    );
+    let (handle, ws) = crate::test_support::start_on(cx, dir.path(), &seed, ViewRef::Home);
+    let queue = queue_of(cx, handle, &ws);
+    assert_eq!(cx.read(|cx| queue.read(cx).green().to_vec()), vec![1, 2]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("queue-merge-green", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let dialog = cx.read(|cx| ws.read(cx).merge_batch().cloned()).expect("the dialog opens");
+    assert_eq!(cx.read(|cx| dialog.read(cx).rows().len()), 2);
+    // Nothing is sent before Confirm.
+    assert_eq!(crate::test_support::query_i64(cx, "SELECT count(*) FROM action_queue"), 0);
+}
