@@ -182,6 +182,23 @@ impl Engine {
         Ok(done)
     }
 
+    /// How far the actions `ids` (one `enqueue_all`) have got.
+    pub async fn progress(&self, ids: Vec<ActionId>) -> Result<queue::Progress> {
+        read(&self.db, move |c| Ok(queue::progress(c, &ids)?)).await
+    }
+
+    /// Fetch the cached issues and PRs `ids` from GitHub now (e.g. before a
+    /// batch merge, so its rules see fresh checks and mergeability).
+    pub async fn refresh(&self, ids: Vec<i64>) -> Result<()> {
+        let token = self.token().ok_or(Error::Unauthorized)?;
+        let result = sync::refresh(&self.gh, &token, &self.db, &ids).await;
+        if let Err(e) = &result {
+            self.note_github_error(e);
+        }
+        self.emit(&["issues", "pr"]);
+        result
+    }
+
     /// Retry every failed action. Those that cannot be queued again stay
     /// failed; the error says how many.
     pub async fn retry_all(&self) -> Result<()> {

@@ -248,3 +248,17 @@ pub struct QueueRow {
     #[serde(default)]
     pub bot: bool,
 }
+
+/// One pull request of Home's "Merge all green" batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchPr {
+    pub issue_id: IssueId,
+    pub repo_id: RepoId,
+    /// `owner/name`.
+    pub repo: String,
+    pub number: i64,
+    pub title: String,
+    pub author: Option<String>,
+    /// Why the PR cannot go in the batch now (`None`: it is green).
+    pub blocker: Option<String>,
+}

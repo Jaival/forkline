@@ -76,6 +76,35 @@ impl Batch {
     }
 }
 
+/// Where the actions of one batch are: still queued, or failed for good.
+/// An id in neither went through (or the user discarded it).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub pending: usize,
+    pub failed: usize,
+    pub first_error: Option<String>,
+}
+
+pub fn progress(conn: &Connection, ids: &[ActionId]) -> rusqlite::Result<Progress> {
+    let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
+    let mut out = Progress::default();
+    let mut stmt = conn.prepare_cached(
+        "SELECT state, last_error FROM action_queue WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY id",
+    )?;
+    let mut rows = stmt.query([ids])?;
+    while let Some(r) = rows.next()? {
+        if r.get::<_, String>(0)? == "failed" {
+            out.failed += 1;
+            if out.first_error.is_none() {
+                out.first_error = r.get(1)?;
+            }
+        } else {
+            out.pending += 1;
+        }
+    }
+    Ok(out)
+}
+
 pub fn scopes(action: &Action) -> &'static [&'static str] {
     match action {
         Action::NotificationRead { .. } | Action::NotificationDone { .. } => &["inbox", "sync"],

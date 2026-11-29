@@ -2140,5 +2140,27 @@ Plan and decisions: `docs/design/g4-plan.md` (D1-D14, agreed; this settles
 - Bench setup that works: `fl-fake --data-dir <seed>`, copy the seed per
   run, `fl-bench gpui --app <exe> --data-dir <copy>`, run from the repo
   root (budgets path is relative). An empty data dir hangs the bench.
-- Next: step 3 (new since last view, D4-D6), step 4 (batch merge,
-  D7-D13), step 5 (frame-rate gap, half a day, D14).
+- Step 3 (`g4-new-since`, PR #21): "New since your last view" divider
+  and Commits / Checks tab dots. Merged with #20 on 2026-11-28.
+- Step 4 (`g4-batch-merge`): "Merge all green (N)" on Home's "Waiting on
+  me" header (D7-D13).
+  - Rules in SQL: `fl_db::queries::queue::merge_candidates` (bot author,
+    viewer's or member repo, in "Waiting on me" under the Home filter) and
+    `merge_batch` (first blocker per PR, or none = green). Default method:
+    `queue::batch_method`.
+  - Dialog: `crates/fl-app/src/merge_batch.rs`, opened by the
+    `OpenMergeBatch(ids)` action, hosted by the workspace like sign-in.
+    On open it calls `Engine::refresh(ids)` (`sync::refresh`: the nodes
+    query without the `updatedAt` filter, since check and mergeability
+    changes do not move it) and reads the rules again; blocked PRs stay
+    greyed out with the reason. Confirm saves the method per repo and
+    calls `enqueue_all` with one `Action::Merge` per green PR.
+  - Result toast: a detached task polls `Engine::progress(ids)` every
+    second until no action of the batch is pending. A batch that stays
+    pending (offline, signed out) keeps polling until the app quits.
+  - Bench (3 runs each, alternated with the #21 build): every budget passes
+    except new run 1's launch (cold exe after the build; runs 2-3: 404,
+    392 ms). `open_home_ms` 15.6-16.9 vs 12.5-15.4 (the green query).
+  - Still to do: the first real use on the user's account (one batch of
+    2 dependabot PRs, checked on github.com), by the user.
+- Next: step 5 (frame-rate gap, half a day, D14).
