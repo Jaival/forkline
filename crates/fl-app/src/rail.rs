@@ -1,5 +1,5 @@
 //! The icon rail: the collapsed sidebar (`sidebar.rs`, Ctrl+B). Navigation,
-//! pinned repositories, the expand button, the theme menu and the account
+//! one menu for repositories (with the pinned ones), the expand button, the theme menu and the account
 //! avatar.
 
 use fl_types::RepoSummary;
@@ -10,7 +10,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Sizable as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _, Window, div, px,
 };
 
@@ -29,60 +29,80 @@ pub fn render(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let p = cx.palette();
-    let button = |id: &'static str, icon: IconName, tip: &str, selected: bool| {
-        let (bg, fg) = if selected { (p.selected, p.accent_text) } else { (p.surface.opacity(0.), p.text_muted) };
+    // Quiet at rest (faint, 16 px); the selected one gets the accent, a soft
+    // box and a bar on the rail's left edge.
+    let button = |id: &'static str, icon: IconName, tip: SharedString, selected: bool| {
+        let (bg, fg) = if selected { (p.accent_fill.opacity(0.16), p.accent_text) } else { (p.surface.opacity(0.), p.text_faint) };
         let style = ButtonCustomVariant::new(cx).color(bg).foreground(fg).hover(p.raised).active(p.raised);
         Button::new(id)
             .custom(style)
-            .with_size(px(RAIL_BUTTON))
+            .size(px(RAIL_BUTTON))
+            .justify_center()
             .rounded(px(8.))
-            .icon(gpui_kit::component::Icon::new(icon).with_size(px(18.)))
-            .tooltip(tip.to_string())
+            .child(gpui_kit::component::Icon::new(icon).with_size(px(16.)))
+            .tooltip(tip)
     };
-    let nav = |id: &'static str, view_ref: ViewRef| {
+    let slot = |selected: bool, button: gpui_kit::AnyElement| {
+        let inset = (RAIL_WIDTH - RAIL_BUTTON) / 2.;
+        div().relative().child(button).when(selected, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(-inset))
+                    .top(px((RAIL_BUTTON - 16.) / 2.))
+                    .w(px(3.))
+                    .h(px(16.))
+                    .rounded_r(px(2.))
+                    .bg(p.accent_fill),
+            )
+        })
+    };
+    let nav = |id: &'static str, view_ref: ViewRef, tip: SharedString| {
         let ws = ws.clone();
         // A filtered Pulls tab or a Search tab with a query still lights its button.
         let selected = active.is_some_and(|a| a.same_kind(&view_ref));
-        let btn = button(id, view_ref.icon(), &view_ref.title(), selected);
-        btn.on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.go_to(view_ref.clone(), window, cx)))
+        let btn = button(id, view_ref.icon(), tip, selected)
+            .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.go_to(view_ref.clone(), window, cx)));
+        slot(selected, btn.into_any_element())
     };
 
-    let home = nav("nav-home", ViewRef::Home);
-    let inbox = div().relative().child(nav("nav-inbox", ViewRef::Inbox)).when(inbox_unread > 0, |d| {
-        let count = if inbox_unread > 99 { "99+".to_owned() } else { inbox_unread.to_string() };
+    let home = nav("nav-home", ViewRef::Home, ViewRef::Home.title());
+    // Unread Inbox: a dot on the icon's corner; the count is in the tooltip.
+    let inbox_tip = match inbox_unread {
+        0 => ViewRef::Inbox.title(),
+        n => format!("{} ({n} unread)", ViewRef::Inbox.title()).into(),
+    };
+    let inbox = nav("nav-inbox", ViewRef::Inbox, inbox_tip).when(inbox_unread > 0, |d| {
         d.child(
             div()
                 .id("nav-inbox-count")
                 .absolute()
-                .top(px(1.))
-                .right(px(0.))
-                .min_w(px(15.))
-                .h(px(15.))
-                .px(px(3.))
+                .top(px(7.))
+                .right(px(7.))
+                .size(px(8.))
                 .rounded_full()
-                .border_2()
+                .border_1()
                 .border_color(p.surface)
-                .bg(p.accent_fill)
-                .text_color(p.on_accent)
-                .text_size(px(9.))
-                .line_height(px(11.))
-                .font_weight(FontWeight::BOLD)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(count),
+                .bg(p.accent_fill),
         )
     });
 
-    let pinned_button =
-        button("nav-pinned", IconName::Pin, "Pinned repositories", false).dropdown_menu(pinned_menu(ws, pinned));
+    // Repositories, Starred, Explore and the pinned repos share one button.
+    let repos_selected =
+        active.is_some_and(|a| matches!(a, ViewRef::Repos | ViewRef::Repo { .. } | ViewRef::Starred | ViewRef::Explore));
+    let repos = slot(
+        repos_selected,
+        button("nav-repos-menu", IconName::BookMarked, "Repositories".into(), repos_selected)
+            .dropdown_menu(repos_menu(ws, pinned))
+            .into_any_element(),
+    );
     let expand = {
         let ws = ws.clone();
-        button("nav-expand", IconName::PanelLeftOpen, "Expand sidebar (Ctrl+B)", false)
+        button("nav-expand", IconName::PanelLeftOpen, "Expand sidebar (Ctrl+B)".into(), false)
             .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.toggle_sidebar(window, cx)))
     };
     let theme_icon = if p.dark { IconName::Moon } else { IconName::Sun };
-    let theme_button = button("nav-theme", theme_icon, "Theme", false).dropdown_menu(theme_menu(ws));
+    let theme_button = button("nav-theme", theme_icon, "Theme".into(), false).dropdown_menu(theme_menu(ws));
 
     let account = login.map(|login| {
         let style = ButtonCustomVariant::new(cx).color(p.surface.opacity(0.)).foreground(p.text).hover(p.raised).active(p.raised);
@@ -91,32 +111,32 @@ pub fn render(
             .with_size(px(RAIL_BUTTON))
             .rounded(px(8.))
             .mt(px(4.))
-            .child(avatar(login, 28., p))
+            .child(avatar(login, 26., p))
             .tooltip(format!("Signed in as {login}"))
             .dropdown_menu(account_menu(ws, login))
     });
 
+    let pulls = ViewRef::Pulls { repo_id: None };
+    let issues = ViewRef::Issues { repo_id: None };
+    let search = ViewRef::Search { q: String::new() };
     v_flex()
         .id("rail")
         .w(px(RAIL_WIDTH))
         .h_full()
         .flex_none()
         .items_center()
-        .gap(px(4.))
-        .pt(px(6.))
+        .gap(px(2.))
+        .pt(px(8.))
         .pb(px(10.))
         .bg(p.surface)
         .child(home)
         .child(inbox)
-        .child(nav("nav-pulls", ViewRef::Pulls { repo_id: None }))
-        .child(nav("nav-issues", ViewRef::Issues { repo_id: None }))
-        .child(nav("nav-reviews", ViewRef::Reviews))
-        .child(div().w(px(20.)).h(px(1.)).my(px(4.)).bg(p.border))
-        .child(nav("nav-repos", ViewRef::Repos))
-        .child(nav("nav-starred", ViewRef::Starred))
-        .child(nav("nav-explore", ViewRef::Explore))
-        .child(nav("nav-search", ViewRef::Search { q: String::new() }))
-        .child(pinned_button)
+        .child(nav("nav-pulls", pulls.clone(), pulls.title()))
+        .child(nav("nav-issues", issues.clone(), issues.title()))
+        .child(nav("nav-reviews", ViewRef::Reviews, ViewRef::Reviews.title()))
+        .child(div().w(px(16.)).h(px(1.)).my(px(6.)).bg(p.border))
+        .child(repos)
+        .child(nav("nav-search", search.clone(), search.title()))
         .child(div().flex_1())
         .child(expand)
         .child(theme_button)
@@ -169,9 +189,10 @@ pub fn initials(login: &str) -> String {
     out.to_uppercase()
 }
 
-/// The pinned-repositories menu: each pinned repo, then the "Colour"
-/// submenu. Also built by `--open-menu` (see `menu_preview.rs`).
-pub fn pinned_menu(
+/// The rail's repositories menu: Repositories, Starred and Explore, then
+/// each pinned repo and the "Colour" submenu. Also built by `--open-menu`
+/// (see `menu_preview.rs`).
+pub fn repos_menu(
     ws: &Entity<Workspace>,
     pinned: &[RepoSummary],
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
@@ -182,6 +203,12 @@ pub fn pinned_menu(
         .collect();
     let ws_for_menu = ws.clone();
     move |mut menu, window, cx| {
+        for view_ref in [ViewRef::Repos, ViewRef::Starred, ViewRef::Explore] {
+            let ws = ws_for_menu.clone();
+            let item = PopupMenuItem::new(view_ref.title()).icon(view_ref.icon());
+            menu = menu.item(item.on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.go_to(view_ref.clone(), window, cx))));
+        }
+        menu = menu.separator().label("Pinned");
         if entries.is_empty() {
             return menu.item(PopupMenuItem::new("No pinned repositories").disabled(true));
         }
