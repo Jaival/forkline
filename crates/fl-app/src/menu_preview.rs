@@ -29,7 +29,7 @@ pub fn build(name: &str, ws: &Entity<Workspace>, window: &mut Window, cx: &mut A
         menus.push(PopupMenu::build(window, cx, crate::rail::theme_menu(ws)));
     }
     if all || name == "pinned" || name == "pinned-colour" {
-        menus.push(PopupMenu::build(window, cx, crate::rail::pinned_menu(ws, &pinned)));
+        menus.push(PopupMenu::build(window, cx, crate::rail::repos_menu(ws, &pinned)));
     }
     if all || name == "pinned-colour" {
         menus.push(PopupMenu::build(window, cx, crate::rail::colour_menu(entries.clone())));
