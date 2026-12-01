@@ -21,6 +21,11 @@
 //! 6 runs each; `animation_fps`, the budget, is the
 //! lowest). `FORKLINE_REDUCE_MOTION=1` runs the same steps with every
 //! transition off, for A/B runs.
+//!
+//! The report also keeps each frame's interval of the fps steps, except
+//! hover, under `frames` (`anim_<name>`, `diff_scroll`, `*_scroll`);
+//! `fl-bench` ignores it. A `-1` in an `anim_` run marks where the exit
+//! starts.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -73,6 +78,11 @@ struct Report {
     marks: BTreeMap<String, f64>,
     /// One aggregate value per budget key, e.g. `switch_tab_ms` (median).
     durations: BTreeMap<String, Vec<f64>>,
+    /// Per-frame intervals (ms) of the fps steps except hover, one list per
+    /// run, e.g.
+    /// `anim_palette` or `diff_scroll`: shows whether a low fps is a few
+    /// long frames or every frame a little slower.
+    frames: BTreeMap<String, Vec<Vec<f64>>>,
 }
 
 struct Bench {
@@ -221,7 +231,7 @@ pub async fn run(ws: Entity<Workspace>, mut cx: AsyncWindowContext) {
     // The Inbox reading pane, beside its queue, shows the last item opened.
     let inbox_state = cx.update(|_, cx| cx.global::<Bench>().conversation.clone()).ok().flatten();
     let inbox_conversation_fps = match inbox_state {
-        Some(state) if state.item_count() > 0 => Some(scroll_list(&state, &mut cx).await),
+        Some(state) if state.item_count() > 0 => Some(scroll_list("inbox_conversation", &state, &mut cx).await),
         _ => None,
     };
 
@@ -271,15 +281,24 @@ pub async fn run(ws: Entity<Workspace>, mut cx: AsyncWindowContext) {
     });
 }
 
-/// Count frames for `ms` after a transition starts; (frames, elapsed ms).
-async fn frames_for(ms: f64, cx: &mut AsyncWindowContext) -> (u32, f64) {
+/// Count frames for `ms` after a transition starts; (frames, elapsed ms),
+/// and each frame's interval goes to `intervals`.
+async fn frames_for(ms: f64, intervals: &mut Vec<f64>, cx: &mut AsyncWindowContext) -> (u32, f64) {
     let start = epoch_ms();
+    let mut last = start;
     let mut frames = 0;
     while epoch_ms() - start < ms {
         painted(cx).await;
+        let now = epoch_ms();
+        intervals.push(now - last);
+        last = now;
         frames += 1;
     }
     (frames, epoch_ms() - start)
+}
+
+fn record_frames(key: String, runs: Vec<Vec<f64>>, cx: &mut AsyncWindowContext) {
+    let _ = cx.update(|_, cx| cx.global_mut::<Bench>().report.frames.insert(key, runs));
 }
 
 /// Frames per second while each transition plays: start it, count frames
@@ -303,9 +322,11 @@ async fn animations(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Vec<
     let mut out = Vec::new();
     for (key, duration, start) in steps {
         let (mut frames, mut ms) = (0, 0.);
+        let mut runs = Vec::with_capacity(ANIM_RUNS);
         for i in 0..ANIM_RUNS {
+            let mut intervals = Vec::new();
             let _ = cx.update(|window, cx| start(ws, i, window, cx));
-            let (f, t) = frames_for(duration.as_secs_f64() * 1000., cx).await;
+            let (f, t) = frames_for(duration.as_secs_f64() * 1000., &mut intervals, cx).await;
             frames += f;
             ms += t;
             // Close what opened (an even number of sidebar toggles and tab
@@ -326,14 +347,17 @@ async fn animations(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Vec<
             });
             // The exit (dialogs, palette, menu), counted with the enter.
             if matches!(key, "dialog" | "palette" | "menu") {
-                let (f, t) = frames_for(duration.as_secs_f64() * 1000., cx).await;
+                intervals.push(-1.); // exit starts
+                let (f, t) = frames_for(duration.as_secs_f64() * 1000., &mut intervals, cx).await;
                 frames += f;
                 ms += t;
             }
+            runs.push(intervals);
             for _ in 0..3 {
                 painted(cx).await;
             }
         }
+        record_frames(format!("anim_{key}"), runs, cx);
         out.push((key, f64::from(frames) * 1000. / ms));
     }
     out.push(("hover", hover_sweep(ws, cx).await));
@@ -468,12 +492,12 @@ async fn scroll_conversation(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext
             break;
         }
     }
-    Some(scroll_list(&state?, cx).await)
+    Some(scroll_list("conversation", &state?, cx).await)
 }
 
 /// Scroll `state` 40 px a frame, down and back up, for two seconds; the
 /// painted frames per second.
-async fn scroll_list(state: &ListState, cx: &mut AsyncWindowContext) -> f64 {
+async fn scroll_list(key: &str, state: &ListState, cx: &mut AsyncWindowContext) -> f64 {
     // Let the bodies lay out (the list measures them as they show).
     for _ in 0..10 {
         painted(cx).await;
@@ -481,6 +505,7 @@ async fn scroll_list(state: &ListState, cx: &mut AsyncWindowContext) -> f64 {
     let mut frames = 0u32;
     let mut down = true;
     let start = epoch_ms();
+    let (mut last, mut intervals) = (start, Vec::new());
     while epoch_ms() - start < CONVERSATION_SCROLL_MS {
         let top = -state.scroll_px_offset_for_scrollbar().y;
         let max = state.max_offset_for_scrollbar().y;
@@ -492,8 +517,12 @@ async fn scroll_list(state: &ListState, cx: &mut AsyncWindowContext) -> f64 {
         let step = px(CONVERSATION_SCROLL_PX).min(if down { max - top } else { top });
         state.scroll_by(if down { step } else { -step });
         painted(cx).await;
+        let now = epoch_ms();
+        intervals.push(now - last);
+        last = now;
         frames += 1;
     }
+    record_frames(format!("{key}_scroll"), vec![intervals], cx);
     f64::from(frames) * 1000. / (epoch_ms() - start)
 }
 
@@ -536,6 +565,7 @@ async fn scroll_big_diff(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) ->
     }
     let mut frames = 0u32;
     let start = epoch_ms();
+    let (mut last, mut intervals) = (start, Vec::new());
     while epoch_ms() - start < DIFF_SCROLL_MS {
         let _ = cx.update(|window, cx| {
             for _ in 0..SCROLLS_PER_FRAME {
@@ -543,7 +573,11 @@ async fn scroll_big_diff(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) ->
             }
         });
         painted(cx).await;
+        let now = epoch_ms();
+        intervals.push(now - last);
+        last = now;
         frames += 1;
     }
+    record_frames("diff_scroll".into(), vec![intervals], cx);
     Some(f64::from(frames) * 1000. / (epoch_ms() - start))
 }
