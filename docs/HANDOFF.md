@@ -2142,3 +2142,85 @@ Plan and decisions: `docs/design/g4-plan.md` (D1-D14, agreed; this settles
   root (budgets path is relative). An empty data dir hangs the bench.
 - Next: step 3 (new since last view, D4-D6), step 4 (batch merge,
   D7-D13), step 5 (frame-rate gap, half a day, D14).
+
+### G4 step 5: frame-rate gap (2026-11-29, branch `g4-frame-gap`)
+
+Result: inconclusive. The bench did not show a consistent fps gap, but it
+does not rule out a palette gap. No suspect was shown to be the cause, so
+the step closes without a fix (D14). No app code changed outside the bench.
+
+- New bench data: the report keeps the frame intervals of the dialog,
+  palette, menu, sidebar and tab transitions and of the scroll steps under
+  `frames` (`crates/fl-app/src/bench.rs`). Hover has no frame data. The
+  intervals are wall-clock time between paints: they show cadence, not its
+  cause. Script and reports: `C:/Users/saija/cargo-target/bench-g4c/`
+  (`frames.py rep-*.json`, `out.log`).
+- Runs: `main` (3dbbe63) and the G3 step 6 merge (7e7b011), both with the
+  frame capture, 5 rounds alternated, seed `bench-g4/seed3`. AC power was
+  checked only before the batch.
+- **Other builds ran during the batch.** `out.log` lists processes only
+  at the start of each run: cargo was running at the start of new-1,
+  base-2 and new-2 (rustc too for new-1 and base-2). None was listed for
+  the other runs, but one could have run in the middle of them. Their
+  effect was not measured.
+
+Runs in order 1-5:
+
+| fps | base 7e7b011 | main 3dbbe63 |
+|---|---|---|
+| anim_dialog | 202.5, 198.7, 217.7, 220.1, 216.0 (median 216.0) | 218.0, 150.1, 234.5, 209.0, 239.7 (median 218.0) |
+| anim_palette | 199.6, 210.1, 235.0, 236.0, 236.6 (median 235.0) | 215.2, 147.3, 232.2, 201.9, 238.3 (median 215.2) |
+| anim_menu | 238.8, 240.3, 239.6, 239.9, 153.5 | 236.6, 196.1, 240.3, 232.7, 240.2 |
+| diff_scroll | 239.4, 240.0, 239.0, 239.5, 30.0 | 232.0, 237.9, 238.0, 239.6, 240.0 |
+| animation_fps | 199.6, 198.7, 217.7, 220.1, 30.1 | 215.2, 147.3, 232.2, 201.9, 238.3 |
+
+- The ranges overlap. The palette median is 20 fps lower on `main`. In
+  rounds 3-5 alone (no build listed at the start; a subset chosen after
+  seeing the data, only 3 runs a side) the medians are palette 236.0 ->
+  232.2 and dialog 217.7 -> 234.5. new-4 was still low (palette 201.9).
+- new-2: p50 rose to about 6.5 ms in dialog and palette and 5.2 ms in
+  menu and sidebar; tab and the scroll steps kept a normal p50. No base
+  run was this low in dialog or palette. Cargo was running at its start,
+  but that is not shown to be the cause.
+- Long frames exist in both builds: base-3 dialog has one of 18.7 ms, and
+  the palette's slowest frame is 10.2-11.8 ms on base and 10.1-15.0 ms on
+  `main`. Frames were not checked for a 1.5 s / 6 s pattern.
+- Budget misses: base-5 `animation_fps` (30.1, from hover) and
+  `diff_scroll_fps` (30.0), with its conversation scroll also at 30 fps;
+  new-1 `launch_ms` 601.9 (max 600). base-1 launched in 592.1 ms; both
+  were the first run of a new exe. Later launches took 243-292 ms.
+- `open_home_ms` (no budget) was higher in every `main` run: 4.9-5.3 ms ->
+  11.1-13.6 ms (medians 5.0 -> 11.6). Not investigated.
+- Suspects, none isolated by an A/B run:
+  1. Home open at launch: from the code, the bench does not launch on
+     Home (`open_home` needs `save_layout`). Both builds open Home in
+     `open_views`, and it stays a hidden tab during the animations. The
+     planned `open_home = false` A/B was not run.
+  2. `READ_AFTER` / Undo timers: not isolated. `mark_read` returns early
+     on the bench's read-only store.
+  3. More elements in sidebar / footer: not isolated. Added render cost is
+     not excluded. `Palette::new` also reads the `open_home` setting and
+     adds entries; that cost was not measured.
+- PR #22 (Merge all green) was not benched. Home's snapshot read adds
+  `merge_candidates` + `merge_batch`, which could raise `open_home_ms`. The
+  fps steps run after that load, so a direct effect on them looks unlikely.
+  That is an inference: #22's reload triggers and other changes were not
+  fully traced.
+- Second batch (2026-12-01, rounds 6-10 planned, `run-clean.sh`,
+  `out-clean.log`): no valid base / `main` pair. It waited for no build
+  before each run, sampled processes about every 3 s, and repeated any run
+  with a build in it. It stopped at its limit of 4 tries. These runs are
+  not in the table above.
+  - Round 6: no build seen, but base-6 started on battery (battery status
+    1: dialog 102.3, palette 119.8, `switch_tab_ms` 9.7; it missed
+    `animation_fps` and `switch_tab_ms`) and new-6 on AC (status 2: dialog
+    227.3, palette 219.7). Not comparable. The script logged the power
+    state but did not act on it.
+  - Round 7: all 4 base tries had a build in them (dialog 176.2-213.6,
+    palette 168.7-209.6). Try 1 took about 20 minutes instead of about 20
+    seconds; the cause was not checked. new-7 and rounds 8-10 did not run.
+- For later fps checks: run only when no other session builds, on AC for
+  the whole batch (check it per run, not only log it), alternate at least
+  5 rounds, and compare medians and per-run p50.
+- Decision (user, 2026-12-01): 120 fps or more is good enough. 240 is the
+  display refresh rate, not a target. Do not chase gaps above 120 fps.
