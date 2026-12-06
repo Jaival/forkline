@@ -896,7 +896,12 @@ async fn fetch_hits(gh: &Github, token: &str, db: &Arc<Db>, hits: &[Hit]) -> Res
         .filter(|h| cached.get(&h.id).is_none_or(|&t| t < parse_ts(&h.updated_at)))
         .map(|h| h.node_id.as_str())
         .collect();
-    for batch in stale.chunks(NODES_BATCH) {
+    fetch_nodes(gh, token, db, &stale).await
+}
+
+/// Fetch the issues and PRs `node_ids` and write them, `NODES_BATCH` per call.
+async fn fetch_nodes(gh: &Github, token: &str, db: &Arc<Db>, node_ids: &[&str]) -> Result<()> {
+    for batch in node_ids.chunks(NODES_BATCH) {
         let mut data = gh.graphql(token, NODES_QUERY, json!({ "ids": batch })).await?;
         let mut items: Vec<Value> = data["nodes"].as_array_mut().map(std::mem::take).unwrap_or_default();
         // An inaccessible node comes back as null.
@@ -917,6 +922,20 @@ async fn fetch_hits(gh: &Github, token: &str, db: &Arc<Db>, hits: &[Hit]) -> Res
         .await?;
     }
     Ok(())
+}
+
+/// Fetch the cached issues and PRs `ids` again, whether or not GitHub's
+/// `updatedAt` moved (a check run or mergeability change does not move it).
+pub async fn refresh(gh: &Github, token: &str, db: &Arc<Db>, ids: &[i64]) -> Result<()> {
+    let ids = ids_json(ids);
+    let node_ids: Vec<String> = read(db, move |c| {
+        Ok(c.prepare("SELECT node_id FROM issues WHERE id IN (SELECT value FROM json_each(?1)) AND id > 0")?
+            .query_map([ids], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    })
+    .await?;
+    let node_ids: Vec<&str> = node_ids.iter().map(String::as_str).collect();
+    fetch_nodes(gh, token, db, &node_ids).await
 }
 
 /// Insert a GraphQL repository if it is new (as Explore-only); returns its id.

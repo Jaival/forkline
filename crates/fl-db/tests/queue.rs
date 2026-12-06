@@ -310,3 +310,99 @@ fn the_viewers_own_comments_and_commits_are_not_new() {
     db.write(|c| c.execute_batch("INSERT INTO comments(id, issue_id, author_id, created_at, updated_at) VALUES (2, 6, 2, 55, 55), (3, 6, NULL, 56, 56);")).unwrap();
     assert_eq!(reason(&db), Some(RowReason::NewComments(2)));
 }
+
+/// Bot PRs on the viewer's repo 1 (`o` is a member org), one per rule
+/// that keeps a PR out of the batch; repo 2 is someone else's.
+fn seed_bots(db: &Db) {
+    db.write(|c| {
+        c.execute_batch(
+            "INSERT INTO settings VALUES ('viewer', '{\"id\":1,\"login\":\"me\"}');
+             INSERT INTO users(id, login, avatar_url) VALUES
+               (1, 'me', 'https://avatars.githubusercontent.com/u/1'),
+               (2, 'bob', 'https://avatars.githubusercontent.com/u/2'),
+               (3, 'dependabot', 'https://avatars.githubusercontent.com/in/29110');
+             INSERT INTO repos(id, node_id, owner, name, updated_at, pinned, member) VALUES
+               (1,'R','o','a',0,1,1), (2,'R','x','b',0,1,0);
+             INSERT INTO issues(id,node_id,repo_id,number,is_pr,state,title,author_id,created_at,updated_at) VALUES
+               (1,'I',1,1,1,'open','green',3,0,10),
+               (2,'I',1,2,1,'open','draft',3,0,10),
+               (3,'I',1,3,1,'open','pending',3,0,10),
+               (4,'I',1,4,1,'open','failed',3,0,10),
+               (5,'I',1,5,1,'open','no checks',3,0,10),
+               (6,'I',1,6,1,'open','conflict',3,0,10),
+               (7,'I',1,7,1,'open','unknown',3,0,10),
+               (8,'I',1,8,1,'open','changes',3,0,10),
+               (9,'I',1,9,1,'open','waiting',3,0,10),
+               (10,'I',1,10,1,'open','human',2,0,10),
+               (11,'I',2,1,1,'open','not my repo',3,0,10),
+               (12,'I',1,11,1,'open','green too',3,0,10);
+             INSERT INTO pr_details(issue_id,base_ref,head_ref,base_oid,head_oid,is_draft,check_state,mergeable,review_decision) VALUES
+               (1,'m','h','b','h',0,'SUCCESS','MERGEABLE',NULL),
+               (2,'m','h','b','h',1,'SUCCESS','MERGEABLE',NULL),
+               (3,'m','h','b','h',0,'PENDING','MERGEABLE',NULL),
+               (4,'m','h','b','h',0,'FAILURE','MERGEABLE',NULL),
+               (5,'m','h','b','h',0,NULL,'MERGEABLE',NULL),
+               (6,'m','h','b','h',0,'SUCCESS','CONFLICTING',NULL),
+               (7,'m','h','b','h',0,'SUCCESS','UNKNOWN',NULL),
+               (8,'m','h','b','h',0,'SUCCESS','MERGEABLE','CHANGES_REQUESTED'),
+               (9,'m','h','b','h',0,'SUCCESS','MERGEABLE',NULL),
+               (10,'m','h','b','h',0,'SUCCESS','MERGEABLE',NULL),
+               (11,'m','h','b','h',0,'SUCCESS','MERGEABLE',NULL),
+               (12,'m','h','b','h',0,'SUCCESS','MERGEABLE','APPROVED');
+             INSERT INTO action_queue(id, kind, payload_json, target_table, target_id, next_attempt_at, created_at)
+               VALUES (1, 'label', '{}', 'issues', 9, 0, 0);
+             INSERT INTO pending_fields VALUES ('issues', 9, 'labels', 1, NULL);
+             INSERT INTO pr_review_requests VALUES (11, 'me'), (2, 'me');",
+        )
+    })
+    .unwrap();
+}
+
+#[test]
+fn merge_batch_keeps_only_green_bot_prs_on_my_repos() {
+    let (_d, db) = fresh();
+    seed_bots(&db);
+    let home = q(QueueKind::Home, None);
+    let ids = db.read(|c| queries::queue::merge_candidates(c, &home, None)).unwrap();
+    // The human PR and the bot PR on someone else's repo (in the group by its
+    // review request) are not candidates; the draft is in the group by its
+    // review request, so it shows as a blocked row.
+    assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 12]);
+    let batch = db.read(|c| queries::queue::merge_batch(c, &ids)).unwrap();
+    let blockers: Vec<(i64, Option<&str>)> = batch.iter().map(|p| (p.issue_id, p.blocker.as_deref())).collect();
+    assert_eq!(
+        blockers,
+        vec![
+            (1, None),
+            (2, Some("Draft")),
+            (3, Some("Checks pending")),
+            (4, Some("Checks failed")),
+            (5, Some("No checks")),
+            (6, Some("Has conflicts")),
+            (7, Some("Mergeability unknown")),
+            (8, Some("Changes requested")),
+            (9, Some("A change is waiting to sync")),
+            (12, None),
+        ]
+    );
+    assert_eq!(batch[0].repo, "o/a");
+    assert_eq!(batch[0].author.as_deref(), Some("dependabot"));
+
+    // A PR merged since the list was read is named as such.
+    db.write(|c| c.execute_batch("UPDATE issues SET state = 'merged' WHERE id = 1")).unwrap();
+    let batch = db.read(|c| queries::queue::merge_batch(c, &[1])).unwrap();
+    assert_eq!(batch[0].blocker.as_deref(), Some("Merged"));
+}
+
+#[test]
+fn batch_method_is_the_most_common_last_method() {
+    let (_d, db) = fresh();
+    seed_bots(&db);
+    let method = |repos: &[i64]| db.read(|c| queries::queue::batch_method(c, repos)).unwrap();
+    assert_eq!(method(&[1, 2]), fl_types::MergeMethod::Merge);
+    db.write(|c| {
+        c.execute_batch("INSERT INTO repo_merge_methods VALUES (1, 'squash'), (2, 'squash');")
+    })
+    .unwrap();
+    assert_eq!(method(&[1, 2]), fl_types::MergeMethod::Squash);
+}
