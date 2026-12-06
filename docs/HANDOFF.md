@@ -2224,3 +2224,16 @@ Runs in order 1-5:
   5 rounds, and compare medians and per-run p50.
 - Decision (user, 2026-12-01): 120 fps or more is good enough. 240 is the
   display refresh rate, not a target. Do not chase gaps above 120 fps.
+- PR #22 `open_home_ms` check (2026-12-06, `C:/Users/saija/cargo-target/bench-g4d/`,
+  `out-clean.log`): `main` 74daf2e vs `main` + #22 (local merge 7d60237),
+  5 rounds alternated, AC power (status 2 per run), seed `bench-g4/seed3`.
+  Another session built on and off during the batch; 8 runs had a build in
+  a sample and were repeated. Clean runs: base 62.5, 11.3, 12.6, 12.2,
+  13.2 (median 12.6) and #22 14.0, 14.2, 14.7, 15.8, 62.8 (median 14.7).
+  Without the one 62 ms run a side, the ranges do not overlap (11.3-13.2
+  vs 14.0-15.8). #22 adds about 2 ms to opening Home, probably from
+  `merge_candidates` + `merge_batch` in the snapshot read (not profiled).
+  The 62 ms runs also dropped to about 30 fps in `animation_fps`; base-1,
+  new-2 and new-5 missed `animation_fps` (new-5 also `diff_scroll_fps`),
+  on both sides. Decision (user, 2026-12-06): merge #22 as is; 2 ms on
+  Home is accepted.
