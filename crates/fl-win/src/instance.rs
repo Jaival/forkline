@@ -79,48 +79,11 @@ impl Listener {
     /// Call `on_show` (on a background thread) for each later launch.
     #[cfg(windows)]
     pub fn listen(self, on_show: impl Fn() + Send + 'static) {
-        use std::io::Read as _;
-        use std::os::windows::io::FromRawHandle as _;
-        use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError};
-        use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
-        use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
-        use windows::core::PCWSTR;
-
-        let name = wide(&self.pipe);
         std::thread::Builder::new()
             .name("forkline-instance".into())
             .spawn(move || {
-                loop {
-                    // SAFETY: the name is a live NUL-terminated UTF-16 buffer;
-                    // default security (other users cannot write to it). The
-                    // first-instance flag fails if another process holds the
-                    // name.
-                    let handle = unsafe {
-                        CreateNamedPipeW(
-                            PCWSTR(name.as_ptr()),
-                            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                            PIPE_TYPE_BYTE | PIPE_WAIT,
-                            1,
-                            0,
-                            64,
-                            0,
-                            None,
-                        )
-                    };
-                    if handle.is_invalid() {
-                        return;
-                    }
-                    // SAFETY: `handle` is the pipe just created; this blocks
-                    // until a client connects. A client that connected first
-                    // reports ERROR_PIPE_CONNECTED, which is a success.
-                    let connected = unsafe {
-                        ConnectNamedPipe(handle, None).is_ok() || GetLastError() == ERROR_PIPE_CONNECTED
-                    };
-                    // SAFETY: `handle` is a valid pipe handle that nothing
-                    // else owns; the File closes it when dropped.
-                    let mut file = unsafe { std::fs::File::from_raw_handle(handle.0) };
-                    let mut buf = [0u8; 16];
-                    if connected && file.read(&mut buf).is_ok_and(|n| &buf[..n] == b"show") {
+                while let Some(pipe) = create_pipe(&self.pipe) {
+                    if heard_show(pipe) {
                         on_show();
                     }
                 }
@@ -132,9 +95,60 @@ impl Listener {
     pub fn listen(self, _on_show: impl Fn() + Send + 'static) {}
 }
 
+/// The server end of the pipe `name`; `None` if another process holds it.
+#[cfg(windows)]
+fn create_pipe(name: &str) -> Option<std::fs::File> {
+    use std::os::windows::io::FromRawHandle as _;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
+    use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+    use windows::core::PCWSTR;
+
+    let name = wide(name);
+    // SAFETY: the name is a live NUL-terminated UTF-16 buffer; default
+    // security (other users cannot write to it). The first-instance flag
+    // fails if another process holds the name.
+    let handle = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(name.as_ptr()),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_WAIT,
+            1,
+            0,
+            64,
+            0,
+            None,
+        )
+    };
+    // SAFETY: `handle` is a valid pipe handle that nothing else owns; the
+    // File closes it when dropped.
+    (!handle.is_invalid()).then(|| unsafe { std::fs::File::from_raw_handle(handle.0) })
+}
+
+/// Wait for a client on `pipe`; true if it wrote "show".
+#[cfg(windows)]
+fn heard_show(mut pipe: std::fs::File) -> bool {
+    use std::io::Read as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GetLastError, HANDLE};
+    use windows::Win32::System::Pipes::ConnectNamedPipe;
+
+    // SAFETY: `pipe` owns the handle and outlives the call, which blocks
+    // until a client connects. GetLastError is read right after, on the same
+    // thread. A client that connected first reports ERROR_PIPE_CONNECTED;
+    // one that also closed its end already reports ERROR_NO_DATA, and what
+    // it wrote can still be read. Both are a success.
+    let connected = unsafe {
+        ConnectNamedPipe(HANDLE(pipe.as_raw_handle()), None).is_ok()
+            || matches!(GetLastError(), ERROR_PIPE_CONNECTED | ERROR_NO_DATA)
+    };
+    let mut buf = [0u8; 16];
+    connected && pipe.read(&mut buf).is_ok_and(|n| &buf[..n] == b"show")
+}
+
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{Instance, single_instance};
+    use super::{Instance, create_pipe, heard_show, single_instance};
+    use std::io::Write as _;
 
     #[test]
     fn a_second_launch_asks_the_first_to_show() {
@@ -145,5 +159,17 @@ mod tests {
         assert!(matches!(single_instance(&key), Instance::Other));
         rx.recv_timeout(std::time::Duration::from_secs(3)).expect("the first did not hear the second");
         assert!(matches!(single_instance(&format!("{key}-other")), Instance::First(_)));
+    }
+
+    /// The second launch may connect, write and exit before the first waits
+    /// for it.
+    #[test]
+    fn a_client_gone_before_the_wait_is_still_heard() {
+        let name = format!(r"\\.\pipe\Forkline-test-gone-{}", std::process::id());
+        let pipe = create_pipe(&name).expect("a fresh pipe name is free");
+        let mut client = std::fs::OpenOptions::new().write(true).open(&name).unwrap();
+        client.write_all(b"show").unwrap();
+        drop(client);
+        assert!(heard_show(pipe));
     }
 }
