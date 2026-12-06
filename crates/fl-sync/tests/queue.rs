@@ -345,3 +345,39 @@ async fn optimistic_apply_does_not_wait_on_network() {
     assert!(!worker.is_finished());
     worker.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_merge_in_a_batch_rolls_back_and_the_rest_still_merge() {
+    let env = common::env().await;
+    env.db
+        .write(|c| {
+            c.execute_batch(
+                "INSERT INTO issues (id, node_id, repo_id, number, is_pr, state, title, created_at, updated_at)
+                   VALUES (3, 'P3', 1, 3, 1, 'open', 'Bump b', 0, 0), (4, 'P4', 1, 4, 1, 'open', 'Bump c', 0, 0);
+                 INSERT INTO pr_details (issue_id, base_ref, head_ref, base_oid, head_oid)
+                   VALUES (3, 'main', 'b', 'b0', 'h3'), (4, 'main', 'c', 'b0', 'h4');",
+            )
+        })
+        .unwrap();
+    for (n, status) in [(2, 200), (3, 405), (4, 200)] {
+        let body = if status == 200 { json!({ "merged": true }) } else { json!({ "message": "Pull Request is not mergeable" }) };
+        Mock::given(method("PUT"))
+            .and(path(format!("/repos/o/r/pulls/{n}/merge")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .expect(1)
+            .mount(&env.server)
+            .await;
+    }
+    let merge = |pr_id| Action::Merge { pr_id, method: fl_types::MergeMethod::Squash };
+    let batch = env.engine.enqueue_all(vec![merge(2), merge(3), merge(4)]).await.unwrap();
+    assert_eq!(batch.ids.len(), 3);
+    let progress = env.engine.progress(batch.ids.clone()).await.unwrap();
+    assert_eq!(progress.pending, 3);
+
+    assert_eq!(env.engine.process_actions().await.unwrap(), 3);
+    let state = |id: i64| env.q::<String>(&format!("SELECT state FROM issues WHERE id = {id}"));
+    assert_eq!((state(2), state(3), state(4)), ("merged".into(), "open".into(), "merged".into()));
+    let progress = env.engine.progress(batch.ids).await.unwrap();
+    assert_eq!((progress.pending, progress.failed), (0, 1));
+    assert!(progress.first_error.unwrap().contains("not mergeable"));
+}

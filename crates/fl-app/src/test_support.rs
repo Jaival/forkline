@@ -47,6 +47,7 @@ pub fn open_with(
         views::init(cx);
         signin::init(cx);
         crate::appearance::init(cx);
+        crate::merge_batch::init(cx);
         crate::drafts::Drafts::init(cx);
         Store::init(dir, fl_sync::Config::test(api), true, false, cx).unwrap();
         let store = Store::global(cx);

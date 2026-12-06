@@ -9,6 +9,7 @@ mod drafts;
 mod fonts;
 mod footer;
 mod menu_preview;
+mod merge_batch;
 mod motion;
 mod palette;
 mod panel;
@@ -142,6 +143,7 @@ fn main() {
         views::init(cx);
         signin::init(cx);
         appearance::init(cx);
+        merge_batch::init(cx);
         drafts::Drafts::init(cx);
         if let Some(out) = bench_out.clone() {
             bench::init(out, &[("main", main_ms), ("app_created", app_ms), ("run_callback", run_ms), ("kit_init", kit_ms)], cx);

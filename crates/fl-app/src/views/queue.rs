@@ -32,7 +32,7 @@ use crate::drafts::Drafts;
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, GROUP_HEADER, PANE_HEADER, Palette, RADIUS, ROW_HEIGHT, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
-use crate::workspace::{OpenView, SaveLayout, SetViewRef};
+use crate::workspace::{OpenMergeBatch, OpenView, SaveLayout, SetViewRef};
 
 actions!(queue, [SelectNext, SelectPrev, OpenSelected, FocusFilter, SaveView, ToggleGrouped]);
 
@@ -99,6 +99,8 @@ struct Snapshot {
     counts: Vec<(QueueGroup, u32)>,
     /// A pinned repo has not finished its first deep sync.
     syncing: bool,
+    /// Home: the green bot PRs of "Waiting on me" (Merge all green).
+    green: Vec<i64>,
 }
 
 /// The first `pages` pages and the group counts, under the `/` filter text.
@@ -117,7 +119,13 @@ fn snapshot(conn: &Connection, query: &QueueQuery, filter: &str, pages: usize) -
         }
     }
     let (synced, pinned) = sync::deep_progress(conn)?;
-    Ok(Snapshot { rows, next, counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned })
+    let green = if query.kind == QueueKind::Home {
+        let ids = queue::merge_candidates(conn, query, cond.as_ref())?;
+        queue::merge_batch(conn, &ids)?.into_iter().filter(|p| p.blocker.is_none()).map(|p| p.issue_id).collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Snapshot { rows, next, counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned, green })
 }
 
 pub struct Queue {
@@ -155,6 +163,8 @@ pub struct Queue {
     /// A pinned repo has not finished its first deep sync: an empty list
     /// says so.
     syncing: bool,
+    /// Home: the green bot PRs of "Waiting on me" (Merge all green).
+    green: Vec<i64>,
     /// Inbox "Done all": thread ids hidden now and sent when the timer ends,
     /// unless Undo drops the task first.
     pending_done: Vec<String>,
@@ -222,6 +232,7 @@ impl Queue {
                 HashSet::new()
             },
             syncing: false,
+            green: Vec::new(),
             pending_done: Vec::new(),
             _done_timer: None,
             _store: subscription,
@@ -234,6 +245,7 @@ impl Queue {
             this.counts = snap.counts;
             this.counts_ready = true;
             this.syncing = snap.syncing;
+            this.green = snap.green;
             this.rebuild();
         }
         this
@@ -620,6 +632,7 @@ impl Queue {
         self.counts = snap.counts;
         self.counts_ready = true;
         self.syncing = snap.syncing;
+        self.green = snap.green;
         // A selected row that left (Done, Snooze, sync) passes the selection
         // to the row that took its place, so triage goes on with the next one.
         self.selected = before.as_ref().and_then(|b| {
@@ -669,6 +682,21 @@ impl Queue {
             })
             .child(group.label())
             .when(self.counts_ready, |d| d.child(div().text_color(p.text_faint).child(count.to_string())))
+            .when(group == QueueGroup::WaitingOnMe && !self.green.is_empty(), |d| {
+                let ids = self.green.clone();
+                d.child(div().flex_1()).child(
+                    Button::new("queue-merge-green")
+                        .ghost()
+                        .xsmall()
+                        .label(format!("Merge all green ({})", ids.len()))
+                        // Not a fold of the group.
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            window.dispatch_action(Box::new(OpenMergeBatch(ids.clone())), cx);
+                        }),
+                )
+            })
             .when(inbox, |d| {
                 d.child(div().flex_1()).child(
                     Button::new(("queue-group-done", ix))
@@ -987,6 +1015,11 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn rows_for_test(&self) -> &[QueueRow] {
         &self.rows
+    }
+
+    #[cfg(test)]
+    pub(super) fn green(&self) -> &[i64] {
+        &self.green
     }
 
     #[cfg(test)]
