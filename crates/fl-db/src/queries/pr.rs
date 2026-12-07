@@ -1,12 +1,12 @@
 //! PR view queries (details, reviews, threads, checks). Owner: agent 4.
 
 use fl_types::{
-    DiffSide, IssueId, Label, PAGE_MAX, Page, PageReq, PrCheck, PrComment, PrCommit, PrDetail,
+    DiffSide, IssueId, PAGE_MAX, Page, PageReq, PrCheck, PrComment, PrCommit, PrDetail,
     PrReview, ReviewThread, ReviewThreadComment,
 };
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{ISSUE_ROW_COLS, issue_row, page};
+use super::{ISSUE_ROW_COLS, issue_labels, issue_row, page, pending_exists, pending_fields};
 
 /// What `fl-git` needs to diff a PR.
 pub struct DiffTarget {
@@ -78,29 +78,12 @@ pub fn get(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<PrDetail>>
         return Ok(None);
     };
 
-    d.labels = conn
-        .prepare_cached(
-            "SELECT l.id, l.name, l.color FROM issue_labels il
-             JOIN labels l ON l.id = il.label_id WHERE il.issue_id = ?1 ORDER BY l.name",
-        )?
-        .query_map([id], |r| {
-            Ok(Label {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                color: r.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    d.labels = issue_labels(conn, id)?;
     d.review_requests = conn
         .prepare_cached("SELECT reviewer_login FROM pr_review_requests WHERE pr_id = ?1")?
         .query_map([id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    d.pending_fields = conn
-        .prepare_cached(
-            "SELECT field FROM pending_fields WHERE table_name = 'issues' AND row_id = ?1",
-        )?
-        .query_map([id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    d.pending_fields = pending_fields(conn, id)?;
     d.comments = conn
         .prepare_cached(
             "SELECT c.id, COALESCE(u.login, 'ghost'), c.body_html, c.body_md, c.created_at
@@ -174,14 +157,14 @@ pub fn threads(
     pr_id: IssueId,
     req: PageReq,
 ) -> rusqlite::Result<Page<ReviewThread>> {
-    let mut items: Vec<ReviewThread> = conn
-        .prepare_cached(
-            "SELECT t.id, t.path, t.side, t.line, t.start_line, t.original_line, t.is_resolved,
-                    t.is_outdated,
-                    EXISTS (SELECT 1 FROM pending_fields p
-                            WHERE p.table_name = 'review_threads' AND p.row_id = t.id)
-             FROM review_threads t WHERE t.pr_id = ?1 ORDER BY t.path, t.id LIMIT ?2 OFFSET ?3",
-        )?
+    let sql = format!(
+        "SELECT t.id, t.path, t.side, t.line, t.start_line, t.original_line, t.is_resolved,
+                t.is_outdated, {}
+         FROM review_threads t WHERE t.pr_id = ?1 ORDER BY t.path, t.id LIMIT ?2 OFFSET ?3",
+        pending_exists("review_threads", "t.id")
+    );
+    let items: Vec<ReviewThread> = conn
+        .prepare_cached(&sql)?
         .query_map((pr_id, req.limit + 1, req.offset), |r| {
             let side: String = r.get(2)?;
             Ok(ReviewThread {
@@ -203,7 +186,8 @@ pub fn threads(
          FROM review_comments c LEFT JOIN users u ON u.id = c.author_id
          WHERE c.thread_id = ?1 ORDER BY c.created_at, c.id",
     )?;
-    for t in items.iter_mut().take(req.limit as usize) {
+    let mut threads = page(items, req);
+    for t in &mut threads.items {
         t.comments = stmt
             .query_map([t.id], |r| {
                 Ok(ReviewThreadComment {
@@ -216,7 +200,7 @@ pub fn threads(
             })?
             .collect::<rusqlite::Result<_>>()?;
     }
-    Ok(page(items, req))
+    Ok(threads)
 }
 
 /// Paths marked viewed at the PR's current head. Rows from an older head are ignored.

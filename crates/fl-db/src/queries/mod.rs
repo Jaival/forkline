@@ -13,8 +13,8 @@ pub mod repo;
 pub mod sync;
 pub mod views;
 
-use fl_types::{IssueRow, IssueState};
-use rusqlite::Row;
+use fl_types::{IssueId, IssueRow, IssueState, Label, User};
+use rusqlite::{Connection, Row};
 
 /// Columns for `issue_row`. Join aliases: `i` = issues, `r` = repos, `u` = users.
 pub const ISSUE_ROW_COLS: &str = "i.id, i.repo_id, r.owner || '/' || r.name, i.number, i.is_pr, i.state, \
@@ -46,4 +46,45 @@ pub fn page<T>(mut items: Vec<T>, req: fl_types::PageReq) -> fl_types::Page<T> {
         items,
         next: more.then_some(req.offset + req.limit),
     }
+}
+
+pub fn label_row(r: &Row<'_>) -> rusqlite::Result<Label> {
+    Ok(Label {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        color: r.get(2)?,
+    })
+}
+
+pub fn user_row(r: &Row<'_>) -> rusqlite::Result<User> {
+    Ok(User {
+        id: r.get(0)?,
+        login: r.get(1)?,
+    })
+}
+
+/// Labels on one issue or PR, by name.
+pub fn issue_labels(conn: &Connection, id: IssueId) -> rusqlite::Result<Vec<Label>> {
+    conn.prepare_cached(
+        "SELECT l.id, l.name, l.color FROM issue_labels il
+         JOIN labels l ON l.id = il.label_id WHERE il.issue_id = ?1 ORDER BY l.name",
+    )?
+    .query_map([id], label_row)?
+    .collect()
+}
+
+/// Fields of one issue or PR with a local edit not yet synced.
+pub fn pending_fields(conn: &Connection, id: IssueId) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(
+        "SELECT field FROM pending_fields WHERE table_name = 'issues' AND row_id = ?1",
+    )?
+    .query_map([id], |r| r.get(0))?
+    .collect()
+}
+
+/// SQL that is true when the row `row` of `table` has a local edit not yet synced.
+pub fn pending_exists(table: &str, row: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM pending_fields p WHERE p.table_name = '{table}' AND p.row_id = {row})"
+    )
 }

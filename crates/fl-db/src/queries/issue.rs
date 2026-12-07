@@ -1,11 +1,11 @@
 //! Issue detail queries. Owner: agent 3 (basic `get` added in Phase 0).
 
 use fl_types::{
-    CommentRow, EditOptions, IssueDetail, IssueId, IssueThread, Label, RepoId, TimelineEvent, Timestamp, User,
+    CommentRow, EditOptions, IssueDetail, IssueId, IssueThread, RepoId, TimelineEvent, Timestamp, User,
 };
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{ISSUE_ROW_COLS, issue_row};
+use super::{ISSUE_ROW_COLS, issue_labels, issue_row, label_row, pending_fields, user_row};
 
 pub fn get(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<IssueDetail>> {
     let sql = format!(
@@ -29,19 +29,7 @@ pub fn get(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<IssueDetai
     let Some(mut detail) = detail else {
         return Ok(None);
     };
-    detail.labels = conn
-        .prepare_cached(
-            "SELECT l.id, l.name, l.color FROM issue_labels il
-             JOIN labels l ON l.id = il.label_id WHERE il.issue_id = ?1 ORDER BY l.name",
-        )?
-        .query_map([id], |r| {
-            Ok(Label {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                color: r.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    detail.labels = issue_labels(conn, id)?;
     Ok(Some(detail))
 }
 
@@ -81,12 +69,7 @@ pub fn assignees(conn: &Connection, id: IssueId) -> rusqlite::Result<Vec<User>> 
         "SELECT u.id, u.login FROM issue_assignees a JOIN users u ON u.id = a.user_id
          WHERE a.issue_id = ?1 ORDER BY u.login",
     )?
-    .query_map([id], |r| {
-        Ok(User {
-            id: r.get(0)?,
-            login: r.get(1)?,
-        })
-    })?
+    .query_map([id], user_row)?
     .collect()
 }
 
@@ -139,12 +122,7 @@ pub fn thread(conn: &Connection, id: IssueId) -> rusqlite::Result<IssueThread> {
                 .collect::<rusqlite::Result<Vec<_>>>()?,
         );
     }
-    let pending_fields = conn
-        .prepare_cached(
-            "SELECT field FROM pending_fields WHERE table_name = 'issues' AND row_id = ?1",
-        )?
-        .query_map([id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let pending_fields = pending_fields(conn, id)?;
     Ok(IssueThread {
         assignees,
         comments,
@@ -158,22 +136,11 @@ pub fn thread(conn: &Connection, id: IssueId) -> rusqlite::Result<IssueThread> {
 pub fn edit_options(conn: &Connection, repo_id: RepoId) -> rusqlite::Result<EditOptions> {
     let labels = conn
         .prepare_cached("SELECT id, name, color FROM labels WHERE repo_id = ?1 ORDER BY name")?
-        .query_map([repo_id], |r| {
-            Ok(Label {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                color: r.get(2)?,
-            })
-        })?
+        .query_map([repo_id], label_row)?
         .collect::<rusqlite::Result<_>>()?;
     let users = conn
         .prepare_cached("SELECT id, login FROM users ORDER BY login LIMIT 100")?
-        .query_map([], |r| {
-            Ok(User {
-                id: r.get(0)?,
-                login: r.get(1)?,
-            })
-        })?
+        .query_map([], user_row)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(EditOptions { labels, users })
 }
