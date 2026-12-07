@@ -24,6 +24,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, actions, div, px,
 };
 
+use crate::motion::hover_bg;
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
 use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, THEMES, contrast, TextScale as _};
@@ -257,7 +258,7 @@ impl Appearance {
                     .child(row(false, false))
                     .child(h_flex().mt(px(2.)).px(px(5.)).child(div().w(px(24.)).h(px(9.)).rounded(px(2.)).bg(p.accent_fill))),
             );
-        v_flex()
+        let card = v_flex()
             .id(("appearance-card", ix))
             .test_support()
             .flex_1()
@@ -268,8 +269,8 @@ impl Appearance {
             .border_2()
             .border_color(if selected { ui.accent_text } else { ui.surface.opacity(0.) })
             .cursor_pointer()
-            .hover(|s| s.bg(ui.hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick(pick, window, cx)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick(pick, window, cx)));
+        hover_bg(card, ui.hover.opacity(0.), Some(ui.hover))
             .child(picture)
             .child(
                 div()
@@ -297,7 +298,7 @@ fn font_grid(
 ) -> impl IntoElement {
     h_flex().flex_wrap().gap(px(6.)).children(list.iter().enumerate().map(|(ix, f)| {
         let on = std::ptr::eq(f, chosen);
-        div()
+        let chip = div()
             .id((id, ix))
             .test_support()
             .flex_grow(1.)
@@ -309,15 +310,15 @@ fn font_grid(
             .rounded(RADIUS)
             .border_1()
             .border_color(if on { ui.accent_text } else { ui.border })
-            .when(on, |d| d.bg(ui.selected).text_color(ui.text_strong))
-            .when(!on, |d| d.text_color(ui.text).hover(|s| s.bg(ui.hover)))
+            .text_color(if on { ui.text_strong } else { ui.text })
             .cursor_pointer()
             .font_family(f.family)
             .text_body()
             // Monaspace Neon's line box puts its letters about 2 px below
             // the others'.
             .when(f.id == "monaspace-neon", |d| d.pb(px(2.)))
-            .on_click(cx.listener(move |this, _, w, cx| this.edit_fonts(|fonts| on_pick(fonts, f), w, cx)))
+            .on_click(cx.listener(move |this, _, w, cx| this.edit_fonts(|fonts| on_pick(fonts, f), w, cx)));
+        hover_bg(chip, if on { ui.selected } else { ui.hover.opacity(0.) }, (!on).then_some(ui.hover))
             .child(div().whitespace_nowrap().child(f.title))
     }))
 }
@@ -407,7 +408,7 @@ fn segment(
     ui: &Palette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let segment = div()
         .id(id)
         .test_support()
         .flex_1()
@@ -418,9 +419,10 @@ fn segment(
         .rounded(px(5.))
         .text_secondary()
         .cursor_pointer()
-        .when(on, |d| d.bg(ui.selected).text_color(ui.text_strong).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.text_color(ui.text_muted).hover(|s| s.bg(ui.hover)))
-        .on_click(on_click)
+        .when(on, |d| d.text_color(ui.text_strong).font_weight(FontWeight::SEMIBOLD))
+        .when(!on, |d| d.text_color(ui.text_muted))
+        .on_click(on_click);
+    hover_bg(segment, if on { ui.selected } else { ui.hover.opacity(0.) }, (!on).then_some(ui.hover))
         .child(label)
 }
 

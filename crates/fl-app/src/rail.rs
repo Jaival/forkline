@@ -49,7 +49,7 @@ pub fn render(
 
     let home = nav("nav-home", ViewRef::Home);
     let inbox = div().relative().child(nav("nav-inbox", ViewRef::Inbox)).when(inbox_unread > 0, |d| {
-        let count = if inbox_unread > 99 { "99+".to_owned() } else { inbox_unread.to_string() };
+        let count = crate::text::count(inbox_unread);
         d.child(
             div()
                 .id("nav-inbox-count")

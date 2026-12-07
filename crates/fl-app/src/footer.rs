@@ -20,6 +20,7 @@ use gpui_kit::{
     deferred, div, px,
 };
 
+use crate::motion::hover_bg;
 use crate::store::{Notice, Store};
 use crate::theme::{ActivePalette as _, FOOTER_HEIGHT, TextScale as _, scaled};
 
@@ -312,15 +313,6 @@ fn popover_box(id: &'static str, cx: &Context<Footer>) -> gpui_kit::Stateful<gpu
         .shadow_lg()
 }
 
-fn ago(secs: i64) -> String {
-    match secs.max(0) {
-        s if s < 60 => format!("{s} s"),
-        s if s < 3600 => format!("{} min", s / 60),
-        s if s < 86_400 => format!("{} h", s / 3600),
-        s => format!("{} d", s / 86_400),
-    }
-}
-
 impl Render for Footer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
@@ -334,7 +326,7 @@ impl Render for Footer {
                     format!("Syncing repos: {} of {}", s.repos_synced, s.repos_pinned)
                 } else {
                     s.last_synced_at.map_or("Not synced yet".to_owned(), |t| {
-                        format!("Synced {} ago", ago(fl_sync::now() - t))
+                        format!("Synced {} ago", crate::text::ago(fl_sync::now() - t))
                     })
                 },
                 s.pending_actions,
@@ -371,11 +363,10 @@ impl Render for Footer {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .text_color(p.closed.fg)
-                        .hover(|s| s.bg(p.hover))
-                        .when(self.toast, |d| d.bg(p.hover))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_toast(cx)))
+                        .map(|d| hover_bg(d, if self.toast { p.hover } else { p.hover.opacity(0.) }, Some(p.hover)))
                         .child(icon)
-                        .child(if n == 1 { "1 error".to_owned() } else { format!("{n} errors") })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_toast(cx))),
+                        .child(if n == 1 { "1 error".to_owned() } else { format!("{n} errors") }),
                 )
             })
             .map(|d| {
@@ -470,7 +461,6 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
     use gpui_kit::test::TestWindowExt as _;
 
-    use super::ago;
     use crate::test_support::{open_seeded, query_i64, wait_for};
 
     // Two comments that failed for good (their local rows were rolled back).
@@ -579,13 +569,5 @@ mod tests {
             assert!(window.try_find("footer-error").is_none(), "no errors left");
         })
         .unwrap();
-    }
-
-    #[test]
-    fn formats_relative_times() {
-        assert_eq!(ago(12), "12 s");
-        assert_eq!(ago(125), "2 min");
-        assert_eq!(ago(7200), "2 h");
-        assert_eq!(ago(-3), "0 s");
     }
 }

@@ -6,6 +6,7 @@ use fl_db::queries::repo;
 use fl_types::{DataChanged, LanguageShare, RepoOverview};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use crate::motion::hover_bg;
 use crate::motion::DropdownMenu as _;
 use gpui_kit::component::menu::{PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -18,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::repos::{set_pinned, set_sync_mine};
-use super::{Built, TogglePin};
+use super::{Built, Load, TogglePin};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::Store;
@@ -26,16 +27,10 @@ use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
 use crate::theme::{TextScale as _, scaled};
 
-enum Load {
-    Loading,
-    Missing,
-    Failed,
-    Ready(Box<RepoOverview>),
-}
-
 pub struct RepoView {
     repo_id: i64,
-    load: Load,
+    /// `Ready(None)`: the repository is not in the local cache.
+    load: Load<Option<Box<RepoOverview>>>,
     /// Bumped per read; a stale read is dropped.
     generation: u32,
     scroll: ScrollHandle,
@@ -112,9 +107,8 @@ impl RepoView {
                     return;
                 }
                 this.load = match result {
-                    Ok(Some(o)) => Load::Ready(Box::new(o)),
-                    Ok(None) => Load::Missing,
-                    Err(_) => Load::Failed,
+                    Ok(o) => Load::Ready(o.map(Box::new)),
+                    Err(e) => Load::Failed(e.to_string().into()),
                 };
                 cx.notify();
             });
@@ -123,7 +117,7 @@ impl RepoView {
     }
 
     fn toggle_pin(&mut self, _: &TogglePin, _: &mut Window, cx: &mut Context<Self>) {
-        if let Load::Ready(o) = &self.load {
+        if let Load::Ready(Some(o)) = &self.load {
             set_pinned(o.id, !o.pinned, cx);
         }
     }
@@ -131,14 +125,14 @@ impl RepoView {
     #[cfg(test)]
     pub(super) fn overview(&self) -> Option<&RepoOverview> {
         match &self.load {
-            Load::Ready(o) => Some(o),
+            Load::Ready(Some(o)) => Some(o),
             _ => None,
         }
     }
 
     #[cfg(test)]
     pub(super) fn is_missing(&self) -> bool {
-        matches!(self.load, Load::Missing)
+        matches!(self.load, Load::Ready(None))
     }
 }
 
@@ -163,7 +157,7 @@ fn muted(text: &'static str, cx: &App) -> AnyElement {
 
 fn card(id: &'static str, count: u32, label: &'static str, view: ViewRef, cx: &App) -> AnyElement {
     let theme = *cx.palette();
-    v_flex()
+    let card = v_flex()
         .id(id)
         .test_support()
         .flex_1()
@@ -172,8 +166,8 @@ fn card(id: &'static str, count: u32, label: &'static str, view: ViewRef, cx: &A
         .border_1()
         .border_color(theme.border)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.hover))
-        .on_click(move |_, window, cx| window.dispatch_action(Box::new(OpenView(view.clone())), cx))
+        .on_click(move |_, window, cx| window.dispatch_action(Box::new(OpenView(view.clone())), cx));
+    hover_bg(card, theme.hover.opacity(0.), Some(theme.hover))
         .child(div().text_size(scaled(24.)).line_height(scaled(30.)).font_weight(FontWeight::SEMIBOLD).child(count.to_string()))
         .child(div().text_body().text_color(theme.text_muted).child(label))
         .into_any_element()
@@ -405,10 +399,10 @@ impl RepoView {
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.load {
-            Load::Loading => super::empty("Loading repository\u{2026}", cx),
-            Load::Missing => super::empty("Repository not found in the local cache.", cx),
-            Load::Failed => super::empty("Could not read the local repository cache.", cx),
-            Load::Ready(o) => {
+            Load::Loading => super::empty_state(&["Loading repository\u{2026}"], cx).into_any_element(),
+            Load::Ready(None) => super::empty_state(&["Repository not found in the local cache."], cx).into_any_element(),
+            Load::Failed(_) => super::empty_state(&["Could not read the local repository cache."], cx).into_any_element(),
+            Load::Ready(Some(o)) => {
                 bench::ready("repo", window, cx);
                 let content = self.overview_element(o, cx);
                 div()

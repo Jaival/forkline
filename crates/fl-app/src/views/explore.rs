@@ -16,7 +16,6 @@ use gpui_kit::{
 
 use super::repos::set_pinned;
 use super::{Built, TogglePin};
-use super::queue::age;
 use super::rows::{self, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
@@ -99,7 +98,7 @@ impl ExploreView {
                             .truncate()
                             .text_small()
                             .text_color(muted)
-                            .child(format!("{} \u{b7} {}", starred_by(r), age(fl_sync::now(), r.last_starred_at))),
+                            .child(format!("{} \u{b7} {}", starred_by(r), crate::text::ago(fl_sync::now() - r.last_starred_at))),
                     ),
             )
             .child(
@@ -139,13 +138,7 @@ impl ExploreView {
 impl HasRows for ExploreView {
     type Row = ExploreRow;
 
-    fn rows(&self) -> &Rows<ExploreRow> {
-        &self.rows
-    }
-
-    fn rows_mut(&mut self) -> &mut Rows<ExploreRow> {
-        &mut self.rows
-    }
+    super::rows::rows_field!();
 
     fn open_ref(&self, row: &ExploreRow) -> Option<ViewRef> {
         Some(ViewRef::Repo { repo_id: row.repo_id })
@@ -169,14 +162,15 @@ impl Render for ExploreView {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Explore"))
             .child(div().text_small().text_color(theme.text_muted).child("Recent stars from people you follow"));
         let body = if self.rows.items.is_empty() {
-            super::empty(
-                if self.rows.failed {
+            super::empty_state(
+                &[if self.rows.failed {
                     "Could not read the local Explore cache."
                 } else {
                     "Follow people on GitHub to see what they star here."
-                },
+                }],
                 cx,
             )
+            .into_any_element()
         } else {
             rows::list("explore-list", cx, self, Self::row)
         };

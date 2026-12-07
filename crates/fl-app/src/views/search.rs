@@ -209,13 +209,7 @@ impl SearchView {
 impl HasRows for SearchView {
     type Row = SearchHit;
 
-    fn rows(&self) -> &Rows<SearchHit> {
-        &self.rows
-    }
-
-    fn rows_mut(&mut self) -> &mut Rows<SearchHit> {
-        &mut self.rows
-    }
+    super::rows::rows_field!();
 
     fn open_ref(&self, hit: &SearchHit) -> Option<ViewRef> {
         Some(item_ref(&hit.row))

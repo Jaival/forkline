@@ -42,7 +42,8 @@ use gpui_kit::{
 };
 
 use super::action_bar::CancelReply;
-use super::tabs;
+use crate::motion::hover_bg;
+use crate::views::{Load, empty_state};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::drafts::Drafts;
@@ -54,15 +55,9 @@ const THREAD_LIMIT: u32 = 100;
 const FILE_LIST_WIDTH: f32 = 220.;
 const RAIL_WIDTH: f32 = 240.;
 
-pub(super) enum Load {
-    Loading,
-    Failed(SharedString),
-    Ready,
-}
-
 pub struct FilesTab {
     pr_id: IssueId,
-    pub(super) load: Load,
+    pub(super) load: Load<()>,
     /// Parsed files in patch order; the file list and the diff share it.
     pub(super) files: Vec<DiffFile>,
     pub(super) viewed: Rc<HashSet<SharedString>>,
@@ -98,7 +93,7 @@ struct Loaded {
 impl FilesTab {
     pub fn new(pr_id: IssueId, checks: Vec<PrCheck>, cx: &mut Context<Self>) -> Self {
         let store = cx.subscribe(&Store::global(cx), |this: &mut Self, _, ev: &DataChanged, cx| {
-            if matches!(this.load, Load::Ready) && ev.scopes.iter().any(|s| s == "pr") {
+            if matches!(this.load, Load::Ready(())) && ev.scopes.iter().any(|s| s == "pr") {
                 this.reload_threads(cx);
             }
         });
@@ -179,7 +174,7 @@ impl FilesTab {
         self.threads.sort_by_key(|t| (t.is_resolved, t.path.clone(), t.line));
         self.more_threads = loaded.more_threads;
         self.diff = Some(diff);
-        self.load = Load::Ready;
+        self.load = Load::Ready(());
     }
 
     /// Read the threads again (after a reply or resolve, or a sync). Cards
@@ -371,7 +366,7 @@ impl FilesTab {
 
     /// Changed files once the patch is read.
     pub fn file_count(&self) -> Option<usize> {
-        matches!(self.load, Load::Ready).then_some(self.files.len())
+        matches!(self.load, Load::Ready(())).then_some(self.files.len())
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -497,9 +492,10 @@ impl FilesTab {
                 .rounded(px(4.))
                 .text_small()
                 .font_family(cx.theme().mono_font_family.clone())
-                .when(self.current == Some(ix), |d| d.bg(theme.selected).text_color(theme.text))
+                .when(self.current == Some(ix), |d| d.text_color(theme.text))
                 .when(is_viewed, |d| d.text_color(theme.text_muted))
-                .hover(|d| d.bg(theme.hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
+                .map(|d| hover_bg(d, if self.current == Some(ix) { theme.selected } else { theme.hover.opacity(0.) }, Some(theme.hover)))
                 .child(div().w(px(12.)).flex_none().text_color(color).child(letter))
                 .child(
                     div()
@@ -509,7 +505,6 @@ impl FilesTab {
                 )
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(div().flex_none().text_color(theme.open.fg).child(format!("+{}", file.additions())))
-                .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
         });
         v_flex()
             .id("files-list")
@@ -640,7 +635,9 @@ impl FilesTab {
                     v_flex()
                         .id(("files-thread", ix))
                         .when(resolved, |d| d.opacity(0.6))
-                        .when(t.line.is_some(), |d| d.cursor_pointer().hover(|d| d.bg(theme.hover)))
+                        .when(t.line.is_some(), |d| d.cursor_pointer())
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_thread(ix, cx)))
+                        .map(|d| hover_bg(d, theme.hover.opacity(0.), t.line.map(|_| theme.hover)))
                         .child(
                             h_flex()
                                 .px(px(8.))
@@ -666,8 +663,7 @@ impl FilesTab {
                                 let n = t.comments.len() - shown;
                                 d.child(div().text_color(theme.text_muted).child(format!("{n} more replies")))
                             },
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_thread(ix, cx))),
+                        )),
                 )
                 .when_some(reply, |d, state| {
                     let empty = state.read(cx).value().trim().is_empty();
@@ -775,11 +771,11 @@ impl FilesTab {
 impl Render for FilesTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let diff = match (&self.load, &self.diff) {
-            (Load::Loading, _) => return tabs::message(&["Loading the diff\u{2026}"], cx),
-            (Load::Failed(e), _) => return tabs::message(&["The diff is not available.", e], cx),
-            (Load::Ready, _) if self.files.is_empty() => return tabs::message(&["No changed files."], cx),
-            (Load::Ready, None) => return tabs::message(&["No changed files."], cx),
-            (Load::Ready, Some(diff)) => diff.clone(),
+            (Load::Loading, _) => return empty_state(&["Loading the diff\u{2026}"], cx).into_any_element(),
+            (Load::Failed(e), _) => return empty_state(&["The diff is not available.", e], cx).into_any_element(),
+            (Load::Ready(()), _) if self.files.is_empty() => return empty_state(&["No changed files."], cx).into_any_element(),
+            (Load::Ready(()), None) => return empty_state(&["No changed files."], cx).into_any_element(),
+            (Load::Ready(()), Some(diff)) => diff.clone(),
         };
         bench::diff_shown(&diff, window, cx);
         let viewed = self.viewed.clone();

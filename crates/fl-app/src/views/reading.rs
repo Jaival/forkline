@@ -22,7 +22,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window, actions, div, px,
 };
 use rusqlite::Connection;
@@ -404,16 +404,6 @@ impl ReadingPane {
         }
     }
 
-    fn message(&self, text: &'static str, cx: &App) -> AnyElement {
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(cx.palette().text_muted)
-            .child(text)
-            .into_any_element()
-    }
 }
 
 impl Render for ReadingPane {
@@ -434,7 +424,7 @@ impl Render for ReadingPane {
             .on_action(cx.listener(Self::show_files))
             .size_full();
         if self.item.is_none() && self.target.is_none() {
-            return root.child(self.message("Select an item", cx));
+            return root.child(super::empty_state(&["Select an item"], cx));
         }
         let root = root
             .child(header::render(self.item.as_ref(), self.detail.as_ref(), self.header_extra(), cx))
@@ -447,13 +437,13 @@ impl Render for ReadingPane {
                 // Loading takes a frame or two; show no text that would flash.
                 (Some(_), false) => "",
             };
-            return root.child(self.message(text, cx));
+            return root.child(super::empty_state(&[text], cx));
         };
         bench::ready("item", window, cx);
         let body = match (self.tab, detail.pr()) {
             (PaneTab::Files, Some(_)) => match &self.files {
                 Some(files) => files.clone().into_any_element(),
-                None => self.message("", cx),
+                None => super::empty_state(&[], cx).into_any_element(),
             },
             (PaneTab::Commits, Some(pr)) => tabs::commits(pr, cx),
             (PaneTab::Checks, Some(pr)) => tabs::checks(pr, cx),

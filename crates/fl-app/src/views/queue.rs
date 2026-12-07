@@ -14,6 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use crate::motion::hover_bg;
 use crate::motion::DropdownMenu as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -80,18 +81,6 @@ fn done_failed_text(sent: usize, total: usize, error: &str) -> String {
 /// How long "Done all" waits before it sends, so Undo can take it back:
 /// GitHub has no way to restore a done notification.
 const UNDO_DONE: Duration = Duration::from_secs(6);
-
-/// `now`, `5m`, `2h`, `3d`, `4w`, `2y`.
-pub(super) fn age(now: i64, then: i64) -> String {
-    match now - then {
-        ..60 => "now".into(),
-        s @ 60..3_600 => format!("{}m", s / 60),
-        s @ 3_600..86_400 => format!("{}h", s / 3_600),
-        s @ 86_400..604_800 => format!("{}d", s / 86_400),
-        s @ 604_800..31_536_000 => format!("{}w", s / 604_800),
-        s => format!("{}y", s / 31_536_000),
-    }
-}
 
 struct Snapshot {
     rows: Vec<QueueRow>,
@@ -768,14 +757,13 @@ impl Queue {
                     .gap(px(12.))
                     .items_center()
                     .rounded(RADIUS)
-                    .when(selected, |d| d.bg(p.selected))
-                    .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         this.select(Some(row_ix), cx);
                         if ev.click_count() >= 2 {
                             this.open(window, cx);
                         }
                     }))
+                    .map(|d| hover_bg(d, if selected { p.selected } else { p.hover.opacity(0.) }, (!selected).then_some(p.hover)))
                     .child(Icon::new(icon).with_size(px(16.)).flex_none().text_color(icon_color))
                     .child(
                         v_flex()
@@ -835,7 +823,7 @@ impl Queue {
                                                 .child("drafts"),
                                         )
                                     })
-                                    .child(age(fl_sync::now(), row.updated_at)),
+                                    .child(crate::text::ago(fl_sync::now() - row.updated_at)),
                             )
                             .map(|d| match reason {
                                 Some(reason) => d.child(reason),
@@ -1117,16 +1105,7 @@ impl Render for Queue {
         });
 
         let body = if self.rows.is_empty() {
-            div()
-                .id("queue-empty")
-                .test_support()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(p.text_muted)
-                .child(self.empty_text())
-                .into_any_element()
+            super::empty_state(&[self.empty_text()], cx).id("queue-empty").test_support().into_any_element()
         } else {
             let list = v_virtual_list(cx.entity(), "queue-list", self.sizes.clone(), |this, range, _, cx| {
                 if range.end + LOAD_AHEAD >= this.items.len() {
