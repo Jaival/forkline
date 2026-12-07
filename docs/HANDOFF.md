@@ -2116,8 +2116,8 @@ Open decisions:
 - G4 order.
 - Multi-account ("Add account" in the account menu and the palette) is
   its own phase, not G4 or G5 (decided 2026-11-27). It changes the schema
-  (storage, token per account, which DB): plan it before code. Its order
-  relative to G5 is not decided.
+  (storage, token per account, which DB): plan it before code. It comes
+  after G5 (decided 2026-12-07).
 
 ### After G4: code reuse (G5)
 
