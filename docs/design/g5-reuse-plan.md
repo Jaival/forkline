@@ -142,4 +142,4 @@ improve a little (fl-app rebuilds less), not measured.
    refactors (Opus at high).
 
 Multi-account is not in G4 or G5: it gets its own phase (schema change;
-plan it before code).
+plan it before code). It comes after G5 (decided 2026-12-07).
