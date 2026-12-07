@@ -195,13 +195,7 @@ impl ReposView {
 impl HasRows for ReposView {
     type Row = RepoRow;
 
-    fn rows(&self) -> &Rows<RepoRow> {
-        &self.rows
-    }
-
-    fn rows_mut(&mut self) -> &mut Rows<RepoRow> {
-        &mut self.rows
-    }
+    super::rows::rows_field!();
 
     fn open_ref(&self, row: &RepoRow) -> Option<ViewRef> {
         Some(ViewRef::Repo { repo_id: row.id })
@@ -244,7 +238,7 @@ impl Render for ReposView {
             } else {
                 "No repositories cached yet."
             };
-            super::empty(text, cx)
+            super::empty_state(&[text], cx).into_any_element()
         } else {
             rows::list("repos-list", cx, self, Self::row)
         };

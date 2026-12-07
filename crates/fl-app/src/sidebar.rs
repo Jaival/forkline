@@ -36,7 +36,7 @@ pub fn render(
         // Selected: the accent-tinted row colour; hover: the neutral raised one.
         let (bg, fg, icon_fg) = if selected { (p.selected, p.text_strong, p.accent_text) } else { (p.surface, p.text_muted, p.text_muted) };
         let count = (count > 0).then(|| {
-            let text = if count > 99 { "99+".to_owned() } else { count.to_string() };
+            let text = crate::text::count(count);
             div().text_small().text_color(if selected { p.accent_text } else { p.text_muted }).child(text)
         });
         let row = h_flex()

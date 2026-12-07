@@ -2259,3 +2259,40 @@ Runs in order 1-5:
   new-2 and new-5 missed `animation_fps` (new-5 also `diff_scroll_fps`),
   on both sides. Decision (user, 2026-12-06): merge #22 as is; 2 ms on
   Home is accepted.
+
+## G5 progress (2026-12-07)
+
+Plan: `docs/design/g5-reuse-plan.md`. One branch and PR per step.
+
+- Step 1 (`g5-helpers`): small shared helpers in fl-app.
+  - `text.rs`: `ago(secs)` ("12 s", "2 min", "3 h", "4 d", "3 wk", "2 y")
+    for the footer, queue rows, Explore, commits and the conversation;
+    `count(n)` for the "99+" badges (rail, sidebar). Visible change: queue
+    rows say "0 s" / "12 s" where they said "now", and "5 min" for "5m".
+    The age column is `flex_none`; the title truncates first.
+  - `views::empty_state(lines, cx)` (first line normal, the rest small)
+    replaces `views::empty`, `reading.rs` `message`, `tabs.rs` `message`
+    and the queue's inline empty text. Not replaced: `repo.rs` `muted`
+    (inline section text, not centred) and the picker's "Loading…" /
+    "No match" (small inline text). Both differ in look from an empty state.
+  - `views::Load<T>` (`Loading`, `Failed(text)`, `Ready(T)`): Repo uses
+    `Load<Option<Box<RepoOverview>>>` (`Ready(None)` = not cached), Files
+    uses `Load<()>`.
+  - `rows::rows_field!()` writes `rows` / `rows_mut` for Explore, Repos
+    and Search.
+  - Background hovers now fade (`motion::hover_bg`): queue rows, the file
+    list, review threads, label / assignee picker rows, repo cards, the
+    footer error button, Appearance cards, font chips and segments. Left
+    as is: text-colour and underline hovers, kit button hovers.
+  - Checks: clippy, `cargo test --workspace` 337 pass. PrintWindow shots
+    (`C:/Users/saija/cargo-target/shots/g5s1/`, `run.sh`): Home dark and
+    light, Appearance dark. Hover itself needs a mouse; not captured.
+  - Bench (`shots/g5s1/ab.sh`, `ab.log`): 5 rounds base (`origin/main`
+    d045a1a) vs new, alternated, AC power, no build running. Both sides
+    show the same two slow modes: every run launches in about 1.17-1.69 s
+    (`launch_ms` and `app_startup_ms` miss; earlier notes had 243-292 ms),
+    and some runs drop to a flat 30 fps (base-3, new-4, new-5; base-5 in
+    diff scroll only). Clean runs: `anim_hover_fps` 240 on both,
+    `animation_fps` 203-231 both, search p95 11-14 ms both. No regression
+    seen. The slow launch on both sides is new and not investigated.
+- Next: step 2 (fl-db query helpers), Sonnet per the plan.

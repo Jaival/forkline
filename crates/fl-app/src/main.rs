@@ -19,6 +19,7 @@ mod sidebar;
 mod signin;
 mod smooth_scroll;
 mod store;
+mod text;
 mod theme;
 mod titlebar;
 mod toast;
