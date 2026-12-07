@@ -1,10 +1,11 @@
-use fl_db::{Db, queries::views};
+mod common;
+
+use fl_db::queries::views;
 use fl_types::QueueKind;
 
 #[test]
 fn save_list_replace_delete() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("t.db")).unwrap();
+    let (_dir, db) = common::fresh();
     db.write(|c| {
         let a = views::save(c, QueueKind::Pulls, "mine", "author:me", 1)?;
         views::save(c, QueueKind::Inbox, "bugs", "label:bug", 2)?;

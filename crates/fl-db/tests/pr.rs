@@ -1,9 +1,10 @@
+mod common;
+
 use fl_db::{Db, queries::pr};
 use fl_types::{DiffSide, PageReq};
 
 fn seeded() -> (tempfile::TempDir, Db) {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("t.db")).unwrap();
+    let (dir, db) = common::fresh();
     db.write(|c| {
         c.execute_batch(
             "INSERT INTO repos (id, node_id, owner, name, updated_at) VALUES (1, 'R', 'o', 'r', 0);

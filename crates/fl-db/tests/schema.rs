@@ -1,12 +1,9 @@
+mod common;
+
+use common::fresh;
 use fl_db::rusqlite::types::Value;
 use fl_db::{Db, migrate, queries};
 use fl_types::{InboxFilter, IssueFilter, IssueState, PageReq, QueueKind, QueueQuery};
-
-fn fresh() -> (tempfile::TempDir, Db) {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("t.db")).unwrap();
-    (dir, db)
-}
 
 #[test]
 fn migrates_to_latest_and_is_idempotent() {

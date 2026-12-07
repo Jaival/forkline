@@ -289,7 +289,7 @@ pub fn merge_candidates(conn: &Connection, q: &QueueQuery, cond: Option<&Cond>) 
 /// then number (oldest first); ids that are not cached PRs are left out.
 pub fn merge_batch(conn: &Connection, ids: &[IssueId]) -> rusqlite::Result<Vec<BatchPr>> {
     let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
-    conn.prepare_cached(
+    let sql = format!(
         "SELECT i.id, i.repo_id, r.owner || '/' || r.name, i.number, i.title, u.login,
            CASE
              WHEN i.state = 'merged' THEN 'Merged'
@@ -301,15 +301,16 @@ pub fn merge_batch(conn: &Connection, ids: &[IssueId]) -> rusqlite::Result<Vec<B
              WHEN d.mergeable = 'CONFLICTING' THEN 'Has conflicts'
              WHEN COALESCE(d.mergeable, '') <> 'MERGEABLE' THEN 'Mergeability unknown'
              WHEN d.review_decision = 'CHANGES_REQUESTED' THEN 'Changes requested'
-             WHEN EXISTS (SELECT 1 FROM pending_fields p WHERE p.table_name = 'issues' AND p.row_id = i.id)
-               THEN 'A change is waiting to sync'
+             WHEN {} THEN 'A change is waiting to sync'
            END
          FROM issues i JOIN repos r ON r.id = i.repo_id
          LEFT JOIN users u ON u.id = i.author_id
          LEFT JOIN pr_details d ON d.issue_id = i.id
          WHERE i.is_pr = 1 AND i.id IN (SELECT value FROM json_each(?1))
          ORDER BY r.owner, r.name, i.number",
-    )?
+        super::pending_exists("issues", "i.id")
+    );
+    conn.prepare_cached(&sql)?
     .query_map([ids], |r| {
         Ok(BatchPr {
             issue_id: r.get(0)?,
