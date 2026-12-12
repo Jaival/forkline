@@ -83,9 +83,10 @@ fn done_failed_text(sent: usize, total: usize, error: &str) -> String {
     format!("Marked {sent} of {total} done. {failed} failed: {error}")
 }
 
-/// How long "Done all" waits before it sends, so Undo can take it back:
-/// GitHub has no way to restore a done notification.
-const UNDO_DONE: Duration = Duration::from_secs(6);
+/// How long "Done all" and Approve wait before they send, so Undo can take
+/// them back: GitHub has no way to restore a done notification, and a review
+/// notifies the author at once.
+pub(super) const UNDO_DONE: Duration = Duration::from_secs(6);
 
 struct Snapshot {
     rows: Vec<QueueRow>,

@@ -177,4 +177,10 @@ impl Store {
         let handle = self.runtime.spawn(fut);
         cx.background_spawn(handle)
     }
+
+    /// Run a short engine call to its end on this thread: a local write that
+    /// must be in the database before the next step (or before the app exits).
+    pub fn run_now<T>(&self, fut: impl Future<Output = T>) -> T {
+        self.runtime.block_on(fut)
+    }
 }

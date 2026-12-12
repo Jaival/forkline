@@ -7,7 +7,7 @@ use super::*;
 use crate::test_support::open_seeded;
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
-use crate::views::queue::Queue;
+use crate::views::queue::{Queue, UNDO_DONE};
 use crate::workspace::Workspace;
 
 // Inbox order: 101 review request (PR 3), 102 mention (issue 1), 103 mention
@@ -352,12 +352,81 @@ fn a_approves_the_pull_request(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path());
     show(cx, handle, &ws, "101", 3);
     press(cx, handle, "a");
-    wait_for(cx, "approve queued", |cx| kinds(cx).contains(&"submit_review".to_owned()));
-    let review = actions(cx).into_iter().find(|(kind, _)| kind == "submit_review").unwrap().1;
-    assert!(review.contains("APPROVE"), "payload: {review}");
+    // A second `a` in the undo time does not approve twice.
+    press(cx, handle, "a");
+    cx.run_until_parked();
+    assert!(payloads(cx, "submit_review").is_empty(), "waits for Undo");
+    assert_eq!((count(cx, handle, "action-approve"), count(cx, handle, "action-approve-undo")), (0, 1));
+    cx.executor().advance_clock(UNDO_DONE);
+    wait_for(cx, "approve queued", |cx| !payloads(cx, "submit_review").is_empty());
+    let reviews = payloads(cx, "submit_review");
+    assert_eq!(reviews.len(), 1);
+    assert!(reviews[0].contains("APPROVE"), "payload: {}", reviews[0]);
+    assert_eq!((count(cx, handle, "action-approve"), count(cx, handle, "action-approve-undo")), (1, 0));
     // Applied at once: a local review row.
     let state: String = read_db(cx, |c| c.query_row("SELECT state FROM reviews WHERE pr_id = 3", [], |r| r.get(0)));
     assert_eq!(state, "APPROVED");
+}
+
+#[gpui_kit::test]
+fn undo_takes_an_approve_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    show(cx, handle, &ws, "101", 3);
+    press(cx, handle, "a");
+    click(cx, handle, "action-approve-undo");
+    assert_eq!(count(cx, handle, "action-approve"), 1);
+    cx.executor().advance_clock(UNDO_DONE);
+    press(cx, handle, "j");
+    assert!(payloads(cx, "submit_review").is_empty());
+}
+
+#[gpui_kit::test]
+fn the_next_row_sends_a_waiting_approve_once_for_the_first_pr(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    show(cx, handle, &ws, "101", 3);
+    press(cx, handle, "a");
+    press(cx, handle, "j");
+    wait_for(cx, "approve queued", |cx| !payloads(cx, "submit_review").is_empty());
+    cx.executor().advance_clock(UNDO_DONE);
+    cx.run_until_parked();
+    let reviews = payloads(cx, "submit_review");
+    assert_eq!(reviews.len(), 1);
+    assert!(reviews[0].contains("\"pr_id\":3"), "{reviews:?}");
+}
+
+#[gpui_kit::test]
+fn closing_the_tab_or_the_app_sends_a_waiting_approve(cx: &mut TestAppContext) {
+    for quit in [false, true] {
+        let (handle, _, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+        press(cx, handle, "a");
+        assert!(payloads(cx, "submit_review").is_empty());
+        if quit {
+            // As `main` does when its last window closes.
+            cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+            cx.quit();
+        } else {
+            press(cx, handle, "ctrl-w");
+        }
+        // No wait: it is in the database before the app can exit.
+        assert_eq!(payloads(cx, "submit_review").len(), 1, "quit {quit}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_merge_goes_out_after_a_waiting_approve(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    press(cx, handle, "a");
+    reading.update(cx, |pane, cx| {
+        pane.pick_merge(MergeMethod::Squash, cx);
+        pane.confirm_merge(cx);
+    });
+    wait_for(cx, "merge queued", |cx| kinds(cx).contains(&"merge".to_owned()));
+    let sent: Vec<String> = kinds(cx).into_iter().filter(|k| k == "merge" || k == "submit_review").collect();
+    assert_eq!(sent, ["submit_review", "merge"]);
 }
 
 #[gpui_kit::test]

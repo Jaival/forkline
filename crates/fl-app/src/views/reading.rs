@@ -150,6 +150,8 @@ pub struct ReadingPane {
     pub(super) notice: Option<SharedString>,
     /// The merge method picked, waiting for Confirm.
     pub(super) merge_confirm: Option<MergeMethod>,
+    /// An approve that Undo can still take back.
+    approval: Option<action_bar::Approval>,
     /// What the Merge button offers: the method last sent in the PR's repo,
     /// else a merge commit.
     pub(super) merge_method: MergeMethod,
@@ -157,6 +159,8 @@ pub struct ReadingPane {
     _store: Subscription,
     /// The Files tab label and the composer count the PR's drafts.
     _drafts: Subscription,
+    /// Closing the tab or the app sends an approve that still waits.
+    _close: [Subscription; 2],
 }
 
 impl ReadingPane {
@@ -185,10 +189,18 @@ impl ReadingPane {
             return_focus: None,
             notice: None,
             merge_confirm: None,
+            approval: None,
             merge_method: MergeMethod::Merge,
             focus: cx.focus_handle(),
             _store: subscription,
             _drafts: cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()),
+            _close: [
+                cx.on_release(|this, cx| this.send_approval_now(cx)),
+                cx.on_app_quit(|this, cx| {
+                    this.send_approval_now(cx);
+                    std::future::ready(())
+                }),
+            ],
         }
     }
 
@@ -216,6 +228,7 @@ impl ReadingPane {
             return;
         }
         self.target = target;
+        self.send_approval(cx);
         // A draft belongs to the item it was written for. The box held the
         // focus only if the user clicked into the pane; then it stays there.
         self.reply = None;
