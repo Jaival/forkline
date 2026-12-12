@@ -83,4 +83,4 @@ is a screen that is slow to draw (the big diff), not the animation code.
 
 ## How Forkline uses it (G3 step 6)
 
-See `crates/fl-app/src/motion.rs` and `docs/HANDOFF.md` "G3 step 6 state".
+See `crates/fl-app/src/motion.rs` and `docs/handoff/archive/2026-12-10.md` "G3 step 6 state".

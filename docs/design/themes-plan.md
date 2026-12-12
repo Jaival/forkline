@@ -1,6 +1,6 @@
 # Plan: look refresh, colour themes, custom accent and fonts (GPUI G2)
 
-Date: 2026-11-17. Status: done (steps 1-7, 2026-11-20; see `docs/HANDOFF.md`).
+Date: 2026-11-17. Status: done (steps 1-7, 2026-11-20; see `docs/handoff/archive/2026-12-10.md`).
 Mockups: the "Forkline before / after", "Theme options" and "Custom accent"
 boards on the design canvas (https://claude.ai/artifact/KB3eRiBLYpyWRS8SiJBpcA).
 
@@ -150,7 +150,7 @@ Each step: clippy `-D warnings` and `cargo test --workspace` pass, a note in
      renders at 16 px" here.
    - Rail 52 px with 34 px buttons, unread count badge instead of a dot.
    - Dock tabs: icon per view, rounded active tab; tab titles `#42 title`
-     (open item in HANDOFF).
+     (open item in `docs/handoff/archive/2026-12-10.md`).
    - Queue: 48 px header, sentence-case group headings with no fill, 54 px
      rounded rows with no borders, author avatar (initials, colour from a hash
      of the login), unread accent dot, tinted selected fill (no white bar).

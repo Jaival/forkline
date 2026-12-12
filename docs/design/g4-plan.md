@@ -1,6 +1,6 @@
 # G4 plan: finish the G3 workflow items
 
-Source: G3 open items (`docs/HANDOFF.md`, "G3 wrap-up (2026-11-27)") and
+Source: G3 open items (`docs/handoff/archive/2026-12-10.md`, "G3 wrap-up (2026-11-27)") and
 D12 / D13 in `docs/design/g3-workflow-review.md`. Order and open questions
 to agree with the user before any code. One step per branch and PR. Each
 step ends with `cargo clippy --workspace --all-targets -- -D warnings`,
@@ -210,7 +210,7 @@ Open (all before code):
 
 ## Step 5 (optional): frame-rate gap after the G3 step 5 rebase
 
-Facts (HANDOFF, G3 step 5 section): after the rebase, `animation_fps`
+Facts (`docs/handoff/archive/2026-12-10.md`, G3 step 5 section): after the rebase, `animation_fps`
 163-221 (base 205-236, lowest in palette or dialog), diff scroll 210-240
 (base 236-240). Every budget passes (120 fps). Step 5 added Home as the
 launch view, `RowReason` SQL, the footer note, Home's `repos` listener.

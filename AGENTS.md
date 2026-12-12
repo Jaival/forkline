@@ -18,3 +18,7 @@ Use the single-context layout: root `CONTEXT.md` and `docs/adr/`. See `docs/agen
 - Narrow: `cargo test -p fl-app` (or `-p <crate>`)
 - Build: `cargo build --release -p fl-app` (binary `target/release/forkline.exe`)
 - Bench: `cargo build --release -p fl-app -p fl-bench`, then `target/release/fl-bench gpui`
+
+## Rules
+
+- Query functions in `fl_db::queries` page collections and return at most 100 rows per call (`LIMIT 100`).

@@ -84,7 +84,7 @@ impl Args {
 /// kit's `TitleBar::window_options` (a transparent title bar: on Windows the
 /// client area covers the caption). G2 measured it at `diff_scroll_fps` 103;
 /// G3 step 4 found that was battery power, not the title bar: on AC both
-/// frames run at 240 fps (`docs/HANDOFF.md`, G3 step 4).
+/// frames run at 240 fps (`docs/handoff/archive/2026-12-10.md`, G3 step 4).
 ///
 /// On Windows the window opens hidden; `main` shows it cloaked and uncloaks
 /// it after its first frame (GPUI draws no frames for a hidden window), so

@@ -1,5 +1,5 @@
 //! Read queries, one file per view. Each file is owned by one Phase 1 agent
-//! (see docs/HANDOFF.md). Every list query must use an index; the
+//! (see docs/handoff/archive/2026-12-10.md). Every list query must use an index; the
 //! `query_plans` test checks this with EXPLAIN QUERY PLAN.
 
 pub mod explore;

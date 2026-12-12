@@ -67,7 +67,7 @@ UI tests, a bench run and a handoff note.
    not expose line selection: check its API first and report options if it
    blocks.
 
-Then Explore sync (plan in `docs/HANDOFF.md`), then the Tauri removal (ask
+Then Explore sync (plan in `docs/handoff/archive/2026-12-10.md`), then the Tauri removal (ask
 first).
 
 Step 1 is done (2026-11-18). Decided for 7: send it (GitHub "done" also
@@ -75,7 +75,7 @@ returns on new activity, like the local `done_at`).
 
 Steps 2-5 and Explore sync are done (2026-11-18). Gap 11 rest (grouped /
 flat), session drafts and the merge method per repo are done too (G1 parts
-1-3, 2026-11-18; see HANDOFF.md). No gap is left. The manual pass on fake
+1-3, 2026-11-18; see `docs/handoff/archive/2026-12-10.md`). No gap is left. The manual pass on fake
 data passed, and the Tauri app was deleted (2026-11-18); the binary is now
 `forkline`. This document is kept as the record of the comparison.
 

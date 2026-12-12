@@ -96,6 +96,9 @@ Saves ~40 lines; removes the typo risk. Must land before step 4.
   `load_more`, `reload`, generation, loading). Let `Rows` take a
   filter/snapshot fetch so the queue (Home, Inbox, PRs, Issues, Reviews)
   uses it.
+- First commit: `plans/002-queue-uses-shared-list-helpers.md` (Queue shows
+  read failures, calls the shared list helpers). Decide the keep-selection
+  rule before it (`plans/README.md`, owner decisions).
 - Depends on step 3. `queue/tests.rs` (657 lines) and the bench
   (`first_page_ms`, `open_home_ms`, switch tab) depend on it.
 - Bench before and after, alternated with a step 3 build.
