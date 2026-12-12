@@ -77,6 +77,93 @@ fn tabs(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     cx.read(|cx| ws.read(cx).tab_groups(cx).into_iter().next().unwrap())
 }
 
+/// With real font metrics, every control of the Inbox header and filter row,
+/// and every row's number, stays inside the list, from the narrowest list to
+/// the widest text. The filter field keeps its minimum width.
+#[test]
+fn the_inbox_fits_its_list_at_every_width_and_text_size() {
+    use crate::fonts::Fonts;
+
+    crate::test_support::with_real_text("the_inbox_fits_its_list_at_every_width_and_text_size", |cx| {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = format!(
+            "{SEED} UPDATE repos SET owner = 'forkline-demo', name = 'project-' || id || '-with-a-long-name';
+             UPDATE issues SET number = 12345; UPDATE users SET login = 'somebody-with-a-long-login' WHERE id = 2;"
+        );
+        let (handle, ws) = start(cx, dir.path(), &sql);
+        for percent in [100, 140] {
+            cx.update(|cx| {
+                cx.set_global(Fonts { size: percent, ..Fonts::default() });
+                crate::fonts::apply(cx);
+            });
+            for view in [ViewRef::Inbox, ViewRef::Pulls { repo_id: Some(2) }] {
+                cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open(view.clone(), window, cx))).unwrap();
+                for width in [1400., 1000., 800.] {
+                    cx.simulate_window_resize(handle, size(px(width), px(700.)));
+                    for _ in 0..3 {
+                        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+                        cx.run_until_parked();
+                    }
+                    let who = format!("{view:?} at {width} px, {percent} %");
+                    cx.update_window(handle, |_, window, _| {
+                        let row = window.find(("queue-row", 0usize)).bounds();
+                        // The row's inset is 8 px on each side.
+                        let (left, right) = (row.left() - px(8.), row.right() + px(8.));
+                        let mut ids = vec!["queue-repo-filter", "queue-filter", "queue-grouped", "queue-unread", "queue-views"];
+                        if view == ViewRef::Inbox {
+                            ids.push("queue-more");
+                        }
+                        for id in ids {
+                            let b = window.find(id).bounds();
+                            assert!(b.left() >= left && b.right() <= right, "{who}: {id} {b:?} is outside {left:?}..{right:?}");
+                        }
+                        let field = window.find("queue-filter").bounds().size.width;
+                        let min = px(160. * f32::from(percent) / 100.);
+                        assert!(field >= min - px(1.), "{who}: the filter field is {field:?}");
+                        let numbers = window.find_all(("queue-number", 0usize));
+                        assert_eq!(numbers.len(), 1, "{who}: a number");
+                        // The row's own padding is 12 px.
+                        assert!(numbers[0].bounds().right() <= row.right() - px(12.), "{who}: number {:?}", numbers[0].bounds());
+                    })
+                    .unwrap();
+                }
+            }
+        }
+    });
+}
+
+/// An author shows whole or not at all, never as a sliver of the avatar.
+#[test]
+fn an_author_shows_whole_or_not_at_all() {
+    crate::test_support::with_real_text("an_author_shows_whole_or_not_at_all", |cx| {
+        let mut seen = Vec::new();
+        for name in ["web", "project-with-a-name", "project-with-a-longer-name"] {
+            let dir = tempfile::tempdir().unwrap();
+            let sql = format!("{SEED} UPDATE repos SET owner = 'forkline', name = '{name}-' || id; UPDATE users SET login = 'somebody-long-' || id;");
+            let (handle, ws) = start(cx, dir.path(), &sql);
+            cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open(ViewRef::Inbox, window, cx))).unwrap();
+            for width in (800..1400).step_by(50) {
+                cx.simulate_window_resize(handle, size(px(width as f32), px(700.)));
+                for _ in 0..3 {
+                    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+                    cx.run_until_parked();
+                }
+                cx.update_window(handle, |_, window, _| {
+                    let author = &window.find_all(("queue-author", 0usize))[0];
+                    // The dot, the avatar and "somebody-long-2" take more than 100 px.
+                    assert!(author.bounds().size.width > px(100.), "{name} at {width} px: {:?}", author.bounds());
+                    let number = window.find_all(("queue-number", 0usize))[0].bounds();
+                    let same_line = author.bounds().center().y < number.bottom();
+                    assert_eq!(author.visible(), same_line, "{name} at {width} px");
+                    seen.push(author.visible());
+                })
+                .unwrap();
+            }
+        }
+        assert!(seen.contains(&true) && seen.contains(&false), "both cases occur");
+    });
+}
+
 #[gpui_kit::test]
 fn done_all_hides_rows_and_undo_brings_them_back(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -128,7 +215,12 @@ fn done_merged_closed_sends_after_the_undo_time(cx: &mut TestAppContext) {
     let seed = format!("{SEED} UPDATE issues SET state = 'merged' WHERE id = 3; UPDATE notifications SET id = '501' WHERE id = 'rev';");
     let (handle, ws) = start(cx, dir.path(), &seed);
     let queue = queue_of(cx, handle, &ws);
-    cx.update_window(handle, |_, window, cx| window.click("queue-done-closed", cx)).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("queue-more", cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(0usize, cx);
+    })
+    .unwrap();
     cx.run_until_parked();
     // Only `501` belongs to the merged PR #3.
     assert!(!cx.read(|cx| queue.read(cx).keys().contains(&"501")));

@@ -714,10 +714,6 @@ impl Queue {
         let style = ListIcons::get(cx);
         let queue = cx.weak_entity();
 
-        let mut repo = row.repo.clone();
-        if let Some(number) = row.number {
-            repo.push_str(&format!(" #{number}"));
-        }
         let drafts = row.issue_id.filter(|_| row.is_pr).is_some_and(|id| Drafts::global(cx).read(cx).count(id) > 0);
         let check = row.checks.map(|state| match state {
             CheckState::Success => (IconName::Check, p.open.fg),
@@ -725,10 +721,14 @@ impl Queue {
             CheckState::Pending => (IconName::Clock, p.pending.fg),
         });
         let author = row.author.as_ref().map(|login| {
-            h_flex()
+            let who = h_flex()
+                .id(("queue-author", row_ix))
+                .test_support()
+                .flex_none()
+                .max_w(scaled(160.))
                 .gap(px(6.))
                 .items_center()
-                .min_w_0()
+                .child("\u{b7}")
                 .child(crate::rail::avatar(login, 14., p))
                 .child(div().truncate().child(login.clone()))
                 .when(row.bot, |d| {
@@ -742,7 +742,17 @@ impl Queue {
                             .text_label()
                             .child("bot"),
                     )
-                })
+                });
+            // The author gives way before the repo name does: when it does not
+            // fit whole, it wraps below the one visible line.
+            h_flex()
+                .flex_wrap()
+                .flex_shrink(1000.)
+                .min_w_0()
+                .h(scaled(16.))
+                .overflow_hidden()
+                .child(div().h_full())
+                .child(who)
         });
         let reason = row.reason.map(|reason| {
             let color = match reason {
@@ -803,8 +813,21 @@ impl Queue {
                                     .text_color(p.text_muted)
                                     .overflow_hidden()
                                     .when(!row.repo.is_empty(), |d| d.child(crate::repo_color::dot(&row.repo, cx)))
-                                    .child(div().flex_none().font_family(mono).text_label().child(repo))
-                                    .when_some(author, |d, author| d.child("\u{b7}").child(author))
+                                    .when(!row.repo.is_empty(), |d| {
+                                        d.child(div().min_w_0().truncate().font_family(mono.clone()).text_label().child(row.repo.clone()))
+                                    })
+                                    .when_some(row.number, |d, number| {
+                                        d.child(
+                                            div()
+                                                .id(("queue-number", row_ix))
+                                                .test_support()
+                                                .flex_none()
+                                                .font_family(mono)
+                                                .text_label()
+                                                .child(format!("#{number}")),
+                                        )
+                                    })
+                                    .children(author)
                                     .when_some(check, |d, (icon, color)| {
                                         d.child(Icon::new(icon).with_size(px(12.)).flex_none().text_color(color))
                                     }),
@@ -866,11 +889,31 @@ impl Queue {
         let button = Button::new("queue-repo-filter").outline().small().dropdown_caret(true);
         let button = match self.query.repo_id {
             None => button.label(label),
-            Some(_) => button.child(
-                h_flex().gap(px(6.)).items_center().child(crate::repo_color::dot(&label, cx)).child(label),
-            ),
+            // The name without its owner, as in the sidebar, and not wider
+            // than the narrowest list has room for; the tooltip has it all.
+            Some(_) => {
+                let name = label.rsplit('/').next().unwrap_or(&label).to_owned();
+                button.tooltip(label.clone()).child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(crate::repo_color::dot(&label, cx))
+                        .child(div().max_w(px(120.)).truncate().child(name)),
+                )
+            }
         };
         button.dropdown_menu(repo_filter_menu(repos, queue))
+    }
+
+    /// Inbox: the header's "..." menu.
+    fn more_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let queue = cx.weak_entity();
+        Button::new("queue-more").ghost().small().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
+            let queue = queue.clone();
+            menu.item(PopupMenuItem::new("Mark done: merged and closed").on_click(move |_, _, cx| {
+                let _ = queue.update(cx, |q, cx| q.done_all(None, true, cx));
+            }))
+        })
     }
 
     /// The `/` row under the header, and the result line when a filter is set.
@@ -896,17 +939,23 @@ impl Queue {
                 h_flex()
                     .key_context("QueryBar")
                     .on_action(cx.listener(Self::escape_filter))
-                    .h(scaled(30.))
-                    .pl(px(12.))
-                    .pr(px(12.))
-                    .gap(px(6.))
+                    // The buttons move to a second line when the field would
+                    // get less than its minimum width beside them.
+                    .flex_wrap()
+                    .min_h(scaled(30.))
+                    .px(px(12.))
+                    .pb(px(3.))
+                    .gap_x(px(6.))
+                    .gap_y(px(3.))
                     .items_center()
                     // A field, not text: its own fill and border set it apart
                     // from the ghost buttons beside it.
                     .child(
                         h_flex()
+                            .id("queue-filter")
+                            .test_support()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(scaled(160.))
                             .h(scaled(24.))
                             .px(px(8.))
                             .gap(px(6.))
@@ -918,7 +967,7 @@ impl Queue {
                             .child(div().text_color(p.text_faint).child("/"))
                             .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).bordered(false))),
                     )
-                    .child(
+                    .child(h_flex().flex_none().gap(px(6.)).items_center().child(
                         Button::new("queue-grouped")
                             .ghost()
                             .small()
@@ -950,7 +999,7 @@ impl Queue {
                                 let _ = queue.update(cx, |q, cx| q.set_filter_text("", window, cx));
                             }))
                         },
-                    )),
+                    ))),
             )
             .when(!self.filter.is_empty(), |d| {
                 d.child(
@@ -1066,25 +1115,22 @@ impl Render for Queue {
             .pr(px(12.))
             .gap(px(8.))
             .items_center()
+            // No control may draw over the reading pane.
+            .overflow_hidden()
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_pane_title()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )
             .when(counts_ready, |d| {
-                d.child(div().text_secondary().text_color(p.text_muted).child(total.to_string()))
+                d.child(div().flex_none().text_secondary().text_color(p.text_muted).child(total.to_string()))
             })
             .child(div().flex_1())
             .when(self.query.kind == QueueKind::Inbox, |d| {
-                d.child(
-                    Button::new("queue-done-closed")
-                        .ghost()
-                        .small()
-                        .label("Done: merged / closed")
-                        .tooltip("Mark done every notification whose issue or PR is merged or closed")
-                        .on_click(cx.listener(|this, _, _, cx| this.done_all(None, true, cx))),
-                )
+                d.child(self.more_menu(cx))
             })
             .when(self.query.kind != QueueKind::Home, |d| d.child(self.filter_button(cx)));
 

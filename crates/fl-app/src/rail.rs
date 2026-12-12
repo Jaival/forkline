@@ -37,6 +37,8 @@ pub fn render(
         Button::new(id)
             .custom(style)
             .size(px(RAIL_BUTTON))
+            // The kit's padding grows with the text and would cut the icon.
+            .p_0()
             .justify_center()
             .rounded(px(8.))
             .tooltip(tip)
