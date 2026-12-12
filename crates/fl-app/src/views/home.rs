@@ -4,9 +4,7 @@
 //! one-time note after auto-pin.
 
 use fl_db::queries::layout;
-use fl_types::{IssueRow, IssueState};
-use gpui_kit::assets::IconName;
-use gpui_kit::Hsla;
+use fl_types::IssueRow;
 
 use crate::view_ref::ViewRef;
 
@@ -26,17 +24,6 @@ pub fn auto_pin_text(count: u32) -> String {
 /// The pending note's repo count, if any.
 pub fn read_auto_pin_note(conn: &rusqlite::Connection) -> rusqlite::Result<Option<u32>> {
     Ok(layout::setting(conn, AUTO_PIN_NOTE)?.and_then(|v| v.trim().parse().ok()))
-}
-
-/// State icon and colour of an issue or PR.
-pub(super) fn state_icon(row: &IssueRow, theme: &crate::theme::Palette) -> (IconName, Hsla) {
-    match (row.is_pr, row.state) {
-        (true, IssueState::Open) => (IconName::GitPullRequest, theme.open.fg),
-        (true, IssueState::Merged) => (IconName::GitMerge, theme.merged.fg),
-        (true, IssueState::Closed) => (IconName::GitPullRequestClosed, theme.closed.fg),
-        (false, IssueState::Open) => (IconName::CircleDot, theme.open.fg),
-        (false, _) => (IconName::CircleCheck, theme.merged.fg),
-    }
 }
 
 /// The tab an issue row opens.

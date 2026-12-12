@@ -29,21 +29,27 @@ pub fn render(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let p = cx.palette();
-    let button = |id: &'static str, icon: IconName, tip: &str, selected: bool| {
+    let frame = |id: &'static str, tip: &str, selected: bool| {
         let (bg, fg) = if selected { (p.selected, p.accent_text) } else { (p.surface.opacity(0.), p.text_muted) };
         let style = ButtonCustomVariant::new(cx).color(bg).foreground(fg).hover(p.raised).active(p.raised);
-        Button::new(id)
-            .custom(style)
-            .with_size(px(RAIL_BUTTON))
-            .rounded(px(8.))
-            .icon(gpui_kit::component::Icon::new(icon).with_size(px(18.)))
-            .tooltip(tip.to_string())
+        Button::new(id).custom(style).rounded(px(8.)).tooltip(tip.to_string())
+    };
+    let button = |id: &'static str, icon: IconName, tip: &str, selected: bool| {
+        // A child, not `icon`: the button would scale the icon with its own size.
+        frame(id, tip, selected)
+            .size(px(RAIL_BUTTON))
+            .justify_center()
+            .child(gpui_kit::component::Icon::new(icon).with_size(px(18.)))
     };
     let nav = |id: &'static str, view_ref: ViewRef| {
         let ws = ws.clone();
         // A filtered Pulls tab or a Search tab with a query still lights its button.
         let selected = active.is_some_and(|a| a.same_kind(&view_ref));
-        let btn = button(id, view_ref.icon(), &view_ref.title(), selected);
+        // A child, not `icon`: the icon draws in two colours while selected.
+        let btn = frame(id, &view_ref.title(), selected)
+            .size(px(RAIL_BUTTON))
+            .justify_center()
+            .child(crate::icons::nav(&view_ref, 18., selected, p.text_muted, p));
         btn.on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.go_to(view_ref.clone(), window, cx)))
     };
 
@@ -54,8 +60,10 @@ pub fn render(
             div()
                 .id("nav-inbox-count")
                 .absolute()
-                .top(px(1.))
-                .right(px(0.))
+                // Above the icon, up to the rail's edge: the top of the inbox
+                // icon is its branch.
+                .top(px(-4.))
+                .left(px(15.))
                 .min_w(px(15.))
                 .h(px(15.))
                 .px(px(3.))

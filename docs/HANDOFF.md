@@ -2296,3 +2296,19 @@ Plan: `docs/design/g5-reuse-plan.md`. One branch and PR per step.
     `animation_fps` 203-231 both, search p95 11-14 ms both. No regression
     seen. The slow launch on both sides is new and not investigated.
 - Next: step 2 (fl-db query helpers), Sonnet per the plan.
+
+## Own icons (branch `own-icons`, on PR #26, 2026-12-12)
+
+Design and drawing rules: `DESIGN.md`, "Icons".
+
+- `src/icons.rs`: `Mark` (one place for the icon and colour of a GitHub state;
+  it replaced four copies in queue, home, tab and reading header), `nav`
+  (two-colour navigation icon), `ListIcons` (global, setting `list_icons`,
+  `"branch"` or `"graph"`) and `graph_line`.
+- Own drawings replace all 67 Tabler files under the same Lucide names, so every
+  `IconName` use changes with them. `assets/nav` holds the two layers,
+  `assets/graph` the Commit graph marks. `assets/icons/draw.py` writes them.
+  `fetch.sh` and the Tabler licence are gone.
+- Appearance has an Icons tab. `--appearance-icons` opens it for screenshots.
+- `QueueRow.draft` is new: list rows now show drafts as drafts.
+- The rail's inbox badge moved up, off the icon's branch.

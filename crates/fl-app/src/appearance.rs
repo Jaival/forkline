@@ -2,13 +2,14 @@
 //! choice per mode (a built-in theme or the custom accent), and the accent
 //! itself (12 presets, a hue slider, muted colours, tinted backgrounds); on
 //! the Fonts tab the text size, the interface font, the code font, "Hide
-//! secrets in code" and a live sample.
+//! secrets in code" and a live sample; on the Icons tab how lists draw GitHub
+//! states.
 //!
 //! Every change applies at once: the dialog writes the edited [`Choices`] and
 //! [`Fonts`] globals and shows the mode being edited. `Esc` or "Cancel" puts
 //! back the choices from when it opened; "Done" keeps them and saves
 //! `colors_dark`, `colors_light`, `accent`, `theme`, `ui_font`, `mono_font`,
-//! `mask_secrets` and `font_size`. Ctrl+= / Ctrl+- / Ctrl+0 change the size
+//! `mask_secrets`, `font_size` and `list_icons`. Ctrl+= / Ctrl+- / Ctrl+0 change the size
 //! here while the dialog is open ([`Appearance::step_size`]). Like the sign-in dialog it never closes itself: it
 //! emits [`AppearanceEvent`] and the workspace closes it.
 
@@ -25,6 +26,7 @@ use gpui_kit::{
 };
 
 use crate::motion::hover_bg;
+use crate::icons::{self, ListIcons, Mark};
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
 use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, THEMES, contrast, TextScale as _};
@@ -75,13 +77,16 @@ impl EventEmitter<AppearanceEvent> for Appearance {}
 enum Tab {
     Colours,
     Fonts,
+    Icons,
 }
 
 pub struct Appearance {
     /// The choices when the dialog opened; Cancel puts them back.
     original: Choices,
     original_fonts: Fonts,
+    original_icons: ListIcons,
     fonts: Fonts,
+    icons: ListIcons,
     tab: Tab,
     /// The Fonts tab shows the chosen fonts' licences instead of the sample.
     licences: bool,
@@ -107,10 +112,13 @@ impl Appearance {
         window.focus(&focus, cx);
         let dark = cx.palette().dark;
         let fonts = cx.try_global::<Fonts>().copied().unwrap_or_default();
+        let icons = ListIcons::get(cx);
         Self {
             original: choices,
             original_fonts: fonts,
+            original_icons: icons,
             fonts,
+            icons,
             tab: Tab::Colours,
             licences: false,
             choices,
@@ -151,6 +159,18 @@ impl Appearance {
         self.set_tab(Tab::Fonts, cx);
     }
 
+    /// Open on the Icons tab (the `--appearance-icons` launch flag).
+    pub fn show_icons(&mut self, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Icons, cx);
+    }
+
+    fn edit_icons(&mut self, icons: ListIcons, window: &mut Window, cx: &mut Context<Self>) {
+        self.icons = icons;
+        cx.set_global(icons);
+        window.refresh();
+        cx.notify();
+    }
+
     fn edit_fonts(&mut self, edit: impl FnOnce(&mut Fonts), window: &mut Window, cx: &mut Context<Self>) {
         edit(&mut self.fonts);
         self.preview(window, cx);
@@ -184,6 +204,7 @@ impl Appearance {
     fn cancel(&mut self, _: &CancelAppearance, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(self.original);
         cx.set_global(self.original_fonts);
+        cx.set_global(self.original_icons);
         // The saved mode; in System mode that is the OS mode now, which may
         // have changed while the dialog was open.
         theme::apply(self.original.mode, Some(window), cx);
@@ -191,14 +212,14 @@ impl Appearance {
         cx.emit(AppearanceEvent::Close);
     }
 
-    /// Keep the choices: show the saved mode and save all eight settings.
+    /// Keep the choices: show the saved mode and save every setting.
     fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(self.choices);
         cx.set_global(self.fonts);
         theme::apply(self.choices.mode, Some(window), cx);
         window.refresh();
         let mut rows = self.choices.settings().to_vec();
-        rows.extend(self.fonts.settings().map(|(key, value)| (key, Some(value))));
+        rows.extend(self.fonts.settings().into_iter().chain([self.icons.setting()]).map(|(key, value)| (key, Some(value))));
         let db = Store::global(cx).read(cx).db().clone();
         cx.background_spawn(async move {
             let _ = db.write(|c| {
@@ -283,6 +304,60 @@ impl Appearance {
             )
             .into_any_element()
     }
+}
+
+/// A card for one list style: a small list drawn in it, its name and what it
+/// means.
+fn icons_card(id: &'static str, style: ListIcons, on: bool, ui: &Palette, cx: &mut Context<Appearance>) -> impl IntoElement {
+    const ROWS: [(Mark, &str); 6] = [
+        (Mark::PrOpen, "Open pull request"),
+        (Mark::IssueOpen, "Open issue"),
+        (Mark::PrDraft, "Draft"),
+        (Mark::PrMerged, "Merged"),
+        (Mark::PrClosed, "Closed without a merge"),
+        (Mark::IssueClosed, "Closed issue"),
+    ];
+    let (title, note) = match style {
+        ListIcons::Branch => ("Branch", "GitHub's shapes, drawn from the Forkline logo."),
+        ListIcons::Graph => ("Commit graph", "Square: pull request. Circle: issue. Solid: merged or done."),
+    };
+    let list = v_flex().py(px(4.)).rounded(px(7.)).border_1().border_color(ui.border).bg(ui.bg).children(
+        ROWS.into_iter().enumerate().map(|(ix, (mark, label))| {
+            h_flex()
+                .relative()
+                .h(theme::scaled(40.))
+                .px(px(12.))
+                .gap(px(12.))
+                .items_center()
+                .text_body()
+                .child(mark.icon(style).with_size(px(16.)).flex_none().text_color(mark.color(ui).fg))
+                .child(div().truncate().child(label))
+                .when(style == ListIcons::Graph, |d| d.child(icons::graph_line(20., ix > 0, ix + 1 < ROWS.len(), ui)))
+        }),
+    );
+    let card = v_flex()
+        .id(id)
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .p(px(6.))
+        .gap(px(6.))
+        .rounded(px(10.))
+        .border_2()
+        .border_color(if on { ui.accent_text } else { ui.surface.opacity(0.) })
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.edit_icons(style, window, cx)));
+    let name = v_flex()
+        .px(px(4.))
+        .child(
+            div()
+                .text_color(if on { ui.text_strong } else { ui.text })
+                .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(title),
+        )
+        .child(div().text_small().text_color(ui.text_muted).child(note));
+    // The name is first: in a low window the list is cut off.
+    hover_bg(card, ui.hover.opacity(0.), Some(ui.hover)).child(name).child(list)
 }
 
 /// Font chips, each name drawn in its own font, in rows that wrap. Each chip
@@ -574,7 +649,8 @@ impl Render for Appearance {
             .rounded(RADIUS)
             .bg(ui.surface)
             .child(segment("appearance-tab-colours", "Colours", tab == Tab::Colours, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Colours, cx))))
-            .child(segment("appearance-tab-fonts", "Fonts", tab == Tab::Fonts, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Fonts, cx))));
+            .child(segment("appearance-tab-fonts", "Fonts", tab == Tab::Fonts, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Fonts, cx))))
+            .child(segment("appearance-tab-icons", "Icons", tab == Tab::Icons, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Icons, cx))));
 
         let f = self.fonts;
         let size_row = h_flex().p(px(3.)).gap(px(2.)).rounded(RADIUS).bg(ui.surface).children(SIZES.into_iter().zip(SIZE_BUTTONS).map(
@@ -636,6 +712,7 @@ impl Render for Appearance {
         let footer_note = match tab {
             Tab::Colours => readout,
             Tab::Fonts => "All fonts: SIL Open Font License 1.1".to_owned(),
+            Tab::Icons => String::new(),
         };
 
         v_flex()
@@ -663,6 +740,7 @@ impl Render for Appearance {
                     .child(div().text_color(ui.text_muted).child(match tab {
                         Tab::Colours => "One choice for dark mode and one for light. System follows Windows.",
                         Tab::Fonts => "The code font is for diffs, code in comments, commit SHAs and branch names.",
+                        Tab::Icons => "How lists, tabs and the reading pane show issues and pull requests.",
                     })),
             )
             .child(tabs)
@@ -679,7 +757,17 @@ impl Render for Appearance {
                             .child(v_flex().gap(px(6.)).child(heading("Colours for", &ui)).child(edit_row).child(grid))
                             .child(accent_section)
                     })
-                    .when(tab == Tab::Fonts, |d| d.child(fonts_tab)),
+                    .when(tab == Tab::Fonts, |d| d.child(fonts_tab))
+                    .when(tab == Tab::Icons, |d| {
+                        let on = self.icons;
+                        d.child(
+                            h_flex()
+                                .gap(px(6.))
+                                .items_start()
+                                .child(icons_card("appearance-icons-branch", ListIcons::Branch, on == ListIcons::Branch, &ui, cx))
+                                .child(icons_card("appearance-icons-graph", ListIcons::Graph, on == ListIcons::Graph, &ui, cx)),
+                        )
+                    }),
             )
             .child(
                 h_flex()

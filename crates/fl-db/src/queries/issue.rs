@@ -1,7 +1,7 @@
 //! Issue detail queries. Owner: agent 3 (basic `get` added in Phase 0).
 
 use fl_types::{
-    CommentRow, EditOptions, IssueDetail, IssueId, IssueThread, Label, RepoId, TimelineEvent, Timestamp, User,
+    CommentRow, EditOptions, IssueDetail, IssueId, IssueState, IssueThread, Label, RepoId, TimelineEvent, Timestamp, User,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -45,14 +45,32 @@ pub fn get(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<IssueDetai
     Ok(Some(detail))
 }
 
-/// `number`, `title` and `state` (`open` / `closed` / `merged`): what a tab
-/// shows for the item.
-pub fn tab_label(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<(i64, String, String, String)>> {
+/// What a tab shows for an issue or pull request.
+pub struct TabLabel {
+    pub number: i64,
+    pub title: String,
+    pub state: Option<IssueState>,
+    /// `owner/name`
+    pub repo: String,
+    pub draft: bool,
+}
+
+pub fn tab_label(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<TabLabel>> {
     conn.prepare_cached(
-        "SELECT i.number, i.title, i.state, r.owner || '/' || r.name FROM issues i JOIN repos r ON r.id = i.repo_id
+        "SELECT i.number, i.title, i.state, r.owner || '/' || r.name,
+                COALESCE((SELECT is_draft FROM pr_details WHERE issue_id = i.id), 0)
+         FROM issues i JOIN repos r ON r.id = i.repo_id
          WHERE i.id = ?1",
     )?
-    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    .query_row([id], |r| {
+        Ok(TabLabel {
+            number: r.get(0)?,
+            title: r.get(1)?,
+            state: IssueState::parse(&r.get::<_, String>(2)?),
+            repo: r.get(3)?,
+            draft: r.get(4)?,
+        })
+    })
     .optional()
 }
 

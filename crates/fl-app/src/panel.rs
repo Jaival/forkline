@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 
 use crate::drafts::{self, Drafts};
+use crate::icons::{ListIcons, Mark};
 use crate::store::Store;
 use crate::theme::ActivePalette as _;
 use crate::view_ref::ViewRef;
@@ -33,9 +34,9 @@ pub struct ViewPanel {
     /// `owner/name` of the tab's repo, if it has one and the cache knows it.
     /// The `ViewRef` holds only the id, so the title looks the name up.
     repo_name: Option<String>,
-    /// An Issue / PR tab's item: number, title, state, `owner/name`. Read
+    /// An Issue / PR tab's item. Read
     /// like `repo_name`.
-    item: Option<(i64, String, String, String)>,
+    item: Option<issue::TabLabel>,
     content: AnyView,
     focus_handle: FocusHandle,
     /// The close warning is open (one prompt at a time).
@@ -93,7 +94,7 @@ impl ViewPanel {
     /// `#42 Split panes` for an item, else the view's name.
     pub fn title(&self) -> SharedString {
         match &self.item {
-            Some((number, title, ..)) => format!("#{number} {title}").into(),
+            Some(item) => format!("#{} {}", item.number, item.title).into(),
             None => self.view_ref.title_with(self.repo_name.as_deref()),
         }
     }
@@ -192,20 +193,21 @@ impl Panel for ViewPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let drafts = self.unsent_drafts(cx) > 0;
         let p = cx.palette();
-        let (icon, color) = match (&self.view_ref, self.item.as_ref().map(|(_, _, s, _)| s.as_str())) {
-            (ViewRef::Pr { .. }, Some("merged")) => (IconName::GitMerge, p.merged.fg),
-            (ViewRef::Pr { .. }, Some("closed")) => (IconName::GitPullRequestClosed, p.closed.fg),
-            (ViewRef::Issue { .. }, Some("closed" | "merged")) => (IconName::CircleCheck, p.merged.fg),
-            (ViewRef::Pr { .. } | ViewRef::Issue { .. }, Some(_)) => (self.view_ref.icon(), p.open.fg),
-            _ => (self.view_ref.icon(), p.accent_text),
+        let is_pr = matches!(self.view_ref, ViewRef::Pr { .. });
+        let (icon, color) = match &self.item {
+            Some(item) => {
+                let mark = Mark::new(is_pr, item.state, item.draft);
+                (mark.icon(ListIcons::get(cx)), mark.color(p).fg)
+            }
+            None => (Icon::new(self.view_ref.icon()), p.accent_text),
         };
         h_flex()
             .id("tab-title")
             .test_support()
             .gap(px(8.))
             .text_secondary()
-            .child(Icon::new(icon).with_size(px(13.)).text_color(color))
-            .when_some(self.item.as_ref(), |d, (.., repo)| d.child(crate::repo_color::dot(repo, cx)))
+            .child(icon.with_size(px(14.)).text_color(color))
+            .when_some(self.item.as_ref(), |d, item| d.child(crate::repo_color::dot(&item.repo, cx)))
             .child(div().max_w(px(220.)).truncate().child(ViewPanel::title(self)))
             .when(drafts, |d| {
                 d.child(

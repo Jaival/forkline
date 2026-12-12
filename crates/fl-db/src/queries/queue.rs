@@ -66,9 +66,9 @@ fn home_rank() -> String {
     )
 }
 
-/// Columns 13-16 of a list row: what changed since the item was last opened
-/// (the viewer's own comments and commits do not count), and whether the
-/// author is a GitHub App. Over `i`, `u`, `d`.
+/// Columns 13-17 of a list row: what changed since the item was last opened
+/// (the viewer's own comments and commits do not count), whether the
+/// author is a GitHub App, and whether the pull request is a draft. Over `i`, `u`, `d`.
 const CHANGE_COLS: &str = "d.review_decision, \
      CASE WHEN i.last_viewed_at IS NOT NULL AND i.updated_at > i.last_viewed_at THEN \
        (SELECT count(*) FROM comments c LEFT JOIN users cu ON cu.id = c.author_id \
@@ -80,7 +80,7 @@ const CHANGE_COLS: &str = "d.review_decision, \
        WHERE pc.pr_id = i.id AND cm.authored_at > i.last_viewed_at \
        AND cm.author_login IS NOT (SELECT json_extract(value_json, '$.login') FROM settings WHERE key = 'viewer')) \
        ELSE 0 END, \
-     COALESCE(u.avatar_url LIKE '%/in/%', 0)";
+     COALESCE(u.avatar_url LIKE '%/in/%', 0), COALESCE(d.is_draft, 0)";
 
 /// An extra SQL condition on a queue (the `/` filter), built by
 /// `fl_search::queue_filter`. It may read the aliases `i` (issues), `r`
@@ -205,6 +205,7 @@ fn queue_row(r: &Row<'_>) -> rusqlite::Result<QueueRow> {
         unread,
         reason,
         bot: r.get(16)?,
+        draft: r.get(17)?,
     })
 }
 

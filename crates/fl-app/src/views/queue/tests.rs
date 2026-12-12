@@ -30,6 +30,7 @@ fn row(key: &str, group: QueueGroup) -> QueueRow {
         number: None,
         is_pr: false,
         state: None,
+        draft: false,
         title: String::new(),
         author: None,
         checks: None,

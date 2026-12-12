@@ -15,11 +15,12 @@ use gpui_kit::{
 };
 
 use super::Built;
-use super::home::{item_ref, state_icon};
+use super::home::item_ref;
 use super::queue::FocusFilter;
 use super::rows::{self, Fetch, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
+use crate::icons::{ListIcons, Mark};
 use crate::store::Store;
 use crate::view_ref::ViewRef;
 use crate::workspace::SetViewRef;
@@ -146,7 +147,7 @@ impl SearchView {
         let theme = *cx.palette();
         let hit = &self.rows.items[ix];
         let r = &hit.row;
-        let (icon, color) = state_icon(r, &theme);
+        let mark = Mark::new(r.is_pr, Some(r.state), false);
         let (text, hits) = split_snippet(&hit.snippet);
         let prefix = if hit.comment_id.is_some() && !text.is_empty() { "In a comment: " } else { "" };
         let strong = HighlightStyle { color: Some(theme.text), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
@@ -154,7 +155,7 @@ impl SearchView {
         let highlights = hits.into_iter().map(|h| (h.start + shift..h.end + shift, strong)).collect::<Vec<_>>();
         let text = format!("{prefix}{text}");
         rows::row_shell("search-row", ix, ROW_HEIGHT, self, cx)
-            .child(Icon::new(icon).with_size(px(14.)).text_color(color))
+            .child(mark.icon(ListIcons::get(cx)).with_size(px(16.)).flex_none().text_color(mark.color(&theme).fg))
             .child(
                 v_flex()
                     .flex_1()
