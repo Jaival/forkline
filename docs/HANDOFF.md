@@ -1,4 +1,4 @@
-# Handoff: G5 code reuse (2026-12-12)
+# Handoff: G5 code reuse (2026-12-13)
 
 Current state only. The full log of Phases 0-1, G0-G4, G5 step 1 and the own
 icons (bench tables, per-step notes, older open decisions) is in
@@ -6,19 +6,22 @@ icons (bench tables, per-step notes, older open decisions) is in
 
 ## Done
 
-All on `main`; no PR was open on 2026-12-12 before this note.
+All on `main`, except plan 011 (its PR is open).
 
 - G0-G4 (last: PR #25, G4 step 5, frame-rate gap inconclusive).
 - G5 step 1, shared time text, empty states, `Load<T>`, fading hovers (PR #26).
 - G5 step 2, fl-db query helpers, `crates/fl-db/tests/common/mod.rs` (PR #27).
 - Rail polish (PR #23) and own icon set with two list styles (PR #28; drawing
   rules in `DESIGN.md`, "Icons").
+- Plan 011 (branch `plan-011-ui-links`): GitHub links and row menus, panes
+  that fit narrow windows, faint text at 4.5:1, a 6 s undo for Approve.
 
 ## Next
 
-1. `plans/011-ui-links-narrow-window-contrast.md`: GitHub links, panes that fit
-   narrow windows, readable small text. Run it before G5 step 3, or after
-   step 4; not between them (both edit `views/queue.rs`).
+1. Plan 011: run `fl-bench gpui` for its steps 2 to 4 (row menu, list width,
+   row layout) against a build of `0366714`, under the conditions below. It was
+   not run with the plan. If scroll fps drops below 120 or a budget is missed,
+   do not merge: the plan's STOP condition applies. Then merge its PR.
 2. G5 step 3: typed data-change scopes (enum in `fl-types`) and one store
    subscription helper (`docs/design/g5-reuse-plan.md`, step 3).
 3. G5 steps 4-6 (one `Rows`, fl-sync paging, `fl-ui` crate), one branch and
