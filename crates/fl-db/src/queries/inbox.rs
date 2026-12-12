@@ -4,7 +4,7 @@ use fl_types::{InboxFilter, InboxRow, Page, PageReq};
 use rusqlite::types::Value;
 use rusqlite::{Connection, params_from_iter};
 
-use super::page;
+use super::{page, pending_exists};
 
 /// Condition for a notification that is in the inbox (alias `n`): not done, not snoozed.
 pub const IN_INBOX: &str = "n.done = 0 \
@@ -29,11 +29,10 @@ pub fn inbox_sql(f: &InboxFilter, req: PageReq) -> (String, Vec<Value>) {
     };
     args.push((req.limit + 1).into());
     args.push(req.offset.into());
+    let pending = pending_exists("notifications", "CAST(n.id AS INTEGER)");
     let sql = format!(
         "SELECT n.id, n.repo_id, r.owner || '/' || r.name, n.subject_type, n.issue_id,
-                n.title, n.reason, n.unread, n.updated_at,
-                EXISTS (SELECT 1 FROM pending_fields p WHERE p.table_name = 'notifications'
-                        AND p.row_id = CAST(n.id AS INTEGER))
+                n.title, n.reason, n.unread, n.updated_at, {pending}
          FROM notifications n JOIN repos r ON r.id = n.repo_id
          WHERE {where_} ORDER BY {order} LIMIT ? OFFSET ?"
     );

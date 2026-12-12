@@ -23,7 +23,7 @@ pub const STARRED_BY_SQL: &str = "SELECT u.login FROM explore_stars e JOIN users
 
 pub fn feed(conn: &Connection, req: PageReq) -> rusqlite::Result<Page<ExploreRow>> {
     let req = req.clamped();
-    let mut rows = conn
+    let rows = conn
         .prepare_cached(FEED_SQL)?
         .query_map((req.limit + 1, req.offset), |r| {
             Ok(ExploreRow {
@@ -42,8 +42,9 @@ pub fn feed(conn: &Connection, req: PageReq) -> rusqlite::Result<Page<ExploreRow
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut by = conn.prepare_cached(STARRED_BY_SQL)?;
-    for row in rows.iter_mut().take(req.limit as usize) {
+    let mut feed = page(rows, req);
+    for row in &mut feed.items {
         row.starred_by = by.query_map((row.repo_id, STARRED_BY), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     }
-    Ok(page(rows, req))
+    Ok(feed)
 }
