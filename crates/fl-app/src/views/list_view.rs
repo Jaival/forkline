@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use fl_types::{Action, QueueKind, QueueQuery, QueueRow};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -22,11 +22,28 @@ use super::reading::{
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, TextScale as _};
 use crate::view_ref::ViewRef;
-use crate::workspace::OpenView;
+use crate::workspace::{NavWidth, OpenView};
 
 /// An Inbox row counts as read once it stays selected this long, so j / k
 /// skimming does not mark rows read on GitHub.
 pub(crate) const READ_AFTER: Duration = Duration::from_millis(1500);
+
+/// The list is never narrower, nor can a drag make it wider.
+const LIST_MIN: f32 = 280.;
+const LIST_MAX: f32 = 640.;
+/// The reading pane's width that the starting list width and a drag leave.
+const READING_START: f32 = 420.;
+const READING_MIN: f32 = 320.;
+
+/// Width of the list in a pane of `pane` px: `wanted`, less while the reading
+/// pane has under `READING_START`. A width the user dragged wins as long as
+/// `READING_MIN` is left.
+fn list_width(pane: f32, wanted: f32, dragged: Option<f32>) -> f32 {
+    match dragged {
+        Some(width) => width.min(pane - READING_MIN).max(LIST_MIN),
+        None => (pane - READING_START).clamp(LIST_MIN, wanted),
+    }
+}
 
 pub struct ListView {
     pub(super) queue: Entity<Queue>,
@@ -39,8 +56,16 @@ pub struct ListView {
     _subscription: Subscription,
     /// Home: auto-pin runs during the first sync, after Home opened.
     _store: Option<Subscription>,
-    /// Width of the list beside the reading pane.
-    list_width: f32,
+    /// Starting width of the list beside the reading pane, given the room.
+    wanted: f32,
+    /// The width the user dragged the list to.
+    dragged: Option<f32>,
+    /// Width of the whole view (list and reading pane) as last laid out.
+    pane: f32,
+    /// The list's width, and the kit's state that holds it. The kit takes a
+    /// width only for a new state, so another width gets another state.
+    width: f32,
+    panes: Entity<ResizableState>,
 }
 
 impl ListView {
@@ -81,8 +106,20 @@ impl ListView {
             });
             // Home is the main view: its rows carry reasons, so give the
             // list more room.
-            let list_width = if kind == QueueKind::Home { 520. } else { 380. };
-            Self { queue, reading, pin_note, _read_timer: None, _subscription, _store, list_width }
+            let wanted = if kind == QueueKind::Home { 520. } else { 380. };
+            Self {
+                queue,
+                reading,
+                pin_note,
+                _read_timer: None,
+                _subscription,
+                _store,
+                wanted,
+                dragged: None,
+                pane: 0.,
+                width: wanted,
+                panes: cx.new(|_| ResizableState::default()),
+            }
         });
         crate::bench::list_built(kind, view.clone().into(), cx);
         Built { view: view.into(), focus }
@@ -109,6 +146,23 @@ impl ListView {
         cx.background_spawn(async move { db.write(|c| fl_db::queries::layout::delete_setting(c, home::AUTO_PIN_NOTE)) })
             .detach();
         cx.notify();
+    }
+
+    /// Fit the list to the width of the view. Before the first layout that is
+    /// the window without the nav.
+    fn fit_list(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let measured = f32::from(self.panes.read(cx).container_size());
+        if measured > 0. {
+            self.pane = measured;
+        } else if self.pane == 0. {
+            let nav = cx.try_global::<NavWidth>().copied().unwrap_or_default();
+            self.pane = f32::from(window.viewport_size().width) - nav.0;
+        }
+        let width = list_width(self.pane, self.wanted, self.dragged);
+        if width != self.width {
+            self.width = width;
+            self.panes = cx.new(|_| ResizableState::default());
+        }
     }
 
     fn pin_note_element(&self, count: u32, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -212,7 +266,10 @@ impl ListView {
 }
 
 impl Render for ListView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_list(window, cx);
+        let widest = (self.pane - READING_MIN).clamp(LIST_MIN, LIST_MAX);
+        let this = cx.weak_entity();
         div()
             .size_full()
             .on_action(cx.listener(Self::approve))
@@ -238,15 +295,91 @@ impl Render for ListView {
                     .child(
                         div().flex_1().min_h_0().child(
                             h_resizable("list-view")
+                                .with_state(&self.panes)
+                                // Once per drag, at its end.
+                                .on_resize(move |panes, _, cx| {
+                                    let width = f32::from(panes.read(cx).sizes()[0]);
+                                    let _ = this.update(cx, |this, _| {
+                                        this.dragged = Some(width);
+                                        this.width = width;
+                                    });
+                                })
                                 .child(
                                     resizable_panel()
-                                        .size(px(self.list_width))
-                                        .size_range(px(280.)..px(640.))
+                                        .size(px(self.width))
+                                        .size_range(px(LIST_MIN)..px(widest))
+                                        .fixed()
                                         .child(self.queue.clone()),
                                 )
                                 .child(resizable_panel().child(self.reading.clone())),
                         ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, point, size};
+
+    use super::*;
+    use crate::test_support::{active, open};
+
+    #[test]
+    fn the_list_leaves_room_for_the_reading_pane() {
+        // The window less the rail (52) or the sidebar (228).
+        assert_eq!(list_width(800. - 52., 520., None), 328.);
+        assert_eq!(list_width(1400. - 228., 520., None), 520.);
+        assert_eq!(list_width(1100. - 228., 520., None), 452.);
+        assert_eq!(list_width(500., 380., None), 280.);
+        // A dragged width.
+        assert_eq!(list_width(1400. - 228., 380., Some(600.)), 600.);
+        assert_eq!(list_width(800. - 52., 380., Some(600.)), 428.);
+        assert_eq!(list_width(500., 380., Some(600.)), 280.);
+    }
+
+    fn resize(cx: &mut TestAppContext, handle: AnyWindowHandle, width: f32) {
+        cx.simulate_window_resize(handle, size(px(width), px(600.)));
+        // The second frame uses the width the first one measured.
+        for _ in 0..2 {
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_list_follows_the_window_and_keeps_a_dragged_width(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = open(cx, dir.path());
+        cx.run_until_parked();
+        let list = active::<ListView>(cx, handle, &ws);
+        let widths = |cx: &mut TestAppContext| {
+            cx.read(|cx| list.read(cx).panes.read(cx).sizes().iter().map(|w| f32::from(*w).round()).collect::<Vec<_>>())
+        };
+        resize(cx, handle, 1400.);
+        assert_eq!(widths(cx)[0], 380.);
+        resize(cx, handle, 800.);
+        let pane = cx.read(|cx| list.read(cx).pane);
+        assert!((745. ..=748.).contains(&pane), "the window less the rail: {pane}");
+        assert_eq!(widths(cx)[0], (pane - 420.).round());
+        resize(cx, handle, 1400.);
+        assert_eq!(widths(cx)[0], 380., "back to the starting width");
+
+        // Drag the divider 150 px to the right.
+        let at = cx.read(|cx| list.read(cx).panes.read(cx).sizes()[0]) + px(crate::theme::SIDEBAR_WIDTH);
+        cx.update_window(handle, |_, window, cx| {
+            window.drag(point(at, px(300.)), point(at + px(150.), px(300.)), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let dragged = widths(cx)[0];
+        assert!((525. ..=535.).contains(&dragged), "dragged to {dragged}");
+        resize(cx, handle, 1300.);
+        assert_eq!(widths(cx)[0], dragged);
+        resize(cx, handle, 800.);
+        assert_eq!(widths(cx)[0], (pane - 320.).round());
+        resize(cx, handle, 1400.);
+        assert_eq!(widths(cx)[0], dragged, "it comes back with the room");
     }
 }

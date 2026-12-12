@@ -16,7 +16,7 @@ use gpui_kit::component::{ActiveTheme as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyBinding,
-    FocusHandle, MouseButton, ParentElement as _, PromptLevel, Render, Styled as _,
+    FocusHandle, MouseButton, ParentElement as _, Pixels, PromptLevel, Render, Styled as _,
     Subscription, Task, Window, actions,
     TestSupportExt as _, deferred, div, px,
 };
@@ -82,6 +82,15 @@ const LAYOUT_VERSION: usize = 2;
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// Settings key of the sidebar state: `"closed"` shows the icon rail.
 const SIDEBAR_KEY: &str = "sidebar";
+/// A window below this width (px) shows the icon rail in place of the sidebar.
+const NARROW: f32 = 1000.;
+
+/// The width of the nav box as last drawn (a GPUI global), so a new list view
+/// knows its pane's width before its first layout.
+#[derive(Clone, Copy, Default)]
+pub struct NavWidth(pub f32);
+
+impl gpui_kit::Global for NavWidth {}
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -104,8 +113,13 @@ pub struct Workspace {
     footer: Entity<Footer>,
     pinned: Vec<RepoSummary>,
     inbox_unread: u32,
-    /// The labelled sidebar is shown; false: the icon rail (Ctrl+B).
+    /// The labelled sidebar is shown; false: the icon rail (Ctrl+B). The
+    /// saved choice, for windows that are not narrow.
     sidebar_open: bool,
+    /// Ctrl+B in a narrow window: the sidebar shows until the next resize.
+    narrow_open: bool,
+    /// The window width as last drawn, to notice a resize.
+    window_width: Pixels,
     /// False in a bench run: it neither loads nor overwrites the user's layout.
     save_layout: bool,
     /// The command palette, while open, and the focus it came from.
@@ -200,6 +214,8 @@ impl Workspace {
             pinned: Vec::new(),
             inbox_unread: 0,
             sidebar_open,
+            narrow_open: false,
+            window_width: window.viewport_size().width,
             save_layout,
             palette: None,
             palette_return: None,
@@ -613,15 +629,26 @@ impl Workspace {
         self.toggle_sidebar(window, cx);
     }
 
-    /// Swap the labelled sidebar and the icon rail, and save the choice.
+    /// The labelled sidebar is on show, not the icon rail.
+    fn shows_sidebar(&self) -> bool {
+        if self.window_width < px(NARROW) { self.narrow_open } else { self.sidebar_open }
+    }
+
+    /// Swap the labelled sidebar and the icon rail, and save the choice. In a
+    /// narrow window the swap lasts until the next resize and is not saved.
     pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
+        let narrow = self.window_width < px(NARROW);
+        if narrow {
+            self.narrow_open = !self.narrow_open;
+        } else {
+            self.sidebar_open = !self.sidebar_open;
+        }
         cx.notify();
         // A click on the sidebar's own button leaves focus nowhere; keys need it.
         if let Some((_, id)) = self.focused_group(window, cx) {
             self.focus_panel(id, window, cx);
         }
-        if !self.save_layout {
+        if narrow || !self.save_layout {
             return;
         }
         let open = self.sidebar_open;
@@ -858,7 +885,11 @@ impl Render for Workspace {
             .filter(|a| a.signed_in)
             .map(|a| a.login.clone().unwrap_or_else(|| "?".to_owned()));
         let (ws, pinned, login) = (cx.entity(), &self.pinned, login.as_deref());
-        let nav = if self.sidebar_open {
+        if self.window_width != window.viewport_size().width {
+            self.window_width = window.viewport_size().width;
+            self.narrow_open = false;
+        }
+        let nav = if self.shows_sidebar() {
             sidebar::render(&ws, active.as_ref(), self.inbox_unread, pinned, login, cx).into_any_element()
         } else {
             rail::render(&ws, active.as_ref(), self.inbox_unread, pinned, login, cx).into_any_element()
@@ -866,8 +897,9 @@ impl Render for Workspace {
         // The new nav shows at once in a box whose width eases to its own:
         // the sidebar is clipped while the box grows, the rail sits at the
         // left of a shrinking box.
-        let nav_width = if self.sidebar_open { crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()) } else { px(RAIL_WIDTH) };
+        let nav_width = if self.shows_sidebar() { crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()) } else { px(RAIL_WIDTH) };
         let nav_width = crate::motion::ease_to("nav-width", f32::from(nav_width), crate::motion::SIDEBAR, window, cx);
+        cx.set_global(NavWidth(nav_width));
         let nav = div()
             .id("nav")
             .test_support()
@@ -1287,6 +1319,40 @@ mod tests {
         })
         .unwrap();
         cx.read(|cx| assert!(ws.read(cx).sidebar_open()));
+    }
+
+    /// Below `NARROW` the rail shows, but the saved choice stays: the sidebar
+    /// is back when the window is wide. Ctrl+B opens it until the next resize.
+    #[gpui_kit::test]
+    fn a_narrow_window_shows_the_rail_and_keeps_the_choice(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = open(cx, dir.path());
+        cx.run_until_parked();
+        let resize = |cx: &mut TestAppContext, width: f32| {
+            cx.simulate_window_resize(handle, gpui_kit::size(px(width), px(600.)));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+            cx.run_until_parked();
+        };
+        let shows = |cx: &mut TestAppContext| cx.read(|cx| ws.read(cx).shows_sidebar());
+        let nav = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("nav").bounds().size.width
+            })
+            .unwrap()
+        };
+        assert!(shows(cx));
+        resize(cx, 999.);
+        assert_eq!(nav(cx), px(RAIL_WIDTH));
+        cx.update_window(handle, |_, window, cx| window.press("ctrl-b", cx)).unwrap();
+        assert_eq!(nav(cx), px(SIDEBAR_WIDTH));
+        resize(cx, 900.);
+        assert_eq!(nav(cx), px(RAIL_WIDTH), "the next resize ends it");
+        cx.run_until_parked();
+        let saved = cx.read(|cx| Store::global(cx).read(cx).db().read(|c| layout::setting(c, SIDEBAR_KEY)).unwrap());
+        assert_eq!(saved, None, "Ctrl+B in a narrow window saves nothing");
+        resize(cx, 1000.);
+        assert_eq!(nav(cx), px(SIDEBAR_WIDTH));
     }
 
     /// A collapsed sidebar is saved and opens collapsed next time.
