@@ -672,6 +672,77 @@ fn count_check_rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> usize {
     .unwrap()
 }
 
+// ---- right-click menu (plan 011 step 2) --------------------------------------
+
+fn right_click(cx: &mut TestAppContext, handle: AnyWindowHandle, row: usize) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(("queue-row", row), cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// Pick the open menu's item `ix` (separators count).
+fn pick_item(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) {
+    cx.update_window(handle, |_, window, cx| window.within("popup-menu").click(ix, cx)).unwrap();
+}
+
+/// Open | GitHub | link | --- | Reply | Labels | Assignees | Close | --- | Done | Snooze.
+const ISSUE_CLOSE: usize = 7;
+/// The same with Approve before Reply.
+const PR_CLOSE: usize = 8;
+
+#[gpui_kit::test]
+fn the_row_menu_acts_on_the_clicked_row(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, reading) = show(cx, handle, &ws, "101", 3);
+    right_click(cx, handle, 1);
+    cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
+    wait_for(cx, "issue detail", |cx| detail_id(cx, &reading) == Some(1));
+    pick_item(cx, handle, ISSUE_CLOSE);
+    wait_for(cx, "close queued", |cx| !payloads(cx, "set_state").is_empty());
+    let sent = payloads(cx, "set_state");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("\"issue_id\":1") && sent[0].contains("closed"), "{sent:?}");
+    assert_eq!(issue_state(cx, 3), "open");
+    // Focus is back on the queue.
+    press(cx, handle, "j");
+    cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("103")));
+}
+
+/// The details of the clicked row load after the selection: a pick before
+/// they arrive must not run on the item that was on show.
+#[gpui_kit::test]
+fn a_menu_pick_before_the_details_never_hits_the_old_item(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    right_click(cx, handle, 1);
+    assert_eq!(detail_id(cx, &reading), None, "not loaded yet");
+    pick_item(cx, handle, ISSUE_CLOSE);
+    wait_for(cx, "issue detail", |cx| detail_id(cx, &reading) == Some(1));
+    assert_eq!(issue_state(cx, 3), "open");
+    assert!(payloads(cx, "set_state").iter().all(|p| p.contains("\"issue_id\":1")), "{:?}", payloads(cx, "set_state"));
+}
+
+#[gpui_kit::test]
+fn a_row_that_leaves_under_its_menu_takes_the_action_with_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, reading) = panes(cx, handle, &ws);
+    right_click(cx, handle, 0);
+    wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
+    crate::test_support::write(cx, "DELETE FROM notifications WHERE id = '101'", &["inbox"]);
+    wait_for(cx, "neighbour on show", |cx| detail_id(cx, &reading) == Some(1));
+    cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    pick_item(cx, handle, PR_CLOSE);
+    cx.run_until_parked();
+    assert!(payloads(cx, "set_state").is_empty(), "{:?}", payloads(cx, "set_state"));
+}
+
 // ---- labels and assignees (parity step 3) ----------------------------------
 
 const LABELS: &str = "INSERT INTO labels(id, repo_id, name, color) VALUES (1, 1, 'bug', 'd73a4a'), (2, 1, 'docs', '0075ca'),

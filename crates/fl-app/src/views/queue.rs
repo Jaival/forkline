@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use fl_db::queries::{queue, repo, sync, views};
 use fl_types::{
-    Action, CheckState, DataChanged, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow,
+    Action, CheckState, DataChanged, IssueState, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow,
     RowReason, SavedView,
 };
 use gpui_kit::assets::IconName;
@@ -16,17 +16,21 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use crate::motion::hover_bg;
 use crate::motion::DropdownMenu as _;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
     Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     actions, div, px, size,
 };
 use rusqlite::Connection;
+
+use super::reading::{
+    Approve, CopyLink, Done, EditAssignees, EditLabels, OpenOnGitHub, Reply, Snooze, ToggleState,
+};
 
 use crate::bench;
 use crate::drafts::Drafts;
@@ -680,7 +684,7 @@ impl Queue {
                         .xsmall()
                         .label(format!("Merge all green ({})", ids.len()))
                         // Not a fold of the group.
-                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             window.dispatch_action(Box::new(OpenMergeBatch(ids.clone())), cx);
@@ -708,6 +712,7 @@ impl Queue {
         let selected = self.selected == Some(row_ix);
         let mark = Mark::new(row.is_pr, row.state, row.draft);
         let style = ListIcons::get(cx);
+        let queue = cx.weak_entity();
 
         let mut repo = row.repo.clone();
         if let Some(number) = row.number {
@@ -768,6 +773,8 @@ impl Queue {
                             this.open(window, cx);
                         }
                     }))
+                    // Before the menu opens, so it is this row's menu.
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.select(Some(row_ix), cx)))
                     .map(|d| hover_bg(d, if selected { p.selected } else { p.hover.opacity(0.) }, (!selected).then_some(p.hover)))
                     .child(mark.icon(style).with_size(px(16.)).flex_none().text_color(mark.color(p).fg))
                     .child(
@@ -834,7 +841,11 @@ impl Queue {
                                 Some(reason) => d.child(reason),
                                 None => d.child(div().size(px(7.)).rounded_full().when(row.unread, |d| d.bg(p.accent))),
                             }),
-                    ),
+                    )
+                    .context_menu(move |menu, _, cx| match queue.upgrade() {
+                        Some(queue) => row_menu(&queue, menu, cx),
+                        None => menu,
+                    }),
             )
             // The row's padding (8 + 12) and half of its 16 px mark.
             .when(style == ListIcons::Graph, |d| d.child(icons::graph_line(28., up, down, p)))
@@ -1156,6 +1167,44 @@ fn toggle_term(filter: &str, term: &str) -> String {
     } else {
         format!("{} {term}", filter.trim_end())
     }
+}
+
+/// The right-click menu of the selected row: the actions of the reading pane
+/// that apply to it.
+fn row_menu(queue: &Entity<Queue>, menu: PopupMenu, cx: &App) -> PopupMenu {
+    let this = queue.read(cx);
+    let Some(row) = this.selected.map(|ix| &this.rows[ix]) else { return menu };
+    let item = |label: &'static str, action: &dyn gpui_kit::Action| {
+        let (queue, key, action) = (queue.downgrade(), row.key.clone(), action.boxed_clone());
+        PopupMenuItem::new(label).action(action.boxed_clone()).on_click(move |_, window, cx| {
+            // Only while the row is still selected: a sync under the open
+            // menu can drop it and select its neighbour.
+            let on_show = queue.read_with(cx, |q, _| q.selected.is_some_and(|ix| q.rows[ix].key == key));
+            if on_show.unwrap_or(false) {
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+        })
+    };
+    let cached = row.issue_id.is_some();
+    let toggle = match row.state {
+        Some(IssueState::Open) => Some("Close"),
+        Some(IssueState::Closed) => Some("Reopen"),
+        _ => None,
+    };
+    menu.when(cached, |m| m.item(item("Open in new tab", &OpenSelected)))
+        .item(item("Open on GitHub", &OpenOnGitHub))
+        .item(item("Copy link", &CopyLink))
+        .when(cached, |m| {
+            m.separator()
+                .when(row.is_pr && row.state == Some(IssueState::Open), |m| m.item(item("Approve", &Approve)))
+                .item(item("Reply", &Reply))
+                .item(item("Labels\u{2026}", &EditLabels))
+                .item(item("Assignees\u{2026}", &EditAssignees))
+                .when_some(toggle, |m, label| m.item(item(label, &ToggleState)))
+        })
+        .when(this.query.kind == QueueKind::Inbox, |m| {
+            m.separator().item(item("Done", &Done)).item(item("Snooze", &Snooze))
+        })
 }
 
 /// The queue's repo filter: "All repos", then each pinned repo with its dot.
