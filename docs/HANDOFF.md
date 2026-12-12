@@ -2311,4 +2311,5 @@ Design and drawing rules: `DESIGN.md`, "Icons".
   `fetch.sh` and the Tabler licence are gone.
 - Appearance has an Icons tab. `--appearance-icons` opens it for screenshots.
 - `QueueRow.draft` is new: list rows now show drafts as drafts.
-- The rail's inbox badge moved up, off the icon's branch.
+- Merged with PR #23: the rail keeps its 16 px icons, selection bar and inbox
+  dot; `icons::nav` draws the selected icon in two colours.
