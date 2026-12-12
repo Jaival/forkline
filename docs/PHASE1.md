@@ -5,7 +5,7 @@ in parallel, each in its own git worktree branched from `phase-1`. The
 integrator (main thread) merges them into `phase-1` in agent order, resolves
 conflicts in shared files, regenerates bindings and runs `bun run check`.
 
-Read `docs/HANDOFF.md` first: its shared rules (stack, paging, `data-changed`,
+Read `docs/handoff/archive/2026-12-10.md` (the old HANDOFF) first: its shared rules (stack, paging, `data-changed`,
 schema rules, bench rules) still apply.
 
 ## Decisions
@@ -20,7 +20,7 @@ schema rules, bench rules) still apply.
   with `pinned = 1`. Notifications for all repos.
 - **Write actions:** see `fl_types::Action`. All go through
   `action_enqueue`, are optimistic, and use `pending_fields` (rules in
-  HANDOFF.md).
+  the archived HANDOFF).
 - **Git:** the `git` CLI (spawned with `std::process::Command`) for blobless
   bare clones, fetch, merge-base and diffs. Git for Windows is a stated
   requirement. No gitoxide.
@@ -113,7 +113,7 @@ Owns `crates/fl-sync`, `app/src/commands/actions.rs`, `crates/fl-db/src/queries/
   writes `action_queue` + `pending_fields`, emits `data-changed`, returns
   the id. A worker sends due actions, retries with backoff on network and
   5xx errors, fails at once on 4xx validation errors, rolls back per the
-  HANDOFF rules and keeps the failed row visible (`SyncStatus.failed_actions`).
+  archived HANDOFF rules and keeps the failed row visible (`SyncStatus.failed_actions`).
   Commands to retry / discard a failed action.
 - Footer: sync state, rate limit pause, pending/failed actions.
 - Tests: mock GitHub with a local HTTP server (e.g. `wiremock` or a small
