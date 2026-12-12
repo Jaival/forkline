@@ -26,7 +26,7 @@ use crate::bench;
 use crate::store::Store;
 use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
-use crate::theme::{TextScale as _, scaled};
+use crate::theme::{RADIUS, TextScale as _, scaled};
 
 pub struct RepoView {
     repo_id: i64,
@@ -144,7 +144,7 @@ fn section(title: impl Into<SharedString>, body: impl IntoElement, cx: &App) -> 
         .min_w_0()
         .gap(px(8.))
         .p(px(14.))
-        .rounded(px(6.))
+        .rounded(RADIUS)
         .border_1()
         .border_color(theme.border)
         .child(div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme.text_muted).child(title.into().to_uppercase()))
@@ -163,7 +163,7 @@ fn card(id: &'static str, count: u32, label: &'static str, view: ViewRef, cx: &A
         .test_support()
         .flex_1()
         .p(px(14.))
-        .rounded(px(6.))
+        .rounded(RADIUS)
         .border_1()
         .border_color(theme.border)
         .cursor_pointer()

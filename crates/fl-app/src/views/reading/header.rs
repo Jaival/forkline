@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use super::Detail;
 use crate::icons::{ListIcons, Mark};
-use crate::theme::{ActivePalette as _, Palette, StateColor, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, Palette, RADIUS_SM, StateColor, TextScale as _, scaled};
 
 /// What the header shows beside the detail: the item's GitHub page, assignees
 /// and pending markers.
@@ -162,7 +162,7 @@ fn branch(name: &str, mono: &SharedString, p: &Palette) -> Div {
         .min_w_0()
         .truncate()
         .px(px(6.))
-        .rounded(px(4.))
+        .rounded(RADIUS_SM)
         .bg(p.raised)
         .text_color(p.accent_text)
         .font_family(mono.clone())

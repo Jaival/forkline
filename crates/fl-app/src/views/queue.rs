@@ -36,7 +36,7 @@ use crate::bench;
 use crate::drafts::Drafts;
 use crate::icons::{self, ListIcons, Mark};
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, GROUP_HEADER, PANE_HEADER, RADIUS, ROW_HEIGHT, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, GROUP_HEADER, PANE_HEADER, RADIUS, RADIUS_SM, ROW_HEIGHT, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::{OpenMergeBatch, OpenView, SaveLayout, SetViewRef};
 
@@ -297,14 +297,24 @@ impl Queue {
         cx.notify();
     }
 
+    fn filtered(&self) -> bool {
+        !self.filter.trim().is_empty()
+    }
+
     /// What an empty list says.
     pub(super) fn empty_text(&self) -> &'static str {
         if self.syncing {
             "Still syncing\u{2026}"
-        } else if self.query.kind == QueueKind::Reviews && self.filter.trim().is_empty() {
-            "No review requests. PRs on your repos are on Home."
+        } else if self.filtered() {
+            "No items match this filter."
         } else {
-            "Nothing here"
+            match self.query.kind {
+                QueueKind::Inbox => "Inbox is empty",
+                QueueKind::Pulls => "No open pull requests",
+                QueueKind::Issues => "No issues",
+                QueueKind::Reviews => "No review requests. PRs on your repos are on Home.",
+                QueueKind::Home => "No open pull requests or issues",
+            }
         }
     }
 
@@ -737,7 +747,7 @@ impl Queue {
                         div()
                             .flex_none()
                             .px(px(4.))
-                            .rounded(px(3.))
+                            .rounded(RADIUS_SM)
                             .border_1()
                             .border_color(p.border_strong)
                             .text_label()
@@ -851,7 +861,7 @@ impl Queue {
                                                 .id(("queue-drafts", row_ix))
                                                 .test_support()
                                                 .px(px(5.))
-                                                .rounded(px(3.))
+                                                .rounded(RADIUS_SM)
                                                 .border_1()
                                                 .border_dashed()
                                                 .border_color(p.pending.fg)
@@ -1159,7 +1169,19 @@ impl Render for Queue {
         });
 
         let body = if self.rows.is_empty() {
-            super::empty_state(&[self.empty_text()], cx).id("queue-empty").test_support().into_any_element()
+            super::empty_state(&[self.empty_text()], cx)
+                .when(self.filtered(), |d| {
+                    d.child(
+                        Button::new("queue-empty-clear")
+                            .outline()
+                            .small()
+                            .label("Clear filter")
+                            .on_click(cx.listener(|this, _, window, cx| this.set_filter_text("", window, cx))),
+                    )
+                })
+                .id("queue-empty")
+                .test_support()
+                .into_any_element()
         } else {
             let list = v_virtual_list(cx.entity(), "queue-list", self.sizes.clone(), |this, range, _, cx| {
                 if range.end + LOAD_AHEAD >= this.items.len() {

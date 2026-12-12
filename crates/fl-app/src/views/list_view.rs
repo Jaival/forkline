@@ -16,7 +16,8 @@ use super::Built;
 use super::home;
 use super::queue::{FocusFilter, Queue, QueueEvent, SaveView, ToggleGrouped};
 use super::reading::{
-    Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, ReadingPane, Reply, ShowFiles,
+    Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, ReadingPane, Reply, ShowChecks,
+    ShowCommits, ShowConversation, ShowFiles, StartMerge,
     Snooze, ToggleState, ToggleViewed,
 };
 use crate::store::Store;
@@ -239,8 +240,24 @@ impl ListView {
         self.reading.update(cx, |pane, cx| pane.toggle_viewed(a, window, cx));
     }
 
+    fn start_merge(&mut self, a: &StartMerge, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading.update(cx, |pane, cx| pane.start_merge(a, window, cx));
+    }
+
+    fn show_conversation(&mut self, a: &ShowConversation, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading.update(cx, |pane, cx| pane.show_conversation(a, window, cx));
+    }
+
     fn show_files(&mut self, a: &ShowFiles, window: &mut Window, cx: &mut Context<Self>) {
         self.reading.update(cx, |pane, cx| pane.show_files(a, window, cx));
+    }
+
+    fn show_commits(&mut self, a: &ShowCommits, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading.update(cx, |pane, cx| pane.show_commits(a, window, cx));
+    }
+
+    fn show_checks(&mut self, a: &ShowChecks, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading.update(cx, |pane, cx| pane.show_checks(a, window, cx));
     }
 
     fn open_on_github(&mut self, a: &OpenOnGitHub, window: &mut Window, cx: &mut Context<Self>) {
@@ -282,7 +299,11 @@ impl Render for ListView {
             .on_action(cx.listener(Self::next_file))
             .on_action(cx.listener(Self::prev_file))
             .on_action(cx.listener(Self::toggle_viewed))
+            .on_action(cx.listener(Self::start_merge))
+            .on_action(cx.listener(Self::show_conversation))
             .on_action(cx.listener(Self::show_files))
+            .on_action(cx.listener(Self::show_commits))
+            .on_action(cx.listener(Self::show_checks))
             .on_action(cx.listener(Self::open_on_github))
             .on_action(cx.listener(Self::copy_link))
             .on_action(cx.listener(Self::focus_filter))

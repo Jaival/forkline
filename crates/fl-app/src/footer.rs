@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::motion::hover_bg;
 use crate::store::{Notice, Store};
-use crate::theme::{ActivePalette as _, FOOTER_HEIGHT, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, FOOTER_HEIGHT, RADIUS, RADIUS_SM, TextScale as _, scaled};
 
 /// The relative time ticks once a second; the status itself is refetched on
 /// a `sync` change and every `REFETCH_EVERY` ticks.
@@ -304,7 +304,7 @@ fn popover_box(id: &'static str, cx: &Context<Footer>) -> gpui_kit::Stateful<gpu
         .absolute()
         .bottom(px(30.))
         .p_2()
-        .rounded(px(6.))
+        .rounded(RADIUS)
         .border_1()
         .border_color(p.border_strong)
         .bg(p.control)
@@ -360,7 +360,7 @@ impl Render for Footer {
                         .items_center()
                         .gap_1()
                         .px_1()
-                        .rounded(px(4.))
+                        .rounded(RADIUS_SM)
                         .cursor_pointer()
                         .text_color(p.closed.fg)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_toast(cx)))

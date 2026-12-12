@@ -91,7 +91,11 @@ pub const GROUP_HEADER: f32 = 30.;
 pub const ROW_HEIGHT: f32 = 54.;
 pub const FOOTER_HEIGHT: f32 = 28.;
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
+/// Chips and key boxes.
+pub const RADIUS_SM: Pixels = px(4.);
+/// Rows, buttons, inputs, cards.
 pub const RADIUS: Pixels = px(6.);
+/// Dialogs.
 pub const RADIUS_LG: Pixels = px(10.);
 
 /// One GitHub state: icon / text colour, pill fill, pill text.
@@ -920,7 +924,7 @@ impl Palette {
         // body size) in rows 1.6 times that: this gives TEXT_CODE / LINE_CODE.
         t.mono_font_size = TEXT_CODE * (16. / f32::from(TEXT_BODY));
         t.radius = RADIUS;
-        t.radius_lg = px(8.);
+        t.radius_lg = RADIUS_LG;
         t.shadow = false;
         t.highlight_theme = self.highlight_theme();
         let c = &mut t.colors;

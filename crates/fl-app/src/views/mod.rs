@@ -13,8 +13,8 @@ pub(crate) mod settings;
 
 pub use queue::{FocusFilter, SaveView, SelectNext, ToggleGrouped};
 pub use reading::{
-    Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, Reply, ShowFiles, Snooze,
-    ToggleState, ToggleViewed,
+    Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, Reply, ShowChecks,
+    ShowCommits, ShowConversation, ShowFiles, Snooze, StartMerge, ToggleState, ToggleViewed,
 };
 
 use fl_types::{QueueKind, QueueQuery};

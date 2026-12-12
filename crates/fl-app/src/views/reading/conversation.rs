@@ -6,17 +6,20 @@ use std::rc::Rc;
 
 use fl_types::Timestamp;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ListAlignment, ListOffset, ListState,
-    ParentElement as _, SharedString, Styled as _, TestSupportExt as _, div, list, px,
+    ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, div, list, px,
 };
 
 use super::{Detail, Seen};
 use crate::smooth_scroll::SmoothWheel;
-use crate::theme::{ActivePalette as _, RADIUS_LG, TextScale as _};
+use crate::theme::{ActivePalette as _, LINE_CODE, RADIUS_LG, TEXT_CODE, TextScale as _, scaled};
+
+/// The widest column: about 100 characters on a line.
+const COLUMN: f32 = 860.;
 
 enum Body {
     Markdown(SharedString),
@@ -58,6 +61,13 @@ struct Entry {
     author: String,
     at: Option<Timestamp>,
     body: Option<Body>,
+}
+
+/// Code blocks at the diff's code size; the kit's own does not follow the
+/// font size setting.
+fn body_style() -> TextViewStyle {
+    let code = StyleRefinement::default().text_size(scaled(TEXT_CODE.into())).line_height(scaled(LINE_CODE.into()));
+    TextViewStyle::default().code_block(code)
 }
 
 fn review_verb(state: &str) -> (&'static str, Tone) {
@@ -267,10 +277,10 @@ impl Conversation {
                     };
                     let body = match &entry.body {
                         Some(Body::Markdown(text)) => {
-                            Some(TextView::markdown(entry.key.clone(), text.clone()).selectable(true).into_any_element())
+                            Some(TextView::markdown(entry.key.clone(), text.clone()).style(body_style()).selectable(true).into_any_element())
                         }
                         Some(Body::Html(text)) => {
-                            Some(TextView::html(entry.key.clone(), text.clone()).selectable(true).into_any_element())
+                            Some(TextView::html(entry.key.clone(), text.clone()).style(body_style()).selectable(true).into_any_element())
                         }
                         None if *kind == Kind::Description => {
                             Some(div().text_color(p.text_muted).child("No description.").into_any_element())
@@ -310,7 +320,7 @@ impl Conversation {
                         .into_any_element()
                 }
             };
-            item.child(content).into_any_element()
+            item.child(div().id("conversation-item").test_support().w_full().max_w(scaled(COLUMN)).child(content)).into_any_element()
         })
         .size_full();
         div()

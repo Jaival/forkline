@@ -430,6 +430,48 @@ fn a_merge_goes_out_after_a_waiting_approve(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_conversation_keeps_a_readable_width(cx: &mut TestAppContext) {
+    let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    for (window_width, want) in [(2000., Some(860.)), (800., None)] {
+        cx.simulate_window_resize(handle, gpui_kit::size(gpui_kit::px(window_width), gpui_kit::px(700.)));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let pane = window.find("conversation").bounds();
+            let item = window.find_all("conversation-item")[0].bounds();
+            assert_eq!(item.left() - pane.left(), gpui_kit::px(24.), "left-aligned");
+            match want {
+                Some(want) => assert_eq!(item.size.width, gpui_kit::px(want)),
+                None => assert_eq!(item.size.width, pane.size.width - gpui_kit::px(48.)),
+            }
+        })
+        .unwrap();
+    }
+    drop(reading);
+}
+
+#[gpui_kit::test]
+fn the_palette_opens_the_tabs_and_the_merge_confirm(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    let dispatch = |cx: &mut TestAppContext, action: Box<dyn gpui_kit::Action>| {
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(action, cx)).unwrap();
+        cx.run_until_parked();
+    };
+    let tab = |cx: &mut TestAppContext| cx.read(|cx| reading.read(cx).tab);
+    dispatch(cx, Box::new(ShowCommits));
+    assert_eq!(tab(cx), PaneTab::Commits);
+    dispatch(cx, Box::new(ShowChecks));
+    assert_eq!(tab(cx), PaneTab::Checks);
+    dispatch(cx, Box::new(ShowConversation));
+    assert_eq!(tab(cx), PaneTab::Conversation);
+    dispatch(cx, Box::new(StartMerge));
+    assert_eq!(cx.read(|cx| reading.read(cx).merge_confirm), Some(MergeMethod::Merge));
+    assert!(!kinds(cx).contains(&"merge".to_owned()));
+}
+
+#[gpui_kit::test]
 fn a_on_an_issue_queues_nothing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());

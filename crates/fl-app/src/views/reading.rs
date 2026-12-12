@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 use rusqlite::Connection;
 
-pub use self::action_bar::{Approve, CancelReply, Done, Reply, Snooze, ToggleState};
+pub use self::action_bar::{Approve, CancelReply, Done, Reply, Snooze, StartMerge, ToggleState};
 pub use self::pickers::{ClosePicker, EditAssignees, EditLabels};
 use self::conversation::Conversation;
 use self::files::FilesTab;
@@ -114,7 +114,10 @@ impl PaneTab {
     const ALL: [Self; 4] = [Self::Conversation, Self::Files, Self::Commits, Self::Checks];
 }
 
-actions!(reading, [NextFile, PrevFile, ToggleViewed, ShowFiles, OpenOnGitHub, CopyLink]);
+actions!(
+    reading,
+    [NextFile, PrevFile, ToggleViewed, ShowConversation, ShowFiles, ShowCommits, ShowChecks, OpenOnGitHub, CopyLink]
+);
 
 pub struct ReadingPane {
     /// The selected queue row: the header until the details arrive, and all
@@ -344,11 +347,27 @@ impl ReadingPane {
         }
     }
 
-    /// Open the Files tab of the PR on show (no key yet; the bench uses it).
-    pub(crate) fn show_files(&mut self, _: &ShowFiles, _: &mut Window, cx: &mut Context<Self>) {
+    /// Open `tab` of the PR on show (from the palette; the bench opens Files).
+    fn show_pr_tab(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
         if self.detail.as_ref().and_then(Detail::pr).is_some() {
-            self.set_tab(PaneTab::Files, cx);
+            self.set_tab(tab, cx);
         }
+    }
+
+    pub(crate) fn show_conversation(&mut self, _: &ShowConversation, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Conversation, cx);
+    }
+
+    pub(crate) fn show_files(&mut self, _: &ShowFiles, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Files, cx);
+    }
+
+    pub(crate) fn show_commits(&mut self, _: &ShowCommits, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Commits, cx);
+    }
+
+    pub(crate) fn show_checks(&mut self, _: &ShowChecks, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Checks, cx);
     }
 
     /// The GitHub page of the item on show. A row without an issue or pull
@@ -460,7 +479,11 @@ impl Render for ReadingPane {
             .on_action(cx.listener(Self::next_file))
             .on_action(cx.listener(Self::prev_file))
             .on_action(cx.listener(Self::toggle_viewed))
+            .on_action(cx.listener(Self::start_merge))
+            .on_action(cx.listener(Self::show_conversation))
             .on_action(cx.listener(Self::show_files))
+            .on_action(cx.listener(Self::show_commits))
+            .on_action(cx.listener(Self::show_checks))
             .on_action(cx.listener(Self::open_on_github))
             .on_action(cx.listener(Self::copy_link))
             .size_full();

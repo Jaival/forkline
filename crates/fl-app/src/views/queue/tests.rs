@@ -254,7 +254,27 @@ fn an_empty_list_says_when_the_first_sync_runs(cx: &mut TestAppContext) {
     let queue = queue_of(cx, handle, &ws);
     assert_eq!(cx.read(|cx| queue.read(cx).empty_text()), "Still syncing\u{2026}");
     crate::test_support::write(cx, "INSERT INTO sync_state(key, last_synced_at) VALUES ('repo:1', 1)", &["inbox"]);
-    assert_eq!(cx.read(|cx| queue.read(cx).empty_text()), "Nothing here");
+    assert_eq!(cx.read(|cx| queue.read(cx).empty_text()), "Inbox is empty");
+}
+
+#[gpui_kit::test]
+fn an_empty_filter_result_offers_to_clear_the_filter(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = format!("{SEED} INSERT INTO sync_state(key, last_synced_at) SELECT 'repo:' || id, 1 FROM repos;");
+    let (handle, ws) = start(cx, dir.path(), &seed);
+    let queue = queue_of(cx, handle, &ws);
+    cx.update_window(handle, |_, window, cx| {
+        queue.update(cx, |q, cx| q.set_filter_text("nothing-has-this-text", window, cx));
+    })
+    .unwrap();
+    crate::test_support::wait_for(cx, "no rows", |cx| cx.read(|cx| queue.read(cx).keys().is_empty()));
+    assert_eq!(cx.read(|cx| queue.read(cx).empty_text()), "No items match this filter.");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("queue-empty-clear", cx);
+    })
+    .unwrap();
+    crate::test_support::wait_for(cx, "rows", |cx| cx.read(|cx| !queue.read(cx).keys().is_empty()));
 }
 
 #[test]

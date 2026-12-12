@@ -31,10 +31,10 @@ use super::pickers::{EditAssignees, EditLabels};
 use super::{Detail, ReadingPane};
 use crate::drafts::Drafts;
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, TextScale as _};
+use crate::theme::{ActivePalette as _, RADIUS_SM, TextScale as _};
 use crate::views::queue::UNDO_DONE;
 
-actions!(reading, [Approve, Reply, ToggleState, Done, Snooze, CancelReply]);
+actions!(reading, [Approve, Reply, ToggleState, Done, Snooze, StartMerge, CancelReply]);
 
 /// `H` snoozes for one day.
 const SNOOZE_SECS: i64 = 86_400;
@@ -203,6 +203,13 @@ impl ReadingPane {
     pub(super) fn pick_merge(&mut self, method: MergeMethod, cx: &mut Context<Self>) {
         self.merge_confirm = Some(method);
         cx.notify();
+    }
+
+    /// "Merge…" in the palette: the button's click. It only asks to confirm.
+    pub(crate) fn start_merge(&mut self, _: &StartMerge, _: &mut Window, cx: &mut Context<Self>) {
+        if self.merge_state() == MergeState::Ready {
+            self.pick_merge(self.merge_method, cx);
+        }
     }
 
     pub(super) fn confirm_merge(&mut self, cx: &mut Context<Self>) {
@@ -434,7 +441,7 @@ impl ReadingPane {
                             .child(
                                 div()
                                     .px(px(5.))
-                                    .rounded(px(3.))
+                                    .rounded(RADIUS_SM)
                                     .bg(p.on_accent.opacity(0.22))
                                     .text_label()
                                     .child("A"),

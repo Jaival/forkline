@@ -12,7 +12,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, div, px, svg,
 };
 
-use crate::theme::{ActivePalette as _, TITLE_BAR_HEIGHT, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS, TITLE_BAR_HEIGHT, TextScale as _, scaled};
 use crate::workspace::OpenPalette;
 
 pub fn render(cx: &App) -> impl IntoElement + use<> {
@@ -43,7 +43,7 @@ pub fn render(cx: &App) -> impl IntoElement + use<> {
         .px(px(10.))
         .gap(px(8.))
         .items_center()
-        .rounded(px(6.))
+        .rounded(RADIUS)
         .border_1()
         .border_color(p.border)
         .text_small()

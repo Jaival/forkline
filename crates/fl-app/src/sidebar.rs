@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{icons, rail};
-use crate::theme::{ActivePalette as _, SIDEBAR_WIDTH, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS, SIDEBAR_WIDTH, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
@@ -46,7 +46,7 @@ pub fn render(
             .px(px(10.))
             .gap(px(10.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(RADIUS)
             .text_color(fg)
             .cursor_pointer()
             .child(icons::nav(&view_ref, 16., selected, p.text_muted, p))
@@ -84,7 +84,7 @@ pub fn render(
             .px(px(10.))
             .gap(px(10.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(RADIUS)
             .text_color(p.text_muted)
             .cursor_pointer()
             .child(crate::repo_color::dot(&name, cx))
