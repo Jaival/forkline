@@ -51,7 +51,7 @@ pub fn render(cx: &App) -> impl IntoElement + use<> {
         .cursor_pointer()
         .child(Icon::new(IconName::Search).with_size(px(14.)))
         .child(div().flex_1().min_w_0().truncate().child("Search or run a command"))
-        .child(div().text_color(p.text_faint).child("Ctrl K"))
+        .child("Ctrl K")
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx));
     let command = crate::motion::hover_bg(command, p.control, Some(p.raised));
     TitleBar::new()

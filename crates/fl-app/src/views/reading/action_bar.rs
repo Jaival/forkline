@@ -313,7 +313,7 @@ impl ReadingPane {
                 .small()
                 .outline()
                 .label(label)
-                .when(!key.is_empty(), |b| b.child(div().text_label().text_color(p.text_faint).child(key)))
+                .when(!key.is_empty(), |b| b.child(div().text_label().text_color(p.text_muted).child(key)))
         };
         Some(
             h_flex()

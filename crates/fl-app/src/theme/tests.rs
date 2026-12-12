@@ -35,6 +35,9 @@ fn text_passes_on_every_surface() {
             at_least(4.5, p.text_muted, bg, &format!("muted text on {name}"), who);
             at_least(4.5, p.text_read, bg, &format!("read title on {name}"), who);
         }
+        for (bg, name) in [(p.bg, "bg"), (p.surface, "surface"), (p.control, "control")] {
+            at_least(4.5, p.text_faint, bg, &format!("faint text on {name}"), who);
+        }
         at_least(7., p.text_body, p.bg, "comment body", who);
     }
 }
