@@ -20,6 +20,7 @@ use gpui_kit::{
 
 use super::repos::{set_pinned, set_sync_mine};
 use super::{Built, Load, TogglePin};
+use crate::github::github_url;
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::Store;
@@ -364,7 +365,16 @@ impl RepoView {
                             .icon(IconName::Pin)
                             .label(if pinned { "Unpin" } else { "Pin" })
                             .on_click(move |_, _, cx| set_pinned(id, !pinned, cx)),
-                    ),
+                    )
+                    .child({
+                        let url = github_url(&full_name, None, false);
+                        Button::new("open-on-github")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ExternalLink)
+                            .tooltip("Open on GitHub")
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                    }),
             )
             .child(div().text_color(theme.text_muted).child(o.description.clone().unwrap_or_else(|| "No description.".into())))
             .child(h_flex().flex_wrap().gap_x(px(16.)).text_body().text_color(theme.text_muted).children(stats));

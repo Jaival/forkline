@@ -16,8 +16,8 @@ use super::Built;
 use super::home;
 use super::queue::{FocusFilter, Queue, QueueEvent, SaveView, ToggleGrouped};
 use super::reading::{
-    Approve, Done, EditAssignees, EditLabels, NextFile, PrevFile, ReadingPane, Reply, ShowFiles, Snooze, ToggleState,
-    ToggleViewed,
+    Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, ReadingPane, Reply, ShowFiles,
+    Snooze, ToggleState, ToggleViewed,
 };
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, TextScale as _};
@@ -189,6 +189,14 @@ impl ListView {
         self.reading.update(cx, |pane, cx| pane.show_files(a, window, cx));
     }
 
+    fn open_on_github(&mut self, a: &OpenOnGitHub, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading.update(cx, |pane, cx| pane.open_on_github(a, window, cx));
+    }
+
+    fn copy_link(&mut self, a: &CopyLink, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading.update(cx, |pane, cx| pane.copy_link(a, window, cx));
+    }
+
     // `/` and Save view work from the reading pane too; the queue owns the bar.
     fn focus_filter(&mut self, a: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
         self.queue.update(cx, |queue, cx| queue.focus_filter(a, window, cx));
@@ -218,6 +226,8 @@ impl Render for ListView {
             .on_action(cx.listener(Self::prev_file))
             .on_action(cx.listener(Self::toggle_viewed))
             .on_action(cx.listener(Self::show_files))
+            .on_action(cx.listener(Self::open_on_github))
+            .on_action(cx.listener(Self::copy_link))
             .on_action(cx.listener(Self::focus_filter))
             .on_action(cx.listener(Self::save_view))
             .on_action(cx.listener(Self::toggle_grouped))

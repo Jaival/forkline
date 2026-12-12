@@ -23,7 +23,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window, actions, div, px,
+    ClipboardItem, ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
+    actions, div, px,
 };
 use rusqlite::Connection;
 
@@ -34,6 +35,7 @@ use self::files::FilesTab;
 use super::Built;
 use crate::bench;
 use crate::drafts::Drafts;
+use crate::github::github_url;
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, TextScale as _};
 
@@ -112,7 +114,7 @@ impl PaneTab {
     const ALL: [Self; 4] = [Self::Conversation, Self::Files, Self::Commits, Self::Checks];
 }
 
-actions!(reading, [NextFile, PrevFile, ToggleViewed, ShowFiles]);
+actions!(reading, [NextFile, PrevFile, ToggleViewed, ShowFiles, OpenOnGitHub, CopyLink]);
 
 pub struct ReadingPane {
     /// The selected queue row: the header until the details arrive, and all
@@ -336,6 +338,29 @@ impl ReadingPane {
         }
     }
 
+    /// The GitHub page of the item on show. A row without an issue or pull
+    /// request (a release) links to its repository.
+    fn url(&self) -> Option<String> {
+        let (repo, number, is_pr) = match (&self.detail, &self.item) {
+            (Some(detail), _) => (&detail.row().repo, Some(detail.row().number), detail.row().is_pr),
+            (None, Some(row)) => (&row.repo, row.number, row.is_pr),
+            (None, None) => return None,
+        };
+        (!repo.is_empty()).then(|| github_url(repo, number, is_pr))
+    }
+
+    pub(crate) fn open_on_github(&mut self, _: &OpenOnGitHub, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(url) = self.url() {
+            cx.open_url(&url);
+        }
+    }
+
+    pub(crate) fn copy_link(&mut self, _: &CopyLink, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(url) = self.url() {
+            cx.write_to_clipboard(ClipboardItem::new_string(url));
+        }
+    }
+
     fn tab_bar(&self, pr: &PrDetail, cx: &Context<Self>) -> impl IntoElement + use<> {
         let p = *cx.palette();
         let passed = pr
@@ -398,6 +423,7 @@ impl ReadingPane {
 
     fn header_extra(&self) -> header::Extra<'_> {
         header::Extra {
+            url: self.url(),
             assignees: &self.assignees,
             labels_pending: self.field_pending(pickers::PickerKind::Labels),
             assignees_pending: self.field_pending(pickers::PickerKind::Assignees),
@@ -422,6 +448,8 @@ impl Render for ReadingPane {
             .on_action(cx.listener(Self::prev_file))
             .on_action(cx.listener(Self::toggle_viewed))
             .on_action(cx.listener(Self::show_files))
+            .on_action(cx.listener(Self::open_on_github))
+            .on_action(cx.listener(Self::copy_link))
             .size_full();
         if self.item.is_none() && self.target.is_none() {
             return root.child(super::empty_state(&["Select an item"], cx));

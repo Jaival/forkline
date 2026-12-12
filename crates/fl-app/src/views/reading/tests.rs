@@ -623,6 +623,55 @@ fn an_issue_reply_has_no_review_buttons(cx: &mut TestAppContext) {
     assert_eq!(count(cx, handle, "review-request-changes"), 0);
 }
 
+// ---- links to GitHub (plan 011 step 1) --------------------------------------
+
+fn copied(cx: &mut TestAppContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui_kit::test]
+fn o_opens_the_item_on_github_and_copy_link_copies_its_url(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, _) = show(cx, handle, &ws, "101", 3);
+    press(cx, handle, "o");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b/pull/1"));
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(CopyLink), cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(copied(cx).as_deref(), Some("https://github.com/o/b/pull/1"));
+    // An issue, then a release: a row without an item links to its repo.
+    select(cx, handle, &queue, "102");
+    press(cx, handle, "o");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/a/issues/1"));
+    select(cx, handle, &queue, "105");
+    press(cx, handle, "o");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b"));
+}
+
+#[gpui_kit::test]
+fn the_header_copies_the_branch_and_a_check_row_opens_its_page(cx: &mut TestAppContext) {
+    let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    click(cx, handle, "head-branch");
+    assert_eq!(copied(cx).as_deref(), Some("topic"));
+    click(cx, handle, "open-on-github");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b/pull/1"));
+
+    reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Checks, cx));
+    assert_eq!(count_check_rows(cx, handle), 0, "a check without a URL is no link");
+    crate::test_support::write(cx, "UPDATE checks SET url = 'https://ci.example/run/1' WHERE id = 1", &["pr"]);
+    wait_for(cx, "check URL", |cx| count_check_rows(cx, handle) == 1);
+    cx.update_window(handle, |_, window, cx| window.click(("check", 0usize), cx)).unwrap();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://ci.example/run/1"));
+}
+
+fn count_check_rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> usize {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.find_all(("check", 0usize)).len()
+    })
+    .unwrap()
+}
+
 // ---- labels and assignees (parity step 3) ----------------------------------
 
 const LABELS: &str = "INSERT INTO labels(id, repo_id, name, color) VALUES (1, 1, 'bug', 'd73a4a'), (2, 1, 'docs', '0075ca'),

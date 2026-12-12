@@ -2,19 +2,23 @@
 
 use fl_types::{CheckState, IssueState, Label, PrDetail, QueueRow, User};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, div, px, rgb,
+    AnyElement, App, ClipboardItem, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rgb,
 };
 
 use super::Detail;
 use crate::icons::{ListIcons, Mark};
 use crate::theme::{ActivePalette as _, Palette, StateColor, TextScale as _, scaled};
 
-/// What the header shows beside the detail: assignees and pending markers.
+/// What the header shows beside the detail: the item's GitHub page, assignees
+/// and pending markers.
 pub(super) struct Extra<'a> {
+    pub url: Option<String>,
     pub assignees: &'a [User],
     pub labels_pending: bool,
     pub assignees_pending: bool,
@@ -75,17 +79,19 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
                     .items_center()
                     .child(person(&pr.row.author))
                     .child("wants to merge into")
-                    .child(
-                        div()
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .bg(p.raised)
-                            .text_color(p.accent_text)
-                            .font_family(mono.clone())
-                            .text_label()
-                            .child(pr.base_ref.clone()),
-                    ),
+                    .child(branch(&pr.base_ref, &mono, p)),
             )
+            .child({
+                let head = pr.head_ref.clone();
+                h_flex().min_w_0().gap(px(6.)).items_center().child("from").child(
+                    branch(&head, &mono, p)
+                        .id("head-branch")
+                        .test_support()
+                        .cursor_pointer()
+                        .tooltip(|window, cx| Tooltip::new("Copy branch name").build(window, cx))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(head.clone()))),
+                )
+            })
             .child(
                 h_flex()
                     .gap(px(4.))
@@ -120,11 +126,22 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
 
     let mut path = h_flex()
         .gap(px(6.))
+        .items_center()
         .text_secondary()
         .text_color(p.text_muted)
         .child(div().font_family(mono).text_small().child(repo.clone()));
     if let Some(number) = number {
         path = path.child(format!("#{number}"));
+    }
+    if let Some(url) = extra.url {
+        path = path.child(div().flex_1()).child(
+            Button::new("open-on-github")
+                .ghost()
+                .small()
+                .icon(IconName::ExternalLink)
+                .tooltip("Open on GitHub (O)")
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+        );
     }
     block
         .child(path)
@@ -137,6 +154,20 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
         )
         .child(meta)
         .into_any_element()
+}
+
+/// A branch name on its chip.
+fn branch(name: &str, mono: &SharedString, p: &Palette) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .px(px(6.))
+        .rounded(px(4.))
+        .bg(p.raised)
+        .text_color(p.accent_text)
+        .font_family(mono.clone())
+        .text_label()
+        .child(name.to_owned())
 }
 
 /// The state with its icon, on the state's fill.

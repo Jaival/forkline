@@ -22,7 +22,8 @@ use crate::theme::ActivePalette as _;
 use crate::store::Store;
 use crate::view_ref::ViewRef;
 use crate::views::{
-    Approve, Done, EditAssignees, EditLabels, FocusFilter, NextFile, PrevFile, Reply, SaveView, ShowFiles, Snooze, ToggleGrouped, ToggleState, ToggleViewed,
+    Approve, CopyLink, Done, EditAssignees, EditLabels, FocusFilter, NextFile, OpenOnGitHub, PrevFile, Reply, SaveView, ShowFiles,
+    Snooze, ToggleGrouped, ToggleState, ToggleViewed,
 };
 use crate::workspace::{
     DecreaseFontSize, GoTo, IncreaseFontSize, NewTab, NextTab, OpenAppearance, OpenSignIn, OpenView, PrevTab, ResetFontSize, SignOut, SplitRight, ToggleOpenHome, ToggleSidebar, ToggleTheme,
@@ -148,6 +149,8 @@ impl Palette {
             action("Edit assignees", None, EditAssignees),
             action("Mark done", Some("E"), Done),
             action("Snooze for a day", Some("H"), Snooze),
+            action("Open on GitHub", Some("O"), OpenOnGitHub),
+            action("Copy link", None, CopyLink),
             action("Show files", None, ShowFiles),
             action("Next file", Some("]"), NextFile),
             action("Previous file", Some("["), PrevFile),
