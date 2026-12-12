@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use super::Detail;
+use crate::icons::{ListIcons, Mark};
 use crate::theme::{ActivePalette as _, Palette, StateColor, TextScale as _, scaled};
 
 /// What the header shows beside the detail: assignees and pending markers.
@@ -36,14 +37,16 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
 
     let pr = detail.and_then(Detail::pr);
     let is_pr = pr.is_some() || row.is_some_and(|r| r.is_pr);
-    let is_draft = pr.is_some_and(|pr| pr.is_draft);
-    let badge = state.map(|state| match (state, is_pr) {
-        (IssueState::Open, _) if is_draft => ("Draft", IconName::GitPullRequestDraft, p.neutral),
-        (IssueState::Open, true) => ("Open", IconName::GitPullRequest, p.open),
-        (IssueState::Open, false) => ("Open", IconName::CircleDot, p.open),
-        (IssueState::Merged, _) => ("Merged", IconName::GitMerge, p.merged),
-        (IssueState::Closed, true) => ("Closed", IconName::GitPullRequestClosed, p.closed),
-        (IssueState::Closed, false) => ("Closed", IconName::CircleCheck, p.merged),
+    let is_draft = pr.map_or_else(|| row.is_some_and(|r| r.draft), |pr| pr.is_draft);
+    let badge = state.map(|state| {
+        let mark = Mark::new(is_pr, Some(state), is_draft);
+        let text = match (state, mark) {
+            (_, Mark::PrDraft) => "Draft",
+            (IssueState::Open, _) => "Open",
+            (IssueState::Merged, _) => "Merged",
+            (IssueState::Closed, _) => "Closed",
+        };
+        (text, mark.icon(ListIcons::get(cx)), mark.color(p))
     });
     let labels: &[Label] = match detail {
         Some(Detail::Issue { detail, .. }) => &detail.labels,
@@ -137,7 +140,7 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
 }
 
 /// The state with its icon, on the state's fill.
-fn state_pill(text: &'static str, icon: IconName, color: StateColor) -> Div {
+fn state_pill(text: &'static str, icon: Icon, color: StateColor) -> Div {
     h_flex()
         .h(scaled(22.))
         .pl(px(7.))
@@ -148,7 +151,7 @@ fn state_pill(text: &'static str, icon: IconName, color: StateColor) -> Div {
         .bg(color.fill)
         .text_color(color.on_fill)
         .font_weight(FontWeight::MEDIUM)
-        .child(Icon::new(icon).with_size(px(12.)))
+        .child(icon.with_size(px(13.)))
         .child(text)
 }
 

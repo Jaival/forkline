@@ -13,7 +13,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
-use crate::rail;
+use crate::{icons, rail};
 use crate::theme::{ActivePalette as _, SIDEBAR_WIDTH, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
@@ -34,9 +34,9 @@ pub fn render(
         // A filtered Pulls tab or a Search tab with a query still lights its row.
         let selected = active.is_some_and(|a| a.same_kind(&view_ref));
         // Selected: the accent-tinted row colour; hover: the neutral raised one.
-        let (bg, fg, icon_fg) = if selected { (p.selected, p.text_strong, p.accent_text) } else { (p.surface, p.text_muted, p.text_muted) };
+        let (bg, fg) = if selected { (p.selected, p.text_strong) } else { (p.surface, p.text_muted) };
         let count = (count > 0).then(|| {
-            let text = if count > 99 { "99+".to_owned() } else { count.to_string() };
+            let text = crate::text::count(count);
             div().text_small().text_color(if selected { p.accent_text } else { p.text_muted }).child(text)
         });
         let row = h_flex()
@@ -49,7 +49,7 @@ pub fn render(
             .rounded(px(6.))
             .text_color(fg)
             .cursor_pointer()
-            .child(Icon::new(view_ref.icon()).with_size(px(16.)).text_color(icon_fg))
+            .child(icons::nav(&view_ref, 16., selected, p.text_muted, p))
             .child(div().flex_1().min_w_0().truncate().child(view_ref.title()))
             .children(count)
             .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.go_to(view_ref.clone(), window, cx)));

@@ -17,7 +17,6 @@ use gpui_kit::{
 use super::{Detail, Seen};
 use crate::smooth_scroll::SmoothWheel;
 use crate::theme::{ActivePalette as _, RADIUS_LG, TextScale as _};
-use crate::views::queue::age;
 
 enum Body {
     Markdown(SharedString),
@@ -223,7 +222,7 @@ impl Conversation {
         let list = list(self.state.clone(), move |ix, _, cx| {
             let p = *cx.palette();
             let entry = &entries[ix];
-            let when = entry.at.map(|at| age(fl_sync::now(), at));
+            let when = entry.at.map(|at| crate::text::ago(fl_sync::now() - at));
             let item = div()
                 .px(px(24.))
                 .pt(px(if ix == 0 { 20. } else { 14. }))

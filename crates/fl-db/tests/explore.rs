@@ -1,9 +1,10 @@
+mod common;
+
 use fl_db::{Db, queries::explore};
 use fl_types::PageReq;
 
 fn seeded() -> (tempfile::TempDir, Db) {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("t.db")).unwrap();
+    let (dir, db) = common::fresh();
     db.write(|c| {
         c.execute_batch(
             "INSERT INTO users (id, login) VALUES (1, 'ann'), (2, 'bob'), (3, 'cy'), (4, 'di'), (5, 'ed');

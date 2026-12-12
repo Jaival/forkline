@@ -389,3 +389,28 @@ fn every_size_has_a_button() {
         assert_eq!(label, format!("{size}%"));
     }
 }
+
+fn list_icons(cx: &mut TestAppContext) -> crate::icons::ListIcons {
+    cx.read(crate::icons::ListIcons::get)
+}
+
+#[gpui_kit::test]
+fn the_icons_tab_previews_cancels_and_saves(cx: &mut TestAppContext) {
+    use crate::icons::{LIST_ICONS_KEY, ListIcons};
+    let (handle, ws, _dir) = start(cx);
+    assert_eq!(list_icons(cx), ListIcons::Branch);
+    open_dialog(cx, handle, &ws);
+    click(cx, handle, "appearance-tab-icons");
+    click(cx, handle, "appearance-icons-graph");
+    assert_eq!(list_icons(cx), ListIcons::Graph, "shown at once");
+    click(cx, handle, "appearance-cancel");
+    assert_eq!(list_icons(cx), ListIcons::Branch, "cancel restores");
+    assert_eq!(setting(cx, LIST_ICONS_KEY), None);
+
+    open_dialog(cx, handle, &ws);
+    click(cx, handle, "appearance-tab-icons");
+    click(cx, handle, "appearance-icons-graph");
+    click(cx, handle, "appearance-done");
+    wait_for_setting(cx, LIST_ICONS_KEY, Some("\"graph\""));
+    assert_eq!(list_icons(cx), ListIcons::Graph);
+}

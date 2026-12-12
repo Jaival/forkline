@@ -1,11 +1,8 @@
+mod common;
+
+use common::fresh;
 use fl_db::{Db, queries};
 use fl_types::{CheckState, IssueState, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow, RowReason};
-
-fn fresh() -> (tempfile::TempDir, Db) {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("t.db")).unwrap();
-    (dir, db)
-}
 
 /// Repos 1 and 2; issues 1..=6; viewer `me`.
 fn seed(db: &Db) {

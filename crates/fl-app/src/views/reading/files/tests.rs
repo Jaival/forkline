@@ -70,7 +70,7 @@ fn start(cx: &mut TestAppContext, dir: &Path) -> (AnyWindowHandle, Entity<Worksp
 }
 
 fn ready(cx: &mut TestAppContext, tab: &Entity<FilesTab>) -> bool {
-    cx.read(|cx| matches!(tab.read(cx).load, Load::Ready))
+    cx.read(|cx| matches!(tab.read(cx).load, Load::Ready(())))
 }
 
 fn files_tab(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> Entity<FilesTab> {

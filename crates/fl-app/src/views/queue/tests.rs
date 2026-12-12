@@ -30,6 +30,7 @@ fn row(key: &str, group: QueueGroup) -> QueueRow {
         number: None,
         is_pr: false,
         state: None,
+        draft: false,
         title: String::new(),
         author: None,
         checks: None,
@@ -181,19 +182,6 @@ fn flatten_puts_one_header_per_group() {
         ]
     );
     assert!(flatten(&[], false, &HashSet::new()).is_empty());
-}
-
-#[test]
-fn age_units() {
-    let now = 100_000_000;
-    let ago = |s: i64| age(now, now - s);
-    assert_eq!(ago(-5), "now");
-    assert_eq!(ago(59), "now");
-    assert_eq!(ago(300), "5m");
-    assert_eq!(ago(2 * 3_600), "2h");
-    assert_eq!(ago(3 * 86_400), "3d");
-    assert_eq!(ago(4 * 604_800), "4w");
-    assert_eq!(ago(2 * 31_536_000), "2y");
 }
 
 #[gpui_kit::test]

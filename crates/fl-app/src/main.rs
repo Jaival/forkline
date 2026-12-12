@@ -8,6 +8,7 @@ mod bench;
 mod drafts;
 mod fonts;
 mod footer;
+mod icons;
 mod menu_preview;
 mod merge_batch;
 mod motion;
@@ -19,6 +20,7 @@ mod sidebar;
 mod signin;
 mod smooth_scroll;
 mod store;
+mod text;
 mod theme;
 mod titlebar;
 mod toast;
@@ -48,6 +50,8 @@ struct Args {
     appearance: bool,
     /// `--appearance-fonts`: the same, on its Fonts tab.
     appearance_fonts: bool,
+    /// `--appearance-icons`: the same, on its Icons tab.
+    appearance_icons: bool,
     /// `--open-menu <name>`: show dropdown menus at launch (screenshots; see
     /// `menu_preview.rs`).
     open_menu: Option<&'static str>,
@@ -62,6 +66,7 @@ impl Args {
                 "--offline" => a.offline = true,
                 "--appearance" => a.appearance = true,
                 "--appearance-fonts" => a.appearance_fonts = true,
+                "--appearance-icons" => a.appearance_icons = true,
                 "--open-menu" => {
                     let name = it.next().ok_or("--open-menu needs a menu name")?;
                     let known = menu_preview::NAMES.iter().copied().find(|n| *n == name);
@@ -112,8 +117,8 @@ fn main() {
     let bench_out = args.bench_out;
     let bench = bench_out.is_some();
     let offline = bench || args.offline;
-    let open_appearance = (args.appearance || args.appearance_fonts) && !bench;
-    let appearance_fonts = args.appearance_fonts;
+    let open_appearance = (args.appearance || args.appearance_fonts || args.appearance_icons) && !bench;
+    let (appearance_fonts, appearance_icons) = (args.appearance_fonts, args.appearance_icons);
     let open_menu = args.open_menu.filter(|_| !bench);
     let data_dir = args.data_dir.unwrap_or_else(fl_db::default_data_dir);
     // One app per data directory (see `fl_win::single_instance`). Bench runs
@@ -155,17 +160,18 @@ fn main() {
         }
         bench::mark("store_ready", cx);
 
-        let [mode, dark, light, accent, ui_font, mono_font, mask, font_size] = Store::global(cx)
+        let [mode, dark, light, accent, ui_font, mono_font, mask, font_size, list_icons] = Store::global(cx)
             .read(cx)
             .db()
             .read(|c| {
-                Ok(["theme", "colors_dark", "colors_light", "accent", "ui_font", "mono_font", "mask_secrets", "font_size"]
+                Ok(["theme", "colors_dark", "colors_light", "accent", "ui_font", "mono_font", "mask_secrets", "font_size", icons::LIST_ICONS_KEY]
                     .map(|key| layout::setting(c, key).ok().flatten()))
             })
             .unwrap_or_default();
         let mode = theme::mode_from_setting(mode.as_deref());
         cx.set_global(theme::Choices { mode, ..theme::Choices::from_settings(dark.as_deref(), light.as_deref(), accent.as_deref()) });
         cx.set_global(fonts::Fonts::from_settings(ui_font.as_deref(), mono_font.as_deref(), mask.as_deref(), font_size.as_deref()));
+        cx.set_global(icons::ListIcons::from_setting(list_icons.as_deref()));
         let picked = Store::global(cx).read(cx).db().read(fl_db::queries::repo::colors).unwrap_or_default();
         cx.set_global(theme::RepoColors::new(picked));
         theme::apply(mode, None, cx);
@@ -195,6 +201,9 @@ fn main() {
                     ws.open_appearance(window, cx);
                     if appearance_fonts && let Some(dialog) = ws.appearance() {
                         dialog.update(cx, |dialog, cx| dialog.show_fonts(cx));
+                    }
+                    if appearance_icons && let Some(dialog) = ws.appearance() {
+                        dialog.update(cx, |dialog, cx| dialog.show_icons(cx));
                     }
                 });
             }

@@ -5,12 +5,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use crate::theme::{ActivePalette as _, TextScale as _, scaled};
+use crate::views::empty_state;
 use gpui_kit::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, div, px,
 };
 
-use crate::views::queue::age;
 
 const ROW_HEIGHT: f32 = 32.;
 
@@ -31,23 +31,9 @@ fn summary(cx: &App) -> Div {
     row(cx).text_small().text_color(cx.palette().text_muted)
 }
 
-pub(super) fn message(lines: &[&str], cx: &App) -> AnyElement {
-    v_flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap(px(4.))
-        .text_color(cx.palette().text_muted)
-        .children(lines.iter().enumerate().map(|(i, line)| {
-            let text = div().child(line.to_string());
-            if i == 0 { text } else { text.text_small() }
-        }))
-        .into_any_element()
-}
-
 pub(super) fn commits(pr: &PrDetail, cx: &App) -> AnyElement {
     if pr.commits.is_empty() {
-        return message(&["No commits cached."], cx);
+        return empty_state(&["No commits cached."], cx).into_any_element();
     }
     let p = cx.palette();
     let mono = cx.theme().mono_font_family.clone();
@@ -64,7 +50,7 @@ pub(super) fn commits(pr: &PrDetail, cx: &App) -> AnyElement {
             )
             .child(div().flex_1().min_w_0().truncate().child(c.headline.clone()))
             .children(c.author.clone().map(|a| div().flex_none().text_small().text_color(p.text_muted).child(a)))
-            .children(c.authored_at.map(|at| div().flex_none().text_small().text_color(p.text_muted).child(age(now, at))))
+            .children(c.authored_at.map(|at| div().flex_none().text_small().text_color(p.text_muted).child(crate::text::ago(now - at))))
     });
     v_flex()
         .size_full()
@@ -105,7 +91,7 @@ fn sorted(checks: &[PrCheck]) -> Vec<&PrCheck> {
 
 pub(super) fn checks(pr: &PrDetail, cx: &App) -> AnyElement {
     if pr.checks.is_empty() {
-        return message(&["No checks on the head commit."], cx);
+        return empty_state(&["No checks on the head commit."], cx).into_any_element();
     }
     let p = cx.palette();
     let passed = pr.checks.iter().filter(|c| matches!(classify(c), CheckClass::Passed | CheckClass::Neutral)).count();

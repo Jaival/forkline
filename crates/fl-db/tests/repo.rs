@@ -1,9 +1,10 @@
+mod common;
+
 use fl_db::{Db, queries::repo};
 use fl_types::{PageReq, RepoFilter};
 
 fn seeded() -> (tempfile::TempDir, Db) {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("t.db")).unwrap();
+    let (dir, db) = common::fresh();
     db.write(|c| {
         c.execute_batch(
             "INSERT INTO users (id, login) VALUES (1, 'octocat');

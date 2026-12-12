@@ -126,17 +126,28 @@ pub fn build(view_ref: &ViewRef, flat: bool, window: &mut Window, cx: &mut App) 
     }
 }
 
-/// A centred muted line for an empty list.
-fn empty<V>(text: &'static str, cx: &gpui_kit::Context<V>) -> gpui_kit::AnyElement {
-    use gpui_kit::{IntoElement as _, ParentElement as _, Styled as _};
-    gpui_kit::div()
+/// A view's data while its background read runs.
+pub(crate) enum Load<T> {
+    Loading,
+    Failed(gpui_kit::SharedString),
+    Ready(T),
+}
+
+/// Centred muted text that fills the free space: an empty list, a load
+/// state. Lines after the first are small (details).
+pub(crate) fn empty_state(lines: &[&str], cx: &App) -> gpui_kit::Div {
+    use gpui_kit::{ParentElement as _, Styled as _};
+    gpui_kit::component::v_flex()
         .flex_1()
-        .flex()
+        .size_full()
         .items_center()
         .justify_center()
+        .gap(gpui_kit::px(4.))
         .text_color(cx.palette().text_muted)
-        .child(text)
-        .into_any_element()
+        .children(lines.iter().enumerate().map(|(i, line)| {
+            let text = gpui_kit::div().child(line.to_string());
+            if i == 0 { text } else { crate::theme::TextScale::text_small(text) }
+        }))
 }
 
 #[cfg(test)]

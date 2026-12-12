@@ -299,7 +299,7 @@ fn files_of_a_pull_request_without_a_clone_fail(cx: &mut TestAppContext) {
     wait_for(cx, "files failed", |cx| {
         cx.read(|cx| {
             let files = reading.read(cx).files.clone();
-            files.is_some_and(|f| matches!(f.read(cx).load, files::Load::Failed(_)))
+            files.is_some_and(|f| matches!(f.read(cx).load, crate::views::Load::Failed(_)))
         })
     });
 }

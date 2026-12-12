@@ -60,6 +60,20 @@ pub trait HasRows: Sized + 'static {
     fn open_ref(&self, row: &Self::Row) -> Option<ViewRef>;
 }
 
+/// `rows` / `rows_mut` of a [`HasRows`] impl whose [`Rows`] is the field `rows`.
+macro_rules! rows_field {
+    () => {
+        fn rows(&self) -> &$crate::views::rows::Rows<Self::Row> {
+            &self.rows
+        }
+
+        fn rows_mut(&mut self) -> &mut $crate::views::rows::Rows<Self::Row> {
+            &mut self.rows
+        }
+    };
+}
+pub(crate) use rows_field;
+
 impl<T: Send + 'static> Rows<T> {
     pub fn new(fetch: Fetch<T>, page_size: u32, key: fn(&T) -> i64) -> Self {
         Self {

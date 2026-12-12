@@ -7,20 +7,21 @@ use std::time::{Duration, Instant};
 
 use fl_db::queries::{queue, repo, sync, views};
 use fl_types::{
-    Action, CheckState, DataChanged, IssueState, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow,
+    Action, CheckState, DataChanged, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow,
     RowReason, SavedView,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use crate::motion::hover_bg;
 use crate::motion::DropdownMenu as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
     Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     actions, div, px, size,
@@ -29,8 +30,9 @@ use rusqlite::Connection;
 
 use crate::bench;
 use crate::drafts::Drafts;
+use crate::icons::{self, ListIcons, Mark};
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, GROUP_HEADER, PANE_HEADER, Palette, RADIUS, ROW_HEIGHT, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, GROUP_HEADER, PANE_HEADER, RADIUS, ROW_HEIGHT, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::{OpenMergeBatch, OpenView, SaveLayout, SetViewRef};
 
@@ -80,18 +82,6 @@ fn done_failed_text(sent: usize, total: usize, error: &str) -> String {
 /// How long "Done all" waits before it sends, so Undo can take it back:
 /// GitHub has no way to restore a done notification.
 const UNDO_DONE: Duration = Duration::from_secs(6);
-
-/// `now`, `5m`, `2h`, `3d`, `4w`, `2y`.
-pub(super) fn age(now: i64, then: i64) -> String {
-    match now - then {
-        ..60 => "now".into(),
-        s @ 60..3_600 => format!("{}m", s / 60),
-        s @ 3_600..86_400 => format!("{}h", s / 3_600),
-        s @ 86_400..604_800 => format!("{}d", s / 86_400),
-        s @ 604_800..31_536_000 => format!("{}w", s / 604_800),
-        s => format!("{}y", s / 31_536_000),
-    }
-}
 
 struct Snapshot {
     rows: Vec<QueueRow>,
@@ -709,12 +699,15 @@ impl Queue {
             .into_any_element()
     }
 
-    fn row_element(&self, row_ix: usize, cx: &Context<Self>) -> AnyElement {
+    /// `up` / `down`: the row above / below is in the same group (the line of
+    /// [`ListIcons::Graph`] goes on).
+    fn row_element(&self, row_ix: usize, up: bool, down: bool, cx: &Context<Self>) -> AnyElement {
         let row = &self.rows[row_ix];
         let p = cx.palette();
         let mono = cx.theme().mono_font_family.clone();
         let selected = self.selected == Some(row_ix);
-        let (icon, icon_color) = state_icon(row, p);
+        let mark = Mark::new(row.is_pr, row.state, row.draft);
+        let style = ListIcons::get(cx);
 
         let mut repo = row.repo.clone();
         if let Some(number) = row.number {
@@ -756,6 +749,7 @@ impl Queue {
         });
 
         div()
+            .relative()
             .w_full()
             .h(scaled(ROW_HEIGHT))
             .px(px(8.))
@@ -768,15 +762,14 @@ impl Queue {
                     .gap(px(12.))
                     .items_center()
                     .rounded(RADIUS)
-                    .when(selected, |d| d.bg(p.selected))
-                    .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         this.select(Some(row_ix), cx);
                         if ev.click_count() >= 2 {
                             this.open(window, cx);
                         }
                     }))
-                    .child(Icon::new(icon).with_size(px(16.)).flex_none().text_color(icon_color))
+                    .map(|d| hover_bg(d, if selected { p.selected } else { p.hover.opacity(0.) }, (!selected).then_some(p.hover)))
+                    .child(mark.icon(style).with_size(px(16.)).flex_none().text_color(mark.color(p).fg))
                     .child(
                         v_flex()
                             .flex_1()
@@ -835,7 +828,7 @@ impl Queue {
                                                 .child("drafts"),
                                         )
                                     })
-                                    .child(age(fl_sync::now(), row.updated_at)),
+                                    .child(crate::text::ago(fl_sync::now() - row.updated_at)),
                             )
                             .map(|d| match reason {
                                 Some(reason) => d.child(reason),
@@ -843,6 +836,8 @@ impl Queue {
                             }),
                     ),
             )
+            // The row's padding (8 + 12) and half of its 16 px mark.
+            .when(style == ListIcons::Graph, |d| d.child(icons::graph_line(28., up, down, p)))
             .into_any_element()
     }
 
@@ -1028,17 +1023,6 @@ impl Queue {
     }
 }
 
-fn state_icon(row: &QueueRow, p: &Palette) -> (IconName, Hsla) {
-    match (row.is_pr, row.state) {
-        (_, None) => (IconName::Bell, p.neutral.fg),
-        (true, Some(IssueState::Open)) => (IconName::GitPullRequest, p.open.fg),
-        (true, Some(IssueState::Merged)) => (IconName::GitMerge, p.merged.fg),
-        (true, Some(IssueState::Closed)) => (IconName::GitPullRequestClosed, p.closed.fg),
-        (false, Some(IssueState::Open)) => (IconName::CircleDot, p.open.fg),
-        (false, Some(_)) => (IconName::CircleCheck, p.merged.fg),
-    }
-}
-
 impl Render for Queue {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if window.rem_size() != self.sizes_rem {
@@ -1117,16 +1101,7 @@ impl Render for Queue {
         });
 
         let body = if self.rows.is_empty() {
-            div()
-                .id("queue-empty")
-                .test_support()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(p.text_muted)
-                .child(self.empty_text())
-                .into_any_element()
+            super::empty_state(&[self.empty_text()], cx).id("queue-empty").test_support().into_any_element()
         } else {
             let list = v_virtual_list(cx.entity(), "queue-list", self.sizes.clone(), |this, range, _, cx| {
                 if range.end + LOAD_AHEAD >= this.items.len() {
@@ -1135,7 +1110,10 @@ impl Render for Queue {
                 range
                     .map(|ix| match this.items[ix] {
                         Item::Header(group) => this.header_element(group, cx),
-                        Item::Row(row_ix) => this.row_element(row_ix, cx),
+                        Item::Row(row_ix) => {
+                            let row = |ix: Option<usize>| ix.and_then(|ix| this.items.get(ix)).is_some_and(|i| matches!(i, Item::Row(_)));
+                            this.row_element(row_ix, row(ix.checked_sub(1)), row(Some(ix + 1)), cx)
+                        }
                     })
                     .collect()
             })

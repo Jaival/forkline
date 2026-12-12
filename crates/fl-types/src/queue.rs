@@ -235,6 +235,9 @@ pub struct QueueRow {
     pub number: Option<i64>,
     pub is_pr: bool,
     pub state: Option<IssueState>,
+    /// An unfinished pull request (GitHub keeps the flag after it closes).
+    #[serde(default)]
+    pub draft: bool,
     pub title: String,
     pub author: Option<String>,
     /// PRs only.

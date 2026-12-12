@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use super::{Detail, ReadingPane};
+use crate::motion::hover_bg;
 use crate::theme::ActivePalette as _;
 use crate::store::Store;
 use crate::theme::{TextScale as _, scaled};
@@ -186,13 +187,13 @@ impl ReadingPane {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .text_body()
-                        .hover(|s| s.bg(theme.selected))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_choice(id, cx)))
+                        .map(|d| hover_bg(d, theme.selected.opacity(0.), Some(theme.selected)))
                         .child(
                             div().w(px(14.)).when(on, |d| d.child(Icon::new(IconName::Check).xsmall())),
                         )
                         .when_some(swatch, |d, color| d.child(div().size(px(10.)).rounded_full().bg(color)))
                         .child(choice.name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_choice(id, cx)))
                 }))
                 .into_any_element(),
         };
