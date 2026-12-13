@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use fl_db::Db;
+use fl_types::Scope;
 use reqwest::Method;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ use crate::queue::is_pending;
 use crate::{Result, parse_ts, read, write};
 
 /// Callback for `data-changed` after each written batch.
-pub type Emit<'a> = &'a (dyn Fn(&[&str]) + Send + Sync);
+pub type Emit<'a> = &'a (dyn Fn(Scope) + Send + Sync);
 
 /// Pages fetched on a repo's first deep sync (newest first). Older items
 /// arrive when they next change.
@@ -266,7 +267,7 @@ pub async fn repos(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emit<
         Ok(())
     })
     .await?;
-    emit(&["repos", "sync"]);
+    emit(Scope::REPOS | Scope::SYNC);
     Ok(())
 }
 
@@ -376,7 +377,7 @@ pub async fn explore(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emi
     })
     .await?;
     if changed {
-        emit(&["repos"]);
+        emit(Scope::REPOS);
     }
     Ok(())
 }
@@ -412,7 +413,7 @@ pub async fn notifications(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emi
         Ok(())
     })
     .await?;
-    emit(if changed { &["inbox", "repos", "sync"] } else { &["sync"] });
+    emit(if changed { Scope::INBOX | Scope::REPOS | Scope::SYNC } else { Scope::SYNC });
     Ok(())
 }
 
@@ -740,11 +741,11 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
         Ok(())
     })
     .await?;
-    emit(&["repos"]);
+    emit(Scope::REPOS);
 
     if mine {
         deep_mine(gh, token, db, &key, &format!("{owner}/{name}"), now).await?;
-        emit(&["issues", "pr", "search"]);
+        emit(Scope::ISSUES | Scope::PR | Scope::SEARCH);
     }
     for is_pr in [false, true].into_iter().filter(|_| !mine) {
         let ckey = format!("{key}:{}", if is_pr { "pulls" } else { "issues" });
@@ -784,7 +785,7 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
                 Ok(())
             })
             .await?;
-            emit(&["issues", "pr", "search"]);
+            emit(Scope::ISSUES | Scope::PR | Scope::SEARCH);
             let more = page["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false);
             after = page["pageInfo"]["endCursor"].as_str().map(str::to_owned);
             if !more || reached_old || after.is_none() {
@@ -795,7 +796,7 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
         write(db, move |c| Ok(save_state(c, &ckey, &s)?)).await?;
     }
     write(db, move |c| Ok(save_state(c, &key, &touched(now))?)).await?;
-    emit(&["sync"]);
+    emit(Scope::SYNC);
     Ok(())
 }
 
@@ -983,7 +984,7 @@ pub async fn searches(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Em
             Ok(())
         })
         .await?;
-        emit(&["issues", "pr", "search"]);
+        emit(Scope::ISSUES | Scope::PR | Scope::SEARCH);
     }
     write(db, move |c| Ok(save_state(c, "search", &touched(now))?)).await?;
     Ok(())

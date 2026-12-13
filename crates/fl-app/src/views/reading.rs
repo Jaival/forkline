@@ -16,7 +16,7 @@ mod tabs;
 mod tests;
 
 use fl_db::queries::{issue, pr, repo};
-use fl_types::{DataChanged, IssueDetail, IssueId, IssueRow, IssueThread, MergeMethod, PrDetail, QueueRow, Timestamp, User};
+use fl_types::{IssueDetail, IssueId, IssueRow, IssueThread, MergeMethod, PrDetail, QueueRow, Scope, Timestamp, User};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -36,7 +36,7 @@ use super::Built;
 use crate::bench;
 use crate::drafts::Drafts;
 use crate::github::github_url;
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, TextScale as _};
 
 /// Everything the pane shows for one item.
@@ -169,11 +169,7 @@ pub struct ReadingPane {
 impl ReadingPane {
     /// `inbox`: the pane sits beside the Inbox queue.
     pub fn new(inbox: bool, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.subscribe(&Store::global(cx), |this, _, ev: &DataChanged, cx| {
-            if ev.scopes.iter().any(|s| matches!(s.as_str(), "issues" | "pr")) {
-                this.load(cx);
-            }
-        });
+        let subscription = store::on_change(cx, Scope::ISSUES | Scope::PR, Self::load);
         Self {
             item: None,
             target: None,
@@ -306,7 +302,7 @@ impl ReadingPane {
         });
         cx.spawn(async move |_, cx| {
             if write.await.is_ok() {
-                cx.update(|cx| Store::emit_changed(&["issues"], cx));
+                cx.update(|cx| Store::emit_changed(Scope::ISSUES, cx));
             }
         })
         .detach();

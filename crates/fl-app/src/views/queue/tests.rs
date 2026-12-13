@@ -253,7 +253,7 @@ fn an_empty_list_says_when_the_first_sync_runs(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), "INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1);");
     let queue = queue_of(cx, handle, &ws);
     assert_eq!(cx.read(|cx| queue.read(cx).empty_text()), "Still syncing\u{2026}");
-    crate::test_support::write(cx, "INSERT INTO sync_state(key, last_synced_at) VALUES ('repo:1', 1)", &["inbox"]);
+    crate::test_support::write(cx, "INSERT INTO sync_state(key, last_synced_at) VALUES ('repo:1', 1)", Scope::INBOX);
     assert_eq!(cx.read(|cx| queue.read(cx).empty_text()), "Inbox is empty");
 }
 
@@ -652,7 +652,7 @@ fn a_data_change_reload_keeps_the_filter(cx: &mut TestAppContext) {
     let view: gpui_kit::AnyView = list(cx, handle, &ws).into();
     cx.update_window(handle, |_, window, cx| crate::views::set_filter(&view, "issue", window, cx)).unwrap();
     cx.run_until_parked();
-    cx.update(|cx| Store::emit_changed(&["inbox"], cx));
+    cx.update(|cx| Store::emit_changed(Scope::INBOX, cx));
     cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(queue.read(cx).filter(), "issue");

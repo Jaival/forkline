@@ -6,26 +6,29 @@ icons (bench tables, per-step notes, older open decisions) is in
 
 ## Done
 
-All on `main`, except plan 011 (its PR is open).
+All on `main`, except G5 step 3 (its PR is not merged yet).
 
 - G0-G4 (last: PR #25, G4 step 5, frame-rate gap inconclusive).
 - G5 step 1, shared time text, empty states, `Load<T>`, fading hovers (PR #26).
 - G5 step 2, fl-db query helpers, `crates/fl-db/tests/common/mod.rs` (PR #27).
 - Rail polish (PR #23) and own icon set with two list styles (PR #28; drawing
   rules in `DESIGN.md`, "Icons").
-- Plan 011 (branch `plan-011-ui-links`): GitHub links and row menus, panes
-  that fit narrow windows, faint text at 4.5:1, a 6 s undo for Approve.
+- Plan 011 (PR #30): GitHub links and row menus, panes that fit narrow
+  windows, faint text at 4.5:1, a 6 s undo for Approve. Benched 2026-12-13
+  against `0366714`, 12 alternated rounds: median `diff_scroll_fps` 225 and
+  229 in the two sets of six. One round missed the fps budgets in the slow
+  mode (see "Not investigated").
+- G5 step 3 (branch `g5-step3-scopes`): typed data-change scopes
+  (`fl_types::Scope`, a bit set shared with fl-sync) and one subscription
+  helper, `store::on_change`, at all 12 sites. No behaviour change. Not
+  benched.
 
 ## Next
 
-1. Plan 011: merge its PR. Benched 2026-12-13 against `0366714`, 12 alternated
-   rounds: median `diff_scroll_fps` 225 and 229 in the two sets of six. One
-   round missed the fps budgets in the slow mode (see "Not investigated").
-2. G5 step 3: typed data-change scopes (enum in `fl-types`) and one store
-   subscription helper (`docs/design/g5-reuse-plan.md`, step 3).
-3. G5 steps 4-6 (one `Rows`, fl-sync paging, `fl-ui` crate), one branch and
+1. G5 step 3: merge its PR.
+2. G5 steps 4-6 (one `Rows`, fl-sync paging, `fl-ui` crate), one branch and
    PR per step. Step 4's first commit is `plans/002`.
-4. After G5: the multi-account phase. Plan it before code (schema change).
+3. After G5: the multi-account phase. Plan it before code (schema change).
 
 ## Open decisions
 
@@ -54,8 +57,9 @@ G5 step 4's first commit; the 100-rows paging rule stays (now in AGENTS.md).
 - Keep fake fixtures and SQLite files out of Git. Use `--data-dir` to keep
   fixture DBs away from the real user DB.
 - Each feature's reads live in its `fl_db::queries` module; every list query
-  must use an index (the `query_plans` test checks it). Emit `DataChanged`
-  scopes after writes so views reload.
+  must use an index (the `query_plans` test checks it). After a
+  write, emit its `Scope` (`Store::emit_changed`) so views reload; views
+  subscribe with `store::on_change`.
 - Never rename `ViewRef` variants (`crates/fl-app/src/view_ref.rs`): saved
   layouts (settings key `gpui_layout`) hold them.
 - Notification ids in test seeds must be numeric: the action queue parses them.
@@ -77,4 +81,4 @@ G5 step 4's first commit; the 100-rows paging rule stays (now in AGENTS.md).
 - `AGENTS.md` (Checks)
 - `docs/design/g5-reuse-plan.md`
 - `docs/adr/0001-gpui.md`
-- `crates/fl-app/src/store.rs` (data-change scopes for step 3)
+- `crates/fl-app/src/views/queue.rs` and `views/rows.rs` (step 4)

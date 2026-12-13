@@ -100,7 +100,7 @@ fn the_tab_title_follows_a_rename(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, ws, _) = open(cx, dir.path(), 1);
     assert_eq!(tabs(cx, &ws), ["Inbox", "*acme/rocket"]);
-    write(cx, "UPDATE repos SET name = 'jet' WHERE id = 1", &["repos"]);
+    write(cx, "UPDATE repos SET name = 'jet' WHERE id = 1", Scope::REPOS);
     assert_eq!(tabs(cx, &ws), ["Inbox", "*acme/jet"]);
 }
 
@@ -108,7 +108,7 @@ fn the_tab_title_follows_a_rename(cx: &mut TestAppContext) {
 fn a_repos_change_reloads(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, _, view) = open(cx, dir.path(), 1);
-    write(cx, "UPDATE repos SET description = 'Goes further' WHERE id = 1", &["repos"]);
+    write(cx, "UPDATE repos SET description = 'Goes further' WHERE id = 1", Scope::REPOS);
     cx.read(|cx| assert_eq!(view.read(cx).overview().unwrap().description.as_deref(), Some("Goes further")));
 }
 

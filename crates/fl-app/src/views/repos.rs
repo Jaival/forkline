@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use fl_db::queries::repo;
-use fl_types::{DataChanged, PAGE_MAX, RepoFilter, RepoRow};
+use fl_types::{PAGE_MAX, RepoFilter, RepoRow, Scope};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -21,7 +21,7 @@ use super::rows::{self, Fetch, HasRows, Rows};
 use super::{Built, TogglePin};
 use crate::theme::ActivePalette as _;
 use crate::bench;
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
 use crate::theme::{TextScale as _, scaled};
 
@@ -49,7 +49,7 @@ pub(super) fn set_pinned(repo_id: i64, pinned: bool, cx: &mut App) {
     let task = cx.background_spawn(async move { db.write(|c| repo::set_pinned(c, repo_id, pinned)) });
     cx.spawn(async move |cx| {
         if let Ok(true) = task.await {
-            cx.update(|cx| Store::emit_changed(&["repos"], cx));
+            cx.update(|cx| Store::emit_changed(Scope::REPOS, cx));
             if pinned {
                 sync.wake();
             }
@@ -67,7 +67,7 @@ pub(super) fn set_sync_mine(repo_id: i64, mine: bool, cx: &mut App) {
     let task = cx.background_spawn(async move { db.write(|c| repo::set_sync_mine(c, repo_id, mine)) });
     cx.spawn(async move |cx| {
         if task.await.is_ok() {
-            cx.update(|cx| Store::emit_changed(&["repos"], cx));
+            cx.update(|cx| Store::emit_changed(Scope::REPOS, cx));
             sync.wake();
         }
     })
@@ -86,11 +86,7 @@ impl ReposView {
         rows.load_now(cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
         let subscriptions = vec![
-            cx.subscribe(&Store::global(cx), |this, _, ev: &DataChanged, cx| {
-                if ev.scopes.iter().any(|s| s == "repos" || s == "issues") {
-                    this.rows.reload(cx);
-                }
-            }),
+            store::on_change(cx, Scope::REPOS | Scope::ISSUES, |this: &mut Self, cx| this.rows.reload(cx)),
             cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     this.filter = input.read(cx).value().trim().to_owned();

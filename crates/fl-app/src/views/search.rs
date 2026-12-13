@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use fl_types::{DataChanged, SearchHit};
+use fl_types::{Scope, SearchHit};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -23,7 +23,7 @@ use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::github::github_url;
 use crate::icons::{ListIcons, Mark};
-use crate::store::Store;
+use crate::store;
 use crate::view_ref::ViewRef;
 use crate::workspace::SetViewRef;
 use crate::theme::{TextScale as _, scaled};
@@ -94,8 +94,8 @@ impl SearchView {
                 .default_value(q.clone())
         });
         let subscriptions = vec![
-            cx.subscribe(&Store::global(cx), |this, _, ev: &DataChanged, cx| {
-                if !this.q.is_empty() && ev.scopes.iter().any(|s| s == "issues" || s == "search") {
+            store::on_change(cx, Scope::ISSUES | Scope::SEARCH, |this: &mut Self, cx| {
+                if !this.q.is_empty() {
                     this.rows.reload(cx);
                 }
             }),

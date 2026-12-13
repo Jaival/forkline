@@ -11,7 +11,7 @@
 //!   final failure. Once the action succeeds the row stays (comments get
 //!   their GitHub id) until deep sync replaces it.
 
-use fl_types::{Action, ActionId, FailedAction, IssueState, MergeMethod, ReviewEvent};
+use fl_types::{Action, ActionId, FailedAction, IssueState, MergeMethod, ReviewEvent, Scope};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -26,7 +26,7 @@ const MAX_BODY: usize = 65_536;
 /// What `enqueue` did: the new id and the `data-changed` scopes to emit.
 pub struct Enqueued {
     pub id: ActionId,
-    pub scopes: &'static [&'static str],
+    pub scopes: Scope,
 }
 
 /// What `enqueue_all` / `retry_all` did. One action that fails does not
@@ -39,7 +39,7 @@ pub struct Batch {
     pub failed: usize,
     pub first_error: Option<String>,
     /// The union of the scopes of `ids`.
-    pub scopes: Vec<&'static str>,
+    pub scopes: Scope,
 }
 
 impl Batch {
@@ -48,7 +48,7 @@ impl Batch {
     fn run<T>(
         conn: &mut Connection,
         items: impl IntoIterator<Item = T>,
-        mut f: impl FnMut(&Connection, T) -> Result<(ActionId, &'static [&'static str])>,
+        mut f: impl FnMut(&Connection, T) -> Result<(ActionId, Scope)>,
     ) -> Result<Self> {
         let mut tx = conn.transaction()?;
         let mut out = Self::default();
@@ -58,11 +58,7 @@ impl Batch {
                 Ok((id, scopes)) => {
                     sp.commit()?;
                     out.ids.push(id);
-                    for s in scopes {
-                        if !out.scopes.contains(s) {
-                            out.scopes.push(s);
-                        }
-                    }
+                    out.scopes = out.scopes | scopes;
                 }
                 // Dropping the savepoint rolls it back.
                 Err(e) => {
@@ -105,10 +101,10 @@ pub fn progress(conn: &Connection, ids: &[ActionId]) -> rusqlite::Result<Progres
     Ok(out)
 }
 
-pub fn scopes(action: &Action) -> &'static [&'static str] {
+pub fn scopes(action: &Action) -> Scope {
     match action {
-        Action::NotificationRead { .. } | Action::NotificationDone { .. } => &["inbox", "sync"],
-        _ => &["issues", "pr", "inbox", "sync"],
+        Action::NotificationRead { .. } | Action::NotificationDone { .. } => Scope::INBOX | Scope::SYNC,
+        _ => Scope::ISSUES | Scope::PR | Scope::INBOX | Scope::SYNC,
     }
 }
 
@@ -139,7 +135,7 @@ fn insert(conn: &Connection, action: &Action, now: i64) -> Result<ActionId> {
 }
 
 /// Re-apply a failed action and queue it again with fresh attempts.
-pub fn retry(conn: &mut Connection, id: ActionId, now: i64) -> Result<&'static [&'static str]> {
+pub fn retry(conn: &mut Connection, id: ActionId, now: i64) -> Result<Scope> {
     let tx = conn.transaction()?;
     let scopes = requeue(&tx, id, now)?;
     tx.commit()?;
@@ -152,7 +148,7 @@ pub fn retry_all(conn: &mut Connection, now: i64) -> Result<Batch> {
     Batch::run(conn, ids, |c, id| Ok((id, requeue(c, id, now)?)))
 }
 
-fn requeue(conn: &Connection, id: ActionId, now: i64) -> Result<&'static [&'static str]> {
+fn requeue(conn: &Connection, id: ActionId, now: i64) -> Result<Scope> {
     let action = load(conn, id, "failed")?;
     describe(conn, &action)?;
     apply(conn, id, &action, now)?;

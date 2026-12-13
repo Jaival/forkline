@@ -318,7 +318,7 @@ fn changed_issues_reload_the_pane(cx: &mut TestAppContext) {
         c.execute("INSERT INTO comments(id,issue_id,author_id,body_md,created_at,updated_at) VALUES (3,1,2,'new',2,2)", [])
     }))
     .unwrap();
-    cx.update(|cx| Store::emit_changed(&["issues"], cx));
+    cx.update(|cx| Store::emit_changed(Scope::ISSUES, cx));
     wait_for(cx, "second comment", |cx| comment_count(cx, &reading) == Some(2));
     cx.read(|cx| assert_eq!(reading.read(cx).tab, PaneTab::Conversation));
 }
@@ -646,14 +646,14 @@ fn merge_cancel_and_other_items_drop_the_pick(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn merge_is_blocked_for_a_draft_or_a_conflict(cx: &mut TestAppContext) {
     let (_, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-    crate::test_support::write(cx, "UPDATE pr_details SET is_draft = 1 WHERE issue_id = 3", &["issues"]);
+    crate::test_support::write(cx, "UPDATE pr_details SET is_draft = 1 WHERE issue_id = 3", Scope::ISSUES);
     wait_for(cx, "draft", |cx| {
         cx.read(|cx| reading.read(cx).merge_state() == action_bar::MergeState::Blocked("Draft"))
     });
     crate::test_support::write(
         cx,
         "UPDATE pr_details SET is_draft = 0, mergeable = 'CONFLICTING' WHERE issue_id = 3",
-        &["issues"],
+        Scope::ISSUES,
     );
     wait_for(cx, "conflict", |cx| {
         cx.read(|cx| reading.read(cx).merge_state() == action_bar::MergeState::Blocked("Has conflicts"))
@@ -769,7 +769,7 @@ fn the_header_copies_the_branch_and_a_check_row_opens_its_page(cx: &mut TestAppC
 
     reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Checks, cx));
     assert_eq!(count_check_rows(cx, handle), 0, "a check without a URL is no link");
-    crate::test_support::write(cx, "UPDATE checks SET url = 'https://ci.example/run/1' WHERE id = 1", &["pr"]);
+    crate::test_support::write(cx, "UPDATE checks SET url = 'https://ci.example/run/1' WHERE id = 1", Scope::PR);
     wait_for(cx, "check URL", |cx| count_check_rows(cx, handle) == 1);
     cx.update_window(handle, |_, window, cx| window.click(("check", 0usize), cx)).unwrap();
     assert_eq!(cx.opened_url().as_deref(), Some("https://ci.example/run/1"));
@@ -845,7 +845,7 @@ fn a_row_that_leaves_under_its_menu_takes_the_action_with_it(cx: &mut TestAppCon
     let (queue, reading) = panes(cx, handle, &ws);
     right_click(cx, handle, 0);
     wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
-    crate::test_support::write(cx, "DELETE FROM notifications WHERE id = '101'", &["inbox"]);
+    crate::test_support::write(cx, "DELETE FROM notifications WHERE id = '101'", Scope::INBOX);
     wait_for(cx, "neighbour on show", |cx| detail_id(cx, &reading) == Some(1));
     cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
@@ -883,7 +883,7 @@ fn click_pick(cx: &mut TestAppContext, handle: AnyWindowHandle, id: usize) {
 #[gpui_kit::test]
 fn l_opens_the_labels_of_the_repo_and_a_click_sends_the_set(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Issue { id: 1 }, 1);
-    crate::test_support::write(cx, LABELS, &[]);
+    crate::test_support::write(cx, LABELS, Scope::default());
     press(cx, handle, "l");
     assert_eq!(picker_kind(cx, &reading), Some(pickers::PickerKind::Labels));
     wait_for(cx, "choices", |cx| choices_loaded(cx, &reading));
@@ -975,7 +975,7 @@ fn the_merge_button_offers_the_method_last_sent_in_the_repo(cx: &mut TestAppCont
            (7,'I',2,3,1,'open','second PR',2,0,40), (8,'I',1,2,1,'open','other repo',2,0,40);
          INSERT INTO pr_details(issue_id,base_ref,head_ref,base_oid,head_oid,changed_files)
            VALUES (7,'main','t2','b1','h7',1), (8,'main','t3','b1','h8',1);",
-        &["issues"],
+        Scope::ISSUES,
     );
     // First merge in the repo: a merge commit.
     let reading = open_pr_in(cx, handle, &ws, 3);
@@ -1002,11 +1002,11 @@ fn the_merge_button_offers_the_method_last_sent_in_the_repo(cx: &mut TestAppCont
 fn the_check_state_shows_beside_merge(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
     assert_eq!(count(cx, handle, "merge-checks"), 0, "no combined state yet");
-    crate::test_support::write(cx, "UPDATE pr_details SET check_state = 'FAILURE' WHERE issue_id = 3", &["issues"]);
+    crate::test_support::write(cx, "UPDATE pr_details SET check_state = 'FAILURE' WHERE issue_id = 3", Scope::ISSUES);
     wait_for(cx, "checks", |cx| cx.read(|cx| reading.read(cx).check_state() == Some(CheckState::Failure)));
     assert_eq!(count(cx, handle, "merge-checks"), 1);
     // Also beside a blocked Merge.
-    crate::test_support::write(cx, "UPDATE pr_details SET is_draft = 1 WHERE issue_id = 3", &["issues"]);
+    crate::test_support::write(cx, "UPDATE pr_details SET is_draft = 1 WHERE issue_id = 3", Scope::ISSUES);
     wait_for(cx, "draft", |cx| {
         cx.read(|cx| reading.read(cx).merge_state() == action_bar::MergeState::Blocked("Draft"))
     });
@@ -1066,7 +1066,7 @@ fn an_item_opens_at_the_new_since_divider_until_it_is_reopened(cx: &mut TestAppC
          INSERT INTO pr_commits(pr_id,oid,position) VALUES (3,'h2',1);
          WITH RECURSIVE n(x) AS (SELECT 100 UNION ALL SELECT x + 1 FROM n WHERE x < 130)
            INSERT INTO comments(id,issue_id,author_id,body_md,created_at,updated_at) SELECT x,3,1,'old',2,2 FROM n;",
-        &["issues"],
+        Scope::ISSUES,
     );
     cx.update_window(handle, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id: 3 }, window, cx));

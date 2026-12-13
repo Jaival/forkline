@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use fl_db::queries::pr;
-use fl_types::{Action, DataChanged, DraftReviewComment, IssueId, PageReq, PrCheck, ReviewThread};
+use fl_types::{Action, DraftReviewComment, IssueId, PageReq, PrCheck, ReviewThread, Scope};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -47,7 +47,7 @@ use crate::views::{Load, empty_state};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::drafts::Drafts;
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::theme::{RADIUS, TextScale as _, scaled};
 
 /// Review threads read per PR; the rail says when there are more.
@@ -92,8 +92,8 @@ struct Loaded {
 
 impl FilesTab {
     pub fn new(pr_id: IssueId, checks: Vec<PrCheck>, cx: &mut Context<Self>) -> Self {
-        let store = cx.subscribe(&Store::global(cx), |this: &mut Self, _, ev: &DataChanged, cx| {
-            if matches!(this.load, Load::Ready(())) && ev.scopes.iter().any(|s| s == "pr") {
+        let store = store::on_change(cx, Scope::PR, |this: &mut Self, cx| {
+            if matches!(this.load, Load::Ready(())) {
                 this.reload_threads(cx);
             }
         });

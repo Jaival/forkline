@@ -1,3 +1,4 @@
+use fl_types::Scope;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use gpui_kit::test::TestWindowExt as _;
 
@@ -83,7 +84,7 @@ fn confirm_queues_one_merge_per_green_pr_and_leaves_out_one_that_turned_red(cx: 
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws, dialog, gh) = open_dialog(cx, dir.path(), SEED);
     // GitHub's answer for PR 2 (simulated): a check failed since the list was read.
-    write(cx, "UPDATE pr_details SET check_state = 'FAILURE' WHERE issue_id = 2", &["pr"]);
+    write(cx, "UPDATE pr_details SET check_state = 'FAILURE' WHERE issue_id = 2", Scope::PR);
     wait_for(cx, "the refresh ends", |cx| cx.read(|cx| !dialog.read(cx).refreshing()));
     wait_for(cx, "PR 2 is greyed out", |cx| cx.read(|cx| dialog.read(cx).green_count() == 1));
     let blocker = cx.read(|cx| dialog.read(cx).rows().iter().find(|r| r.issue_id == 2).unwrap().blocker.clone());

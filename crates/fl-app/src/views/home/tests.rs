@@ -1,3 +1,4 @@
+use fl_types::Scope;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, AnyWindowHandle, Entity, TestAppContext};
 
@@ -94,7 +95,7 @@ fn a_new_failure_moves_the_pr_up(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start_on(cx, dir.path(), SEED, ViewRef::Home);
     let queue = queue(cx, handle, &ws);
-    write(cx, "UPDATE pr_details SET check_state = 'FAILURE' WHERE issue_id = 4", &["pr"]);
+    write(cx, "UPDATE pr_details SET check_state = 'FAILURE' WHERE issue_id = 4", Scope::PR);
     assert_eq!(keys(cx, &queue)[..2], ["4", "1"]);
 }
 
@@ -145,6 +146,6 @@ fn the_note_appears_when_auto_pin_runs_after_launch(cx: &mut TestAppContext) {
     let (handle, ws) = start_on(cx, dir.path(), SEED, ViewRef::Home);
     let list = active::<ListView>(cx, handle, &ws);
     assert_eq!(cx.read(|cx| list.read(cx).pin_note), None);
-    write(cx, "INSERT INTO settings(key, value_json) VALUES ('auto_pin_note', '10')", &["repos"]);
+    write(cx, "INSERT INTO settings(key, value_json) VALUES ('auto_pin_note', '10')", Scope::REPOS);
     assert_eq!(cx.read(|cx| list.read(cx).pin_note), Some(10));
 }

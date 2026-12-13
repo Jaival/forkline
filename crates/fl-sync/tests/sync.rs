@@ -1,6 +1,6 @@
 mod common;
 
-use fl_types::{Action, AuthPoll};
+use fl_types::{Action, AuthPoll, Scope};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -69,7 +69,7 @@ async fn repo_metadata_pages_starred_and_etag() {
     assert_eq!(env.q::<i64>("SELECT starred FROM repos WHERE id = 4000"), 1);
     assert_eq!(env.q::<i64>("SELECT sum(starred) FROM repos"), 1);
     assert_eq!(env.q::<String>("SELECT etag FROM sync_state WHERE key = 'repos'"), "\"e1\"");
-    assert!(env.emitted.lock().unwrap().contains(&"repos".to_owned()));
+    assert!(env.emits(Scope::REPOS) > 0);
     // Own / member repos come from /user/repos only.
     assert_eq!(env.q::<String>("SELECT group_concat(id) FROM (SELECT id FROM repos WHERE member = 1 ORDER BY id)"), "1,3000");
     // Pushed in 2024: too old to auto-pin, and auto-pin does not run again.
@@ -272,7 +272,7 @@ async fn notifications_poll_and_respect_pending_fields() {
     assert_eq!(env.q::<i64>("SELECT unread FROM notifications WHERE id = '9001'"), 1);
     assert_eq!(env.q::<i64>("SELECT issue_id FROM notifications WHERE id = '9001'"), 2);
     assert_eq!(env.q::<i64>("SELECT poll_interval FROM sync_state WHERE key = 'notifications'"), 120);
-    assert!(env.emitted.lock().unwrap().contains(&"inbox".to_owned()));
+    assert!(env.emits(Scope::INBOX) > 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -434,7 +434,7 @@ async fn deep_sync_writes_issues_prs_and_keeps_pending_fields() {
     assert_eq!(env.q::<String>("SELECT cursor FROM sync_state WHERE key = 'repo:1:issues'"), "2024-02-02T00:00:00Z");
     assert_eq!(env.q::<String>("SELECT cursor FROM sync_state WHERE key = 'repo:1:pulls'"), "2024-02-03T00:00:00Z");
     assert!(env.q::<i64>("SELECT last_synced_at FROM sync_state WHERE key = 'repo:1'") > 0);
-    assert!(env.emitted.lock().unwrap().contains(&"pr".to_owned()));
+    assert!(env.emits(Scope::PR) > 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -746,7 +746,7 @@ async fn explore_reads_following_and_their_recent_stars() {
     // A repo already known stays a normal repo.
     assert_eq!(env.q::<i64>("SELECT explore_only * 10 + sync_enabled FROM repos WHERE id = 1"), 1);
     assert_eq!(env.q::<String>("SELECT etag FROM sync_state WHERE key = 'explore:11'"), "\"a1\"");
-    assert!(env.emitted.lock().unwrap().contains(&"repos".to_owned()));
+    assert!(env.emits(Scope::REPOS) > 0);
 
     // Next repo tick: nobody followed any more. The stars cascade away and
     // the Explore-only repo goes with them.
@@ -888,5 +888,5 @@ async fn refresh_fetches_items_even_when_github_updated_at_did_not_move() {
 
     env.engine.refresh(vec![1]).await.unwrap();
     assert_eq!(env.q::<String>("SELECT title FROM issues WHERE id = 1"), "Title 1");
-    assert!(env.emitted.lock().unwrap().iter().any(|s| s == "pr"));
+    assert!(env.emits(Scope::PR) > 0);
 }

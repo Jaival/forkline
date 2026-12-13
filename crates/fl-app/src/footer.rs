@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use fl_types::{ActionId, AuthState, DataChanged, FailedAction, SyncStatus};
+use fl_types::{ActionId, AuthState, FailedAction, Scope, SyncStatus};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::motion::hover_bg;
-use crate::store::{Notice, Store};
+use crate::store::{self, Notice, Store};
 use crate::theme::{ActivePalette as _, FOOTER_HEIGHT, RADIUS, RADIUS_SM, TextScale as _, scaled};
 
 /// The relative time ticks once a second; the status itself is refetched on
@@ -60,13 +60,8 @@ pub struct Footer {
 
 impl Footer {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let store = Store::global(cx);
-        let subscription = cx.subscribe(&store, |this, _, ev: &DataChanged, cx| {
-            if ev.scopes.iter().any(|s| s == "sync") {
-                this.refetch(cx);
-            }
-        });
-        let notices = cx.subscribe(&store, |this, _, ev: &Notice, cx| {
+        let subscription = store::on_change(cx, Scope::SYNC, |this, cx| this.refetch(cx));
+        let notices = cx.subscribe(&Store::global(cx), |this, _, ev: &Notice, cx| {
             this.notice = Some(ev.0.clone());
             this.toast = true;
             this.popover = None;
@@ -528,7 +523,7 @@ mod tests {
         assert_eq!(query_i64(cx, "SELECT COUNT(*) FROM action_queue WHERE state = 'pending'"), 2);
         assert_eq!(query_i64(cx, "SELECT COUNT(*) FROM comments WHERE issue_id = 1"), 2);
 
-        crate::test_support::write(cx, "UPDATE action_queue SET state = 'failed'", &["sync"]);
+        crate::test_support::write(cx, "UPDATE action_queue SET state = 'failed'", fl_types::Scope::SYNC);
         open_list(cx);
         click(cx, "failed-discard-all");
         wait_for(cx, "both discarded", |cx| cx.read(|cx| footer.read(cx).popover.is_none()));

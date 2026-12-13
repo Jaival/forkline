@@ -13,7 +13,7 @@
 //! no snooze). The queue hides the row until it updates or the snooze ends.
 
 use fl_db::queries::{inbox, repo};
-use fl_types::{Action, CheckState, DraftReviewComment, IssueId, IssueState, MergeMethod, ReviewEvent};
+use fl_types::{Action, CheckState, DraftReviewComment, IssueId, IssueState, MergeMethod, ReviewEvent, Scope};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use crate::motion::DropdownMenu as _;
@@ -339,7 +339,7 @@ impl ReadingPane {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(_) => Store::emit_changed(&["inbox"], cx),
+                Ok(_) => Store::emit_changed(Scope::INBOX, cx),
                 Err(e) => {
                     this.notice = Some(e.to_string().into());
                     cx.notify();

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use fl_types::{Action, QueueKind, QueueQuery, QueueRow};
+use fl_types::{Action, QueueKind, QueueQuery, QueueRow, Scope};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -20,7 +20,7 @@ use super::reading::{
     ShowCommits, ShowConversation, ShowFiles, StartMerge,
     Snooze, ToggleState, ToggleViewed,
 };
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, TextScale as _};
 use crate::view_ref::ViewRef;
 use crate::workspace::{NavWidth, OpenView};
@@ -98,11 +98,9 @@ impl ListView {
                 this.reading.update(cx, |reading, cx| reading.set_item(row.clone(), cx));
             });
             let _store = (kind == QueueKind::Home).then(|| {
-                cx.subscribe(&Store::global(cx), |this: &mut Self, _, ev: &fl_types::DataChanged, cx| {
-                    if ev.scopes.iter().any(|s| s == "repos") {
-                        this.pin_note = Store::global(cx).read(cx).db().read(home::read_auto_pin_note).ok().flatten();
-                        cx.notify();
-                    }
+                store::on_change(cx, Scope::REPOS, |this: &mut Self, cx| {
+                    this.pin_note = Store::global(cx).read(cx).db().read(home::read_auto_pin_note).ok().flatten();
+                    cx.notify();
                 })
             });
             // Home is the main view: its rows carry reasons, so give the
