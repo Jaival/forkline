@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use super::queue::FocusFilter;
-use super::rows::{self, Fetch, HasRows, Rows};
+use super::rows::{self, Fetch, FlatList, HasRows, Rows};
 use super::{Built, TogglePin};
 use crate::theme::ActivePalette as _;
 use crate::bench;
@@ -82,7 +82,7 @@ impl ReposView {
     }
 
     fn new(starred: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut rows = Rows::new(fetch(starred, String::new()), PAGE_MAX, |r: &RepoRow| r.id);
+        let mut rows = Rows::new(fetch(starred, String::new()), PAGE_MAX, |a: &RepoRow, b| a.id == b.id);
         rows.load_now(cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
         let subscriptions = vec![
@@ -193,7 +193,9 @@ impl HasRows for ReposView {
     type Row = RepoRow;
 
     super::rows::rows_field!();
+}
 
+impl FlatList for ReposView {
     fn open_ref(&self, row: &RepoRow) -> Option<ViewRef> {
         Some(ViewRef::Repo { repo_id: row.id })
     }

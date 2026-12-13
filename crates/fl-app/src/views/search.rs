@@ -18,7 +18,7 @@ use gpui_kit::{
 use super::Built;
 use super::home::item_ref;
 use super::queue::FocusFilter;
-use super::rows::{self, Fetch, HasRows, Rows};
+use super::rows::{self, Fetch, FlatList, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::github::github_url;
@@ -106,7 +106,7 @@ impl SearchView {
                 }
             }),
         ];
-        let mut rows = Rows::new(fetch(q.clone()), PAGE, |h: &SearchHit| h.row.id);
+        let mut rows = Rows::new(fetch(q.clone()), PAGE, |a: &SearchHit, b| a.row.id == b.row.id);
         if !q.is_empty() {
             rows.reset(fetch(q.clone()), cx);
         }
@@ -213,7 +213,9 @@ impl HasRows for SearchView {
     type Row = SearchHit;
 
     super::rows::rows_field!();
+}
 
+impl FlatList for SearchView {
     fn open_ref(&self, hit: &SearchHit) -> Option<ViewRef> {
         Some(item_ref(&hit.row))
     }

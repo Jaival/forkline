@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use super::repos::set_pinned;
 use super::{Built, TogglePin};
-use super::rows::{self, HasRows, Rows};
+use super::rows::{self, FlatList, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store;
@@ -45,7 +45,7 @@ fn starred_by(row: &ExploreRow) -> String {
 impl ExploreView {
     pub fn build(_: &mut Window, cx: &mut App) -> Built {
         let view = cx.new(|cx| {
-            let mut rows = Rows::new(Arc::new(explore::feed), PAGE_MAX, |r: &ExploreRow| r.repo_id);
+            let mut rows = Rows::new(Arc::new(explore::feed), PAGE_MAX, |a: &ExploreRow, b| a.repo_id == b.repo_id);
             rows.load_now(cx);
             let _store = store::on_change(cx, Scope::REPOS, |this: &mut Self, cx| this.rows.reload(cx));
             Self { rows, focus: cx.focus_handle(), _store }
@@ -136,7 +136,9 @@ impl HasRows for ExploreView {
     type Row = ExploreRow;
 
     super::rows::rows_field!();
+}
 
+impl FlatList for ExploreView {
     fn open_ref(&self, row: &ExploreRow) -> Option<ViewRef> {
         Some(ViewRef::Repo { repo_id: row.repo_id })
     }
