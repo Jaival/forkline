@@ -30,7 +30,7 @@ use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
 
 /// Start the next page when the rendered range ends this close to the end.
-const LOAD_AHEAD: usize = 20;
+pub(super) const LOAD_AHEAD: usize = 20;
 
 /// Reads one page of rows.
 pub type Fetch<T> = Arc<dyn Fn(&Connection, PageReq) -> rusqlite::Result<Page<T>> + Send + Sync>;

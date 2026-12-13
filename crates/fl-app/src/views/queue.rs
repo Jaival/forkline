@@ -31,6 +31,7 @@ use rusqlite::Connection;
 use super::reading::{
     Approve, CopyLink, Done, EditAssignees, EditLabels, OpenOnGitHub, Reply, Snooze, ToggleState,
 };
+use super::rows::LOAD_AHEAD;
 
 use crate::bench;
 use crate::drafts::Drafts;
@@ -41,9 +42,6 @@ use crate::view_ref::ViewRef;
 use crate::workspace::{OpenMergeBatch, OpenView, SaveLayout, SetViewRef};
 
 actions!(queue, [SelectNext, SelectPrev, OpenSelected, FocusFilter, SaveView, ToggleGrouped]);
-
-/// Start the next page when the rendered range ends this close to the end.
-const LOAD_AHEAD: usize = 20;
 
 pub enum QueueEvent {
     Selected(Option<QueueRow>),
@@ -132,6 +130,8 @@ pub struct Queue {
     counts_ready: bool,
     next: Option<u32>,
     loading: bool,
+    /// The last read of rows failed.
+    failed: bool,
     /// Bumped when a read in flight turns stale (reload, filter change).
     generation: u32,
     /// Index into `rows`.
@@ -206,6 +206,7 @@ impl Queue {
             counts_ready: false,
             next: None,
             loading: false,
+            failed: snap.is_none(),
             generation: 0,
             selected: None,
             items: Vec::new(),
@@ -301,7 +302,9 @@ impl Queue {
 
     /// What an empty list says.
     pub(super) fn empty_text(&self) -> &'static str {
-        if self.syncing {
+        if self.failed {
+            "Could not read the local cache."
+        } else if self.syncing {
             "Still syncing\u{2026}"
         } else if self.filtered() {
             "No items match this filter."
@@ -385,12 +388,8 @@ impl Queue {
                 Item::Header(_) => None,
             })
             .collect();
-        let Some(last) = shown.len().checked_sub(1) else { return };
         let at = self.selected.and_then(|sel| shown.iter().position(|(_, ix)| *ix == sel));
-        let pos = match at {
-            None => 0,
-            Some(pos) => pos.saturating_add_signed(step).min(last),
-        };
+        let Some(pos) = super::step(at, shown.len(), step) else { return };
         let (item_ix, ix) = shown[pos];
         self.select(Some(ix), cx);
         self.scroll.scroll_to_item(item_ix, ScrollStrategy::Nearest);
@@ -439,6 +438,7 @@ impl Queue {
         self.counts = Vec::new();
         self.counts_ready = false;
         self.next = None;
+        self.failed = snap.is_none();
         if let Some(snap) = snap {
             self.rows = snap.rows;
             self.next = snap.next;
@@ -500,13 +500,14 @@ impl Queue {
                 if this.generation != generation {
                     return;
                 }
+                this.failed = page.is_err();
+                cx.notify();
                 if let Ok(page) = page {
                     this.rows = page.items;
                     this.next = page.next;
                     this.rebuild();
                     this.filter_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
                     this.filter_applied = true;
-                    cx.notify();
                     this.read_counts(generation, cx);
                 }
             });
@@ -592,11 +593,12 @@ impl Queue {
                     return;
                 }
                 this.loading = false;
+                this.failed = page.is_err();
+                cx.notify();
                 if let Ok(page) = page {
                     this.rows.extend(page.items);
                     this.next = page.next;
                     this.rebuild();
-                    cx.notify();
                 }
             });
         })
@@ -619,6 +621,8 @@ impl Queue {
                     return;
                 }
                 this.loading = false;
+                this.failed = snap.is_err();
+                cx.notify();
                 if let Ok(snap) = snap {
                     this.apply(snap, cx);
                 }

@@ -339,6 +339,17 @@ fn enter_on_a_row_without_an_item_does_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_failed_read_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), "");
+    let queue = queue_of(cx, handle, &ws);
+    cx.read(|cx| assert_eq!(queue.read(cx).empty_text(), "Inbox is empty"));
+    // A table the queue reads is gone: the reload fails.
+    crate::test_support::write(cx, "DROP TABLE notifications;", Scope::INBOX);
+    cx.read(|cx| assert_eq!(queue.read(cx).empty_text(), "Could not read the local cache."));
+}
+
+#[gpui_kit::test]
 fn click_selects_and_double_click_opens(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
