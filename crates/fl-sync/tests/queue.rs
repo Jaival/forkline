@@ -3,7 +3,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use fl_sync::Error;
-use fl_types::{Action, DiffSide, DraftReviewComment, IssueState, ReviewEvent};
+use fl_types::{Action, DiffSide, DraftReviewComment, IssueState, ReviewEvent, Scope};
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -27,7 +27,7 @@ async fn comment_is_local_at_once_and_gets_github_id() {
     assert_eq!(env.q::<i64>("SELECT id FROM comments"), -1);
     assert_eq!(env.q::<i64>("SELECT author_id FROM comments"), 10);
     assert_eq!(env.q::<String>("SELECT field FROM pending_fields"), "row");
-    assert!(env.emitted.lock().unwrap().contains(&"issues".to_owned()));
+    assert!(env.emits(Scope::ISSUES) > 0);
 
     assert_eq!(env.engine.process_actions().await.unwrap(), 1);
     assert_eq!(env.q::<i64>("SELECT id FROM comments"), 555);
@@ -302,7 +302,7 @@ async fn enqueue_all_skips_a_bad_action_and_retry_all_discard_all_cover_the_fail
     assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue"), 2);
     assert_eq!(env.q::<i64>("SELECT sum(done) FROM notifications"), 2);
     // One write, one change event.
-    assert_eq!(env.emitted.lock().unwrap().iter().filter(|s| *s == "inbox").count(), 1);
+    assert_eq!(env.emits(Scope::INBOX), 1);
 
     assert_eq!(env.engine.process_actions().await.unwrap(), 2);
     assert_eq!(env.engine.status().await.unwrap().failed_actions, 1);

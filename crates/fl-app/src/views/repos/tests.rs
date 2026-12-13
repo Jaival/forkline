@@ -161,7 +161,7 @@ fn reload_on_repos_keeps_the_selection(cx: &mut TestAppContext) {
     let (_d, handle, _, view) = open(cx, ViewRef::Repos);
     press(cx, handle, "j");
     press(cx, handle, "j");
-    write(cx, "INSERT INTO repos(id,node_id,owner,name,updated_at) VALUES (5,'R5','a','first',0)", &["repos"]);
+    write(cx, "INSERT INTO repos(id,node_id,owner,name,updated_at) VALUES (5,'R5','a','first',0)", Scope::REPOS);
     assert_eq!(names(cx, &view), ["a/first", "o/alpha", "o/beta", "x/gamma"]);
     assert_eq!(selected(cx, &view), Some(1));
 }

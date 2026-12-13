@@ -2,6 +2,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
 use super::*;
+use crate::store::Store;
 use crate::test_support::{active, open_seeded, press, tabs, type_text};
 use crate::workspace::Workspace;
 

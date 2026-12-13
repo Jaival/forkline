@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use fl_types::Scope;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext};
 use serde_json::json;
@@ -83,7 +84,7 @@ fn signed_out_opens_the_dialog_until_dismissed(cx: &mut TestAppContext) {
     click(cx, handle, "signin-close");
     assert!(dialog(cx, &ws).is_none());
     // Later refetches while signed out do not reopen it.
-    crate::test_support::write(cx, "", &["sync"]);
+    crate::test_support::write(cx, "", Scope::SYNC);
     cx.run_until_parked();
     assert!(dialog(cx, &ws).is_none());
 
@@ -139,7 +140,7 @@ fn a_rejected_token_reopens_the_dialog(cx: &mut TestAppContext) {
     assert!(dialog(cx, &ws).is_none());
     // What the engine does on a 401: drop the token and emit `sync`.
     cx.update(|cx| Store::global(cx).read(cx).sync().set_test_token(None));
-    crate::test_support::write(cx, "", &["sync"]);
+    crate::test_support::write(cx, "", Scope::SYNC);
     wait_for(cx, "the dialog reopens", |cx| dialog(cx, &ws).is_some());
 }
 

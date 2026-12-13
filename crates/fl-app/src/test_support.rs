@@ -4,6 +4,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, TestAppContext,
 
 use gpui_kit::test::TestWindowExt as _;
 
+use fl_types::Scope;
+
 use crate::store::Store;
 use crate::workspace::Workspace;
 use crate::{panel, signin, views, workspace};
@@ -127,7 +129,7 @@ pub fn tabs(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
 }
 
 /// Run `sql` on the test database and tell the views `scopes` changed.
-pub fn write(cx: &mut TestAppContext, sql: &str, scopes: &[&str]) {
+pub fn write(cx: &mut TestAppContext, sql: &str, scopes: Scope) {
     cx.update(|cx| {
         Store::global(cx).read(cx).db().write(|c| c.execute_batch(sql)).unwrap();
         Store::emit_changed(scopes, cx);

@@ -3,7 +3,7 @@
 //! contributors. `p` pins.
 
 use fl_db::queries::repo;
-use fl_types::{DataChanged, LanguageShare, RepoOverview};
+use fl_types::{LanguageShare, RepoOverview, Scope};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use crate::motion::hover_bg;
@@ -23,7 +23,7 @@ use super::{Built, Load, TogglePin};
 use crate::github::github_url;
 use crate::theme::ActivePalette as _;
 use crate::bench;
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
 use crate::theme::{RADIUS, TextScale as _, scaled};
@@ -76,11 +76,7 @@ fn date(secs: i64) -> String {
 impl RepoView {
     pub fn build(repo_id: i64, _: &mut Window, cx: &mut App) -> Built {
         let view = cx.new(|cx| {
-            let _store = cx.subscribe(&Store::global(cx), |this: &mut Self, _, ev: &DataChanged, cx| {
-                if ev.scopes.iter().any(|s| s == "repos" || s == "issues") {
-                    this.read(cx);
-                }
-            });
+            let _store = store::on_change(cx, Scope::REPOS | Scope::ISSUES, Self::read);
             let mut this = Self {
                 repo_id,
                 load: Load::Loading,

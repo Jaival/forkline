@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use fl_db::queries::{queue, repo, sync, views};
 use fl_types::{
-    Action, CheckState, DataChanged, IssueState, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow,
+    Action, CheckState, IssueState, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow, Scope,
     RowReason, SavedView,
 };
 use gpui_kit::assets::IconName;
@@ -35,7 +35,7 @@ use super::reading::{
 use crate::bench;
 use crate::drafts::Drafts;
 use crate::icons::{self, ListIcons, Mark};
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, GROUP_HEADER, PANE_HEADER, RADIUS, RADIUS_SM, ROW_HEIGHT, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::{OpenMergeBatch, OpenView, SaveLayout, SetViewRef};
@@ -164,7 +164,7 @@ pub struct Queue {
     /// unless Undo drops the task first.
     pending_done: Vec<String>,
     _done_timer: Option<Task<()>>,
-    _store: Subscription,
+    _store: [Subscription; 2],
     _input: Subscription,
     /// Rows mark PRs with unsent inline drafts.
     _drafts: Subscription,
@@ -182,15 +182,13 @@ impl Queue {
             .map(|pinned| pinned.into_iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect())
             .unwrap_or_default();
         let saved = db.read(views::list).unwrap_or_default();
-        let subscription = cx.subscribe(&Store::global(cx), |this, _, ev: &DataChanged, cx| {
-            if ev.scopes.iter().any(|s| matches!(s.as_str(), "inbox" | "issues" | "pr")) {
-                this.reload(cx);
-            }
-            if ev.scopes.iter().any(|s| s == "views") {
+        let store = [
+            store::on_change(cx, Scope::INBOX | Scope::ISSUES | Scope::PR, Self::reload),
+            store::on_change(cx, Scope::VIEWS, |this, cx| {
                 this.views = Store::global(cx).read(cx).db().read(views::list).unwrap_or_default();
                 cx.notify();
-            }
-        });
+            }),
+        ];
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter: is:open author:@me label:bug text"));
         let input_subscription = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
@@ -230,7 +228,7 @@ impl Queue {
             green: Vec::new(),
             pending_done: Vec::new(),
             _done_timer: None,
-            _store: subscription,
+            _store: store,
             _input: input_subscription,
             _drafts: cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()),
         };
@@ -563,7 +561,7 @@ impl Queue {
         let task = cx.background_spawn(async move { db.write(|c| views::save(c, kind, &text, &text, fl_sync::now())) });
         cx.spawn(async move |_, cx| {
             if task.await.is_ok() {
-                cx.update(|cx| Store::emit_changed(&["views"], cx));
+                cx.update(|cx| Store::emit_changed(Scope::VIEWS, cx));
             }
         })
         .detach();

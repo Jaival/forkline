@@ -1,6 +1,7 @@
 //! Settings: app behaviour that is not appearance. One switch so far.
 
 use fl_db::queries::layout;
+use fl_types::Scope;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
@@ -9,7 +10,7 @@ use gpui_kit::{
 };
 
 use super::Built;
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, TextScale as _};
 
 /// Settings key: `false` keeps the last active tab at launch; anything else
@@ -27,7 +28,7 @@ pub fn set_open_home(on: bool, cx: &mut App) {
     let db = Store::global(cx).read(cx).db().clone();
     let value = if on { "true" } else { "false" };
     let _ = db.write(|c| layout::set_setting(c, OPEN_HOME_KEY, value));
-    Store::emit_changed(&["settings"], cx);
+    Store::emit_changed(Scope::SETTINGS, cx);
 }
 
 pub struct SettingsView {
@@ -39,11 +40,9 @@ impl SettingsView {
     pub fn build(cx: &mut App) -> Built {
         let on = open_home(cx);
         let view = cx.new(|cx| {
-            cx.subscribe(&Store::global(cx), |this: &mut Self, _, ev: &fl_types::DataChanged, cx| {
-                if ev.scopes.iter().any(|s| s == "settings") {
-                    this.open_home = open_home(cx);
-                    cx.notify();
-                }
+            store::on_change(cx, Scope::SETTINGS, |this: &mut Self, cx| {
+                this.open_home = open_home(cx);
+                cx.notify();
             })
             .detach();
             Self { open_home: on, focus: cx.focus_handle() }

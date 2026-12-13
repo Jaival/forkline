@@ -14,6 +14,7 @@ pub mod lists;
 pub mod pr;
 pub mod queue;
 pub mod repo;
+pub mod scope;
 pub mod search;
 pub mod sync;
 
@@ -23,6 +24,7 @@ pub use lists::*;
 pub use pr::*;
 pub use queue::*;
 pub use repo::*;
+pub use scope::*;
 pub use search::*;
 pub use sync::*;
 
@@ -143,13 +145,6 @@ pub struct SyncStatus {
     /// one org).
     #[serde(default)]
     pub note: Option<String>,
-}
-
-/// Emitted when sync or an action changed rows. The UI invalidates queries
-/// whose key starts with one of `scopes` (e.g. "issues", "repos").
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DataChanged {
-    pub scopes: Vec<String>,
 }
 
 /// Error type returned by every command.

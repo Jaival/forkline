@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use fl_db::Db;
 use fl_sync::{Config, Engine};
+use fl_types::Scope;
 use wiremock::MockServer;
 
 pub struct Env {
@@ -13,7 +14,8 @@ pub struct Env {
     pub db: Arc<Db>,
     pub server: MockServer,
     pub engine: Arc<Engine>,
-    pub emitted: Arc<Mutex<Vec<String>>>,
+    /// One entry per change event.
+    pub emitted: Arc<Mutex<Vec<Scope>>>,
 }
 
 pub const SEED: &str = "
@@ -56,11 +58,16 @@ pub async fn env() -> Env {
     engine.set_test_token(Some("test-token"));
     let emitted = Arc::new(Mutex::new(Vec::new()));
     let e = emitted.clone();
-    engine.set_emitter(move |s| e.lock().unwrap().extend(s.iter().map(|s| (*s).to_owned())));
+    engine.set_emitter(move |s| e.lock().unwrap().push(s));
     Env { _dir: dir, db, server, engine, emitted }
 }
 
 impl Env {
+    /// How many change events touched `scope`.
+    pub fn emits(&self, scope: Scope) -> usize {
+        self.emitted.lock().unwrap().iter().filter(|s| s.intersects(scope)).count()
+    }
+
     pub fn q<T: rusqlite::types::FromSql>(&self, sql: &str) -> T {
         self.db.read(|c| c.query_row(sql, [], |r| r.get(0))).unwrap()
     }

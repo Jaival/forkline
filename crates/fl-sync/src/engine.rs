@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use fl_db::Db;
-use fl_types::{Action, ActionId, AuthPoll, AuthState, DeviceCode, FailedAction, SyncStatus};
+use fl_types::{Action, ActionId, AuthPoll, AuthState, DeviceCode, FailedAction, Scope, SyncStatus};
 use serde_json::Value;
 use tokio::sync::Notify;
 
@@ -60,7 +60,7 @@ struct Runtime {
     mem_token: Option<String>,
 }
 
-type Emitter = Box<dyn Fn(&[&str]) + Send + Sync>;
+type Emitter = Box<dyn Fn(Scope) + Send + Sync>;
 
 pub struct Engine {
     db: Arc<Db>,
@@ -86,11 +86,11 @@ impl Engine {
     }
 
     /// Set once at startup; receives `data-changed` scopes.
-    pub fn set_emitter(&self, f: impl Fn(&[&str]) + Send + Sync + 'static) {
+    pub fn set_emitter(&self, f: impl Fn(Scope) + Send + Sync + 'static) {
         let _ = self.emit.set(Box::new(f));
     }
 
-    fn emit(&self, scopes: &[&str]) {
+    fn emit(&self, scopes: Scope) {
         if let Some(f) = self.emit.get() {
             f(scopes);
         }
@@ -167,7 +167,7 @@ impl Engine {
 
     pub async fn discard(&self, id: ActionId) -> Result<()> {
         write(&self.db, move |c| queue::discard(c, id)).await?;
-        self.emit(&["sync"]);
+        self.emit(Scope::SYNC);
         Ok(())
     }
 
@@ -176,7 +176,7 @@ impl Engine {
     pub async fn enqueue_all(&self, actions: Vec<Action>) -> Result<queue::Batch> {
         let done = write(&self.db, move |c| queue::enqueue_all(c, &actions, now())).await?;
         if !done.ids.is_empty() {
-            self.emit(&done.scopes);
+            self.emit(done.scopes);
             self.wake_actions.notify_one();
         }
         Ok(done)
@@ -195,7 +195,7 @@ impl Engine {
         if let Err(e) = &result {
             self.note_github_error(e);
         }
-        self.emit(&["issues", "pr"]);
+        self.emit(Scope::ISSUES | Scope::PR);
         result
     }
 
@@ -204,7 +204,7 @@ impl Engine {
     pub async fn retry_all(&self) -> Result<()> {
         let done = write(&self.db, |c| queue::retry_all(c, now())).await?;
         if !done.ids.is_empty() {
-            self.emit(&done.scopes);
+            self.emit(done.scopes);
             self.wake_actions.notify_one();
         }
         match done.first_error {
@@ -219,7 +219,7 @@ impl Engine {
     /// Drop every failed action.
     pub async fn discard_all(&self) -> Result<()> {
         write(&self.db, |c| Ok(queue::discard_all(c)?)).await?;
-        self.emit(&["sync"]);
+        self.emit(Scope::SYNC);
         Ok(())
     }
 
@@ -229,7 +229,7 @@ impl Engine {
         loop {
             if let Err(e) = self.process_actions().await {
                 self.rt().error = Some(e.to_string());
-                self.emit(&["sync"]);
+                self.emit(Scope::SYNC);
             }
             tokio::select! {
                 () = self.wake_actions.notified() => {}
@@ -288,7 +288,7 @@ impl Engine {
                 rt.token_rejected = true;
                 drop(rt);
                 // The footer re-reads auth state and asks the user to sign in.
-                self.emit(&["sync"]);
+                self.emit(Scope::SYNC);
             }
             _ => {}
         }
@@ -324,7 +324,7 @@ impl Engine {
             rt.paused_until = None;
         }
         drop(rt);
-        self.emit(&["sync"]);
+        self.emit(Scope::SYNC);
     }
 
     /// Pause before the budget runs out.
@@ -342,7 +342,7 @@ impl Engine {
         }
         self.check_budget()?;
         let now = now();
-        let emit = |s: &[&str]| self.emit(s);
+        let emit = |s: Scope| self.emit(s);
         let (has_viewer, repos, searches, notes, due) = read(&self.db, move |c| {
             let has_viewer = fl_db::queries::layout::setting(c, "viewer")?.is_some();
             let repos = sync::state(c, "repos")?.last_synced_at.unwrap_or(0);
@@ -368,7 +368,7 @@ impl Engine {
         if repos_due {
             sync::repos(&self.gh, &token, &self.db, now, &emit).await?;
             if write(&self.db, move |c| Ok(sync::auto_pin(c, now)?)).await? > 0 {
-                emit(&["repos"]);
+                emit(Scope::REPOS);
                 // The new pins are due on the next pass.
                 self.wake();
             }
@@ -500,7 +500,7 @@ impl Engine {
         }
         self.wake();
         self.wake_actions.notify_one();
-        self.emit(&["sync"]);
+        self.emit(Scope::SYNC);
         Ok(login)
     }
 
@@ -515,7 +515,7 @@ impl Engine {
             rt.device = None;
         }
         write(&self.db, |c| Ok(c.execute("DELETE FROM settings WHERE key = 'viewer'", []).map(|_| ())?)).await?;
-        self.emit(&["sync"]);
+        self.emit(Scope::SYNC);
         Ok(())
     }
 }

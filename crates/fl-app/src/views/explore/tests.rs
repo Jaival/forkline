@@ -55,7 +55,7 @@ fn a_repos_change_reloads(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start_on(cx, dir.path(), SEED, ViewRef::Explore);
     let view = active::<ExploreView>(cx, handle, &ws);
-    write(cx, "DELETE FROM following WHERE user_id = 1", &["repos"]);
+    write(cx, "DELETE FROM following WHERE user_id = 1", Scope::REPOS);
     cx.read(|cx| assert_eq!(view.read(cx).names(), ["o/old"]));
 }
 
@@ -75,7 +75,7 @@ fn p_pins_an_explore_repo_and_so_syncs_it(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start_on(cx, dir.path(), SEED, ViewRef::Explore);
     let view = active::<ExploreView>(cx, handle, &ws);
-    write(cx, "UPDATE repos SET sync_enabled = 0", &[]);
+    write(cx, "UPDATE repos SET sync_enabled = 0", Scope::default());
     press(cx, handle, "j");
     press(cx, handle, "p");
     assert_eq!(query_i64(cx, "SELECT pinned * 100 + explore_only * 10 + sync_enabled FROM repos WHERE id = 8"), 101);

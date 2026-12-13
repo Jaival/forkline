@@ -2,13 +2,11 @@
 //! `DataChanged` events views subscribe to.
 //!
 //! Views read SQLite through [`Store::read`] (background thread) and call the
-//! engine through [`Store::run`] (it needs the tokio runtime). Subscribe to the
-//! store entity to refresh when sync or an action changed a scope:
+//! engine through [`Store::run`] (it needs the tokio runtime). Use [`on_change`]
+//! to refresh when sync or an action changed a scope:
 //!
 //! ```ignore
-//! cx.subscribe(&Store::global(cx), |this, _, ev: &DataChanged, cx| {
-//!     if ev.scopes.iter().any(|s| s == "issues") { this.reload(cx) }
-//! })
+//! store::on_change(cx, Scope::ISSUES | Scope::PR, |this, cx| this.reload(cx))
 //! ```
 
 use std::future::Future;
@@ -18,8 +16,8 @@ use fl_db::Db;
 use fl_db::queries::pr;
 use fl_git::GitStore;
 use fl_sync::Engine;
-use fl_types::{DataChanged, DiffSummary, IssueId};
-use gpui_kit::{App, AppContext as _, Entity, EventEmitter, Global, Task};
+use fl_types::{DataChanged, DiffSummary, IssueId, Scope};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
 use rusqlite::Connection;
 
 pub struct Store {
@@ -44,6 +42,20 @@ impl EventEmitter<Notice> for Store {}
 struct GlobalStore(Entity<Store>);
 
 impl Global for GlobalStore {}
+
+/// Call `f` after each change that touches one of `scopes`, until the
+/// subscription drops.
+pub fn on_change<V: 'static>(
+    cx: &mut Context<V>,
+    scopes: Scope,
+    mut f: impl FnMut(&mut V, &mut Context<V>) + 'static,
+) -> Subscription {
+    cx.subscribe(&Store::global(cx), move |this, _, ev: &DataChanged, cx| {
+        if ev.scopes.intersects(scopes) {
+            f(this, cx);
+        }
+    })
+}
 
 impl Store {
     /// Open the database in `data_dir`, set the store as a global, and (unless
@@ -76,9 +88,9 @@ impl Store {
         cx.set_global(GlobalStore(store.clone()));
 
         // Offline too: a queued action still changes local rows.
-        let (tx, rx) = async_channel::unbounded::<Vec<String>>();
+        let (tx, rx) = async_channel::unbounded::<Scope>();
         sync.set_emitter(move |scopes| {
-            let _ = tx.try_send(scopes.iter().map(|s| (*s).to_owned()).collect());
+            let _ = tx.try_send(scopes);
         });
         cx.spawn(async move |cx| {
             while let Ok(scopes) = rx.recv().await {
@@ -113,8 +125,7 @@ impl Store {
 
     /// Tell the views that local rows of `scopes` changed (a write the sync
     /// engine did not make, e.g. `last_viewed_at`).
-    pub fn emit_changed(scopes: &[&str], cx: &mut App) {
-        let scopes = scopes.iter().map(|s| (*s).to_owned()).collect();
+    pub fn emit_changed(scopes: Scope, cx: &mut App) {
         Self::global(cx).update(cx, |_, cx| cx.emit(DataChanged { scopes }));
     }
 

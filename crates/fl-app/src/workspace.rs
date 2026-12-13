@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use fl_db::queries::{inbox, layout, repo, views};
-use fl_types::{DataChanged, QueueKind, RepoSummary};
+use fl_types::{QueueKind, RepoSummary, Scope};
 use gpui_kit::base::Placement;
 use gpui_kit::component::dock::{
     ClosePanel, DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, DockSkin,
@@ -29,7 +29,7 @@ use crate::palette::{Palette, PaletteEvent, Run};
 use crate::panel::ViewPanel;
 use crate::{motion, rail, sidebar};
 use crate::signin::{SignIn, SignInEvent};
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, RAIL_WIDTH, SIDEBAR_WIDTH};
 use crate::view_ref::ViewRef;
 use crate::theme::TextScale as _;
@@ -198,14 +198,8 @@ impl Workspace {
             }),
             // A PR tab with drafts draws its own close button: redraw the tab bars.
             cx.observe(&Drafts::global(cx), |this, _, cx| this.dock.update(cx, |_, cx| cx.notify())),
-            cx.subscribe(&store, |this, _, ev: &DataChanged, cx| {
-                if ev.scopes.iter().any(|s| s == "repos" || s == "issues") {
-                    this.load_pinned(cx);
-                }
-                if ev.scopes.iter().any(|s| s == "inbox") {
-                    this.load_inbox_unread(cx);
-                }
-            }),
+            store::on_change(cx, Scope::REPOS | Scope::ISSUES, Self::load_pinned),
+            store::on_change(cx, Scope::INBOX, Self::load_inbox_unread),
         ];
 
         let mut this = Self {
@@ -590,7 +584,7 @@ impl Workspace {
                 let task = cx.background_spawn(async move { db.write(|c| views::delete(c, id)) });
                 cx.spawn(async move |_, cx| {
                     if task.await.is_ok() {
-                        cx.update(|cx| Store::emit_changed(&["views"], cx));
+                        cx.update(|cx| Store::emit_changed(Scope::VIEWS, cx));
                     }
                 })
                 .detach();

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use fl_db::queries::explore;
-use fl_types::{DataChanged, ExploreRow, PAGE_MAX};
+use fl_types::{ExploreRow, PAGE_MAX, Scope};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenu;
@@ -20,7 +20,7 @@ use super::{Built, TogglePin};
 use super::rows::{self, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
-use crate::store::Store;
+use crate::store;
 use crate::view_ref::ViewRef;
 use crate::theme::{TextScale as _, scaled};
 
@@ -47,11 +47,7 @@ impl ExploreView {
         let view = cx.new(|cx| {
             let mut rows = Rows::new(Arc::new(explore::feed), PAGE_MAX, |r: &ExploreRow| r.repo_id);
             rows.load_now(cx);
-            let _store = cx.subscribe(&Store::global(cx), |this: &mut Self, _, ev: &DataChanged, cx| {
-                if ev.scopes.iter().any(|s| s == "repos") {
-                    this.rows.reload(cx);
-                }
-            });
+            let _store = store::on_change(cx, Scope::REPOS, |this: &mut Self, cx| this.rows.reload(cx));
             Self { rows, focus: cx.focus_handle(), _store }
         });
         let focus = view.read(cx).focus.clone();

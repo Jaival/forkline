@@ -9,7 +9,7 @@ use gpui_kit::component::dock::{
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use fl_db::queries::{issue, repo};
-use fl_types::DataChanged;
+use fl_types::Scope;
 use gpui_kit::{
     AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription,
@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use crate::drafts::{self, Drafts};
 use crate::icons::{ListIcons, Mark};
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::theme::ActivePalette as _;
 use crate::view_ref::ViewRef;
 use crate::views;
@@ -41,7 +41,7 @@ pub struct ViewPanel {
     focus_handle: FocusHandle,
     /// The close warning is open (one prompt at a time).
     prompting: bool,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
     /// A PR tab: its drafts decide how the tab closes.
     _drafts: Option<Subscription>,
 }
@@ -55,14 +55,20 @@ impl ViewPanel {
     fn build(view_ref: ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let built = views::build(&view_ref, flat, window, cx);
         cx.new(|cx| {
-            let subscription = cx.subscribe(&Store::global(cx), |this: &mut Self, _, ev: &DataChanged, cx| {
-                let item = matches!(this.view_ref, ViewRef::Pr { .. } | ViewRef::Issue { .. });
-                let repos = this.view_ref.repo_id().is_some() && ev.scopes.iter().any(|s| s == "repos");
-                if repos || (item && ev.scopes.iter().any(|s| s == "issues" || s == "pr")) {
-                    this.load_repo_name(cx);
-                    cx.notify();
-                }
-            });
+            let subscriptions = [
+                store::on_change(cx, Scope::REPOS, |this: &mut Self, cx| {
+                    if this.view_ref.repo_id().is_some() {
+                        this.load_repo_name(cx);
+                        cx.notify();
+                    }
+                }),
+                store::on_change(cx, Scope::ISSUES | Scope::PR, |this, cx| {
+                    if matches!(this.view_ref, ViewRef::Pr { .. } | ViewRef::Issue { .. }) {
+                        this.load_repo_name(cx);
+                        cx.notify();
+                    }
+                }),
+            ];
             let drafts = matches!(view_ref, ViewRef::Pr { .. })
                 .then(|| cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()));
             let mut this = Self {
@@ -72,7 +78,7 @@ impl ViewPanel {
                 item: None,
                 focus_handle: built.focus,
                 prompting: false,
-                _subscription: subscription,
+                _subscriptions: subscriptions,
                 _drafts: drafts,
             };
             this.load_repo_name(cx);
