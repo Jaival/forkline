@@ -3,11 +3,12 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use fl_db::queries::{queue, repo, sync, views};
 use fl_types::{
-    Action, CheckState, IssueState, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow, Scope,
+    Action, CheckState, IssueState, PAGE_MAX, QueueGroup, QueueKind, QueueQuery, QueueRow, Scope,
     RowReason, SavedView,
 };
 use gpui_kit::assets::IconName;
@@ -31,7 +32,7 @@ use rusqlite::Connection;
 use super::reading::{
     Approve, CopyLink, Done, EditAssignees, EditLabels, OpenOnGitHub, Reply, Snooze, ToggleState,
 };
-use super::rows::LOAD_AHEAD;
+use super::rows::{Fetch, HasRows, LOAD_AHEAD, Rows};
 
 use crate::bench;
 use crate::drafts::Drafts;
@@ -50,7 +51,7 @@ pub enum QueueEvent {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
     Header(QueueGroup),
-    /// Index into `Queue::rows`.
+    /// Index into the items of `Queue::rows`.
     Row(usize),
 }
 
@@ -86,9 +87,8 @@ fn done_failed_text(sent: usize, total: usize, error: &str) -> String {
 /// notifies the author at once.
 pub(super) const UNDO_DONE: Duration = Duration::from_secs(6);
 
-struct Snapshot {
-    rows: Vec<QueueRow>,
-    next: Option<u32>,
+/// What the queue shows beside its rows.
+struct Totals {
     counts: Vec<(QueueGroup, u32)>,
     /// A pinned repo has not finished its first deep sync.
     syncing: bool,
@@ -96,21 +96,9 @@ struct Snapshot {
     green: Vec<i64>,
 }
 
-/// The first `pages` pages and the group counts, under the `/` filter text.
-fn snapshot(conn: &Connection, query: &QueueQuery, filter: &str, pages: usize) -> rusqlite::Result<Snapshot> {
+/// The totals under the `/` filter text.
+fn totals(conn: &Connection, query: &QueueQuery, filter: &str) -> rusqlite::Result<Totals> {
     let cond = fl_search::queue_filter(conn, filter, query.kind)?;
-    let mut rows = Vec::new();
-    let mut offset = 0;
-    let mut next = None;
-    for _ in 0..pages {
-        let page = queue::page(conn, query, cond.as_ref(), PageReq { offset, limit: PAGE_MAX })?;
-        rows.extend(page.items);
-        next = page.next;
-        match next {
-            Some(n) => offset = n,
-            None => break,
-        }
-    }
     let (synced, pinned) = sync::deep_progress(conn)?;
     let green = if query.kind == QueueKind::Home {
         let ids = queue::merge_candidates(conn, query, cond.as_ref())?;
@@ -118,24 +106,27 @@ fn snapshot(conn: &Connection, query: &QueueQuery, filter: &str, pages: usize) -
     } else {
         Vec::new()
     };
-    Ok(Snapshot { rows, next, counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned, green })
+    Ok(Totals { counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned, green })
+}
+
+/// The rows of `query` under the `/` filter text.
+fn fetch(query: QueueQuery, filter: String) -> Fetch<QueueRow> {
+    Arc::new(move |c, req| {
+        let cond = fl_search::queue_filter(c, &filter, query.kind)?;
+        queue::page(c, &query, cond.as_ref(), req)
+    })
 }
 
 pub struct Queue {
     query: QueueQuery,
     title: SharedString,
-    rows: Vec<QueueRow>,
+    /// Its `scroll` is for flat lists: this one scrolls with `Queue::scroll`.
+    rows: Rows<QueueRow>,
+    /// The selected row as last told to the reading pane.
+    told: Option<QueueRow>,
     counts: Vec<(QueueGroup, u32)>,
     /// False between a filter change and its counts: show no numbers then.
     counts_ready: bool,
-    next: Option<u32>,
-    loading: bool,
-    /// The last read of rows failed.
-    failed: bool,
-    /// Bumped when a read in flight turns stale (reload, filter change).
-    generation: u32,
-    /// Index into `rows`.
-    selected: Option<usize>,
     items: Vec<Item>,
     sizes: Rc<Vec<Size<Pixels>>>,
     /// The rem size `sizes` were measured at; the font size changes it.
@@ -147,8 +138,6 @@ pub struct Queue {
     /// The `/` filter text, as typed.
     filter: String,
     input: Entity<InputState>,
-    /// Milliseconds from the last filter change to its first page applied.
-    filter_ms: Option<f64>,
     /// A first page for the current filter was applied; the next frame tells the bench.
     filter_applied: bool,
     /// Saved views of every queue kind.
@@ -172,11 +161,23 @@ pub struct Queue {
 
 impl EventEmitter<QueueEvent> for Queue {}
 
+impl HasRows for Queue {
+    type Row = QueueRow;
+
+    super::rows::rows_field!();
+
+    fn rows_changed(&mut self, cx: &mut Context<Self>) {
+        self.rebuild();
+        self.tell_selected(cx);
+    }
+}
+
 impl Queue {
     pub fn new(query: QueueQuery, title: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Read synchronously: the first frame must have rows.
+        let mut rows = Rows::new(fetch(query, String::new()), PAGE_MAX, |a: &QueueRow, b| a.key == b.key);
+        rows.load_now(cx);
         let db = Store::global(cx).read(cx).db().clone();
-        let snap = db.read(|c| snapshot(c, &query, "", 1)).ok();
         let repos = db
             .read(repo::pinned)
             .map(|pinned| pinned.into_iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect())
@@ -201,14 +202,10 @@ impl Queue {
         let mut this = Self {
             query,
             title,
-            rows: Vec::new(),
+            rows,
+            told: None,
             counts: Vec::new(),
             counts_ready: false,
-            next: None,
-            loading: false,
-            failed: snap.is_none(),
-            generation: 0,
-            selected: None,
             items: Vec::new(),
             sizes: Rc::default(),
             sizes_rem: crate::theme::TEXT_BODY,
@@ -217,7 +214,6 @@ impl Queue {
             repos: Rc::new(repos),
             filter: String::new(),
             input,
-            filter_ms: None,
             filter_applied: false,
             views: saved,
             collapsed: if query.kind == QueueKind::Home {
@@ -233,25 +229,42 @@ impl Queue {
             _input: input_subscription,
             _drafts: cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()),
         };
-        if let Some(snap) = snap {
-            this.rows = snap.rows;
-            this.next = snap.next;
-            this.counts = snap.counts;
-            this.counts_ready = true;
-            this.syncing = snap.syncing;
-            this.green = snap.green;
-            this.rebuild();
-        }
+        this.read_totals_now(cx);
+        this.rebuild();
         this
+    }
+
+    fn set_totals(&mut self, totals: Totals) {
+        self.counts = totals.counts;
+        self.counts_ready = true;
+        self.syncing = totals.syncing;
+        self.green = totals.green;
+    }
+
+    fn read_totals_now(&mut self, cx: &App) {
+        self.counts_ready = false;
+        if let Ok(totals) = Store::global(cx).read(cx).db().read(|c| totals(c, &self.query, &self.filter)) {
+            self.set_totals(totals);
+        }
+    }
+
+    /// Tell the reading pane when the selected row is another one or changed.
+    fn tell_selected(&mut self, cx: &mut Context<Self>) {
+        let row = self.rows.selected_row();
+        if row != self.told.as_ref() {
+            self.told = row.cloned();
+            cx.emit(QueueEvent::Selected(self.told.clone()));
+            cx.notify();
+        }
     }
 
     fn rebuild(&mut self) {
         if !self.pending_done.is_empty() {
-            let selected = self.selected.map(|ix| self.rows[ix].key.clone());
-            self.rows.retain(|r| !self.pending_done.contains(&r.key));
-            self.selected = selected.and_then(|key| self.rows.iter().position(|r| r.key == key));
+            let selected = self.rows.selected_row().map(|r| r.key.clone());
+            self.rows.items.retain(|r| !self.pending_done.contains(&r.key));
+            self.rows.selected = selected.and_then(|key| self.rows.items.iter().position(|r| r.key == key));
         }
-        self.items = flatten(&self.rows, self.query.flat, &self.collapsed);
+        self.items = flatten(&self.rows.items, self.query.flat, &self.collapsed);
         self.measure();
     }
 
@@ -259,7 +272,7 @@ impl Queue {
     fn toggle_group(&mut self, group: QueueGroup, cx: &mut Context<Self>) {
         if !self.collapsed.remove(&group) {
             self.collapsed.insert(group);
-            if self.selected.is_some_and(|ix| self.rows[ix].group == group) {
+            if self.rows.selected_row().is_some_and(|r| r.group == group) {
                 self.select(None, cx);
             }
         }
@@ -283,12 +296,9 @@ impl Queue {
         if keys.is_empty() {
             return;
         }
-        let had_selection = self.selected.is_some();
         self.pending_done = keys;
         self.rebuild();
-        if had_selection && self.selected.is_none() {
-            cx.emit(QueueEvent::Selected(None));
-        }
+        self.tell_selected(cx);
         self._done_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNDO_DONE).await;
             let _ = this.update(cx, |this, cx| this.flush_done(cx));
@@ -302,7 +312,7 @@ impl Queue {
 
     /// What an empty list says.
     pub(super) fn empty_text(&self) -> &'static str {
-        if self.failed {
+        if self.rows.failed {
             "Could not read the local cache."
         } else if self.syncing {
             "Still syncing\u{2026}"
@@ -369,12 +379,8 @@ impl Queue {
     }
 
     fn select(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
-        if self.selected == selected {
-            return;
-        }
-        self.selected = selected;
-        cx.emit(QueueEvent::Selected(selected.map(|ix| self.rows[ix].clone())));
-        cx.notify();
+        self.rows.selected = selected;
+        self.tell_selected(cx);
     }
 
     /// j / k: the next shown row (rows of folded groups are skipped).
@@ -388,7 +394,7 @@ impl Queue {
                 Item::Header(_) => None,
             })
             .collect();
-        let at = self.selected.and_then(|sel| shown.iter().position(|(_, ix)| *ix == sel));
+        let at = self.rows.selected.and_then(|sel| shown.iter().position(|(_, ix)| *ix == sel));
         let Some(pos) = super::step(at, shown.len(), step) else { return };
         let (item_ix, ix) = shown[pos];
         self.select(Some(ix), cx);
@@ -408,7 +414,7 @@ impl Queue {
     }
 
     fn open(&self, window: &mut Window, cx: &mut App) {
-        let Some(row) = self.selected.map(|ix| &self.rows[ix]) else { return };
+        let Some(row) = self.rows.selected_row() else { return };
         let Some(id) = row.issue_id else { return };
         let view = if row.is_pr { ViewRef::Pr { id } } else { ViewRef::Issue { id } };
         window.dispatch_action(Box::new(OpenView(view)), cx);
@@ -428,26 +434,11 @@ impl Queue {
 
     fn set_repo(&mut self, repo_id: Option<i64>, cx: &mut Context<Self>) {
         self.query.repo_id = repo_id;
-        self.generation += 1;
-        self.loading = false;
-        self.selected = None;
-        let query = self.query;
-        let filter = self.filter.clone();
-        let snap = Store::global(cx).read(cx).db().read(|c| snapshot(c, &query, &filter, 1)).ok();
-        self.rows = Vec::new();
+        self.rows.show_now(fetch(self.query, self.filter.clone()), cx);
         self.counts = Vec::new();
-        self.counts_ready = false;
-        self.next = None;
-        self.failed = snap.is_none();
-        if let Some(snap) = snap {
-            self.rows = snap.rows;
-            self.next = snap.next;
-            self.counts = snap.counts;
-            self.counts_ready = true;
-            self.syncing = snap.syncing;
-        }
+        self.read_totals_now(cx);
         self.rebuild();
-        cx.emit(QueueEvent::Selected(None));
+        self.tell_selected(cx);
         cx.notify();
     }
 
@@ -480,43 +471,18 @@ impl Queue {
     /// group counts. Nothing is selected until the page is on screen.
     fn change_filter(&mut self, filter: String, cx: &mut Context<Self>) {
         self.filter = filter;
-        self.generation += 1;
-        self.loading = false;
         self.counts_ready = false;
-        self.filter_ms = None;
-        self.select(None, cx);
-        let generation = self.generation;
-        let started = Instant::now();
-        let query = self.query;
-        let text = self.filter.clone();
-        let store = Store::global(cx).read(cx);
-        let task = store.read(cx, move |c| {
-            let cond = fl_search::queue_filter(c, &text, query.kind)?;
-            queue::page(c, &query, cond.as_ref(), PageReq { offset: 0, limit: PAGE_MAX })
+        self.rows.reset_then(fetch(self.query, self.filter.clone()), cx, |this, cx| {
+            this.filter_applied = true;
+            this.read_counts(cx);
         });
-        cx.spawn(async move |this, cx| {
-            let page = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                this.failed = page.is_err();
-                cx.notify();
-                if let Ok(page) = page {
-                    this.rows = page.items;
-                    this.next = page.next;
-                    this.rebuild();
-                    this.filter_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-                    this.filter_applied = true;
-                    this.read_counts(generation, cx);
-                }
-            });
-        })
-        .detach();
+        self.tell_selected(cx);
+        cx.notify();
     }
 
     /// The group counts of the current filter, in a second background read.
-    fn read_counts(&mut self, generation: u32, cx: &mut Context<Self>) {
+    fn read_counts(&mut self, cx: &mut Context<Self>) {
+        let generation = self.rows.generation();
         let query = self.query;
         let text = self.filter.clone();
         let task = Store::global(cx).read(cx).read(cx, move |c| {
@@ -526,7 +492,7 @@ impl Queue {
         cx.spawn(async move |this, cx| {
             let counts = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
+                if this.rows.generation() != generation {
                     return;
                 }
                 if let Ok(counts) = counts {
@@ -573,87 +539,9 @@ impl Queue {
         self.views.iter().filter(|v| v.kind == self.query.kind)
     }
 
-    fn load_more(&mut self, cx: &mut Context<Self>) {
-        let Some(offset) = self.next else { return };
-        if self.loading {
-            return;
-        }
-        self.loading = true;
-        let generation = self.generation;
-        let query = self.query;
-        let filter = self.filter.clone();
-        let task = Store::global(cx).read(cx).read(cx, move |c| {
-            let cond = fl_search::queue_filter(c, &filter, query.kind)?;
-            queue::page(c, &query, cond.as_ref(), PageReq { offset, limit: PAGE_MAX })
-        });
-        cx.spawn(async move |this, cx| {
-            let page = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                this.loading = false;
-                this.failed = page.is_err();
-                cx.notify();
-                if let Ok(page) = page {
-                    this.rows.extend(page.items);
-                    this.next = page.next;
-                    this.rebuild();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Read again as many pages as are loaded now; keep the selection by key.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
-        self.loading = true;
-        let generation = self.generation;
-        let query = self.query;
-        let filter = self.filter.clone();
-        let pages = self.rows.len().div_ceil(PAGE_MAX as usize).max(1);
-        let task = Store::global(cx).read(cx).read(cx, move |c| snapshot(c, &query, &filter, pages));
-        cx.spawn(async move |this, cx| {
-            let snap = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                this.loading = false;
-                this.failed = snap.is_err();
-                cx.notify();
-                if let Ok(snap) = snap {
-                    this.apply(snap, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn apply(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
-        let before_ix = self.selected;
-        let before = before_ix.map(|ix| self.rows[ix].clone());
-        self.rows = snap.rows;
-        self.next = snap.next;
-        self.counts = snap.counts;
-        self.counts_ready = true;
-        self.syncing = snap.syncing;
-        self.green = snap.green;
-        // A selected row that left (Done, Snooze, sync) passes the selection
-        // to the row that took its place, so triage goes on with the next one.
-        self.selected = before.as_ref().and_then(|b| {
-            self.rows.iter().position(|r| r.key == b.key).or_else(|| {
-                let last = self.rows.len().checked_sub(1)?;
-                before_ix.map(|ix| ix.min(last))
-            })
-        });
-        self.rebuild();
-        let after = self.selected.map(|ix| &self.rows[ix]);
-        if after != before.as_ref() {
-            cx.emit(QueueEvent::Selected(after.cloned()));
-        }
-        cx.notify();
+        let (query, filter) = (self.query, self.filter.clone());
+        self.rows.reload_with(cx, move |c| totals(c, &query, &filter), |this, totals, _| this.set_totals(totals));
     }
 
     fn header_element(&self, group: QueueGroup, cx: &Context<Self>) -> AnyElement {
@@ -719,10 +607,10 @@ impl Queue {
     /// `up` / `down`: the row above / below is in the same group (the line of
     /// [`ListIcons::Graph`] goes on).
     fn row_element(&self, row_ix: usize, up: bool, down: bool, cx: &Context<Self>) -> AnyElement {
-        let row = &self.rows[row_ix];
+        let row = &self.rows.items[row_ix];
         let p = cx.palette();
         let mono = cx.theme().mono_font_family.clone();
-        let selected = self.selected == Some(row_ix);
+        let selected = self.rows.selected == Some(row_ix);
         let mark = Mark::new(row.is_pr, row.state, row.draft);
         let style = ListIcons::get(cx);
         let queue = cx.weak_entity();
@@ -938,7 +826,7 @@ impl Queue {
         let queue = cx.weak_entity();
         let unread = has_term(&self.filter, UNREAD);
         let total: u32 = self.counts.iter().map(|(_, n)| n).sum();
-        let result = match (self.counts_ready, self.filter_ms) {
+        let result = match (self.counts_ready, self.rows.first_page_ms) {
             (true, Some(ms)) => format!("{total} results \u{b7} {ms:.0} ms"),
             (false, Some(ms)) => format!("{ms:.0} ms"),
             _ => "Searching".to_owned(),
@@ -1065,7 +953,7 @@ impl Queue {
 
     #[cfg(test)]
     pub(super) fn keys(&self) -> Vec<&str> {
-        self.rows.iter().map(|r| r.key.as_str()).collect()
+        self.rows.items.iter().map(|r| r.key.as_str()).collect()
     }
 
     /// Keys of the rows on screen: folded groups hide theirs.
@@ -1074,7 +962,7 @@ impl Queue {
         self.items
             .iter()
             .filter_map(|item| match item {
-                Item::Row(ix) => Some(self.rows[*ix].key.as_str()),
+                Item::Row(ix) => Some(self.rows.items[*ix].key.as_str()),
                 Item::Header(_) => None,
             })
             .collect()
@@ -1082,7 +970,7 @@ impl Queue {
 
     #[cfg(test)]
     pub(super) fn rows_for_test(&self) -> &[QueueRow] {
-        &self.rows
+        &self.rows.items
     }
 
     #[cfg(test)]
@@ -1092,7 +980,7 @@ impl Queue {
 
     #[cfg(test)]
     pub(super) fn selected_key(&self) -> Option<&str> {
-        self.selected.map(|ix| self.rows[ix].key.as_str())
+        self.rows.selected_row().map(|r| r.key.as_str())
     }
 }
 
@@ -1105,7 +993,7 @@ impl Render for Queue {
         if std::mem::take(&mut self.filter_applied) {
             bench::ready("filter", window, cx);
         }
-        if !self.rows.is_empty() {
+        if !self.rows.items.is_empty() {
             bench::ready(
                 match self.query.kind {
                     QueueKind::Inbox => "inbox",
@@ -1170,7 +1058,7 @@ impl Render for Queue {
                 )
         });
 
-        let body = if self.rows.is_empty() {
+        let body = if self.rows.items.is_empty() {
             super::empty_state(&[self.empty_text()], cx)
                 .when(self.filtered(), |d| {
                     d.child(
@@ -1187,7 +1075,7 @@ impl Render for Queue {
         } else {
             let list = v_virtual_list(cx.entity(), "queue-list", self.sizes.clone(), |this, range, _, cx| {
                 if range.end + LOAD_AHEAD >= this.items.len() {
-                    this.load_more(cx);
+                    this.rows.load_more(cx);
                 }
                 range
                     .map(|ix| match this.items[ix] {
@@ -1244,13 +1132,13 @@ fn toggle_term(filter: &str, term: &str) -> String {
 /// that apply to it.
 fn row_menu(queue: &Entity<Queue>, menu: PopupMenu, cx: &App) -> PopupMenu {
     let this = queue.read(cx);
-    let Some(row) = this.selected.map(|ix| &this.rows[ix]) else { return menu };
+    let Some(row) = this.rows.selected_row() else { return menu };
     let item = |label: &'static str, action: &dyn gpui_kit::Action| {
         let (queue, key, action) = (queue.downgrade(), row.key.clone(), action.boxed_clone());
         PopupMenuItem::new(label).action(action.boxed_clone()).on_click(move |_, window, cx| {
             // Only while the row is still selected: a sync under the open
             // menu can drop it and select its neighbour.
-            let on_show = queue.read_with(cx, |q, _| q.selected.is_some_and(|ix| q.rows[ix].key == key));
+            let on_show = queue.read_with(cx, |q, _| q.rows.selected_row().is_some_and(|r| r.key == key));
             if on_show.unwrap_or(false) {
                 window.dispatch_action(action.boxed_clone(), cx);
             }

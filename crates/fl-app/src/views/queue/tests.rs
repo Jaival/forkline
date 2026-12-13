@@ -392,12 +392,12 @@ fn pulls_load_a_second_page(cx: &mut TestAppContext) {
     .unwrap();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
     let queue = queue_of(cx, handle, &ws);
-    cx.read(|cx| assert_eq!(queue.read(cx).rows.len(), 100));
-    queue.update(cx, |q, cx| q.load_more(cx));
+    cx.read(|cx| assert_eq!(queue.read(cx).rows.items.len(), 100));
+    queue.update(cx, |q, cx| q.rows.load_more(cx));
     cx.run_until_parked();
     cx.read(|cx| {
-        assert_eq!(queue.read(cx).rows.len(), 150);
-        assert_eq!(queue.read(cx).next, None);
+        assert_eq!(queue.read(cx).rows.items.len(), 150);
+        assert!(!queue.read(cx).rows.has_more());
     });
 }
 
@@ -516,7 +516,7 @@ fn typing_filters_the_rows_and_clears_the_selection(cx: &mut TestAppContext) {
     assert_eq!(selected(cx, &queue), None);
     cx.read(|cx| {
         assert!(queue.read(cx).counts_ready);
-        assert!(queue.read(cx).filter_ms.is_some());
+        assert!(queue.read(cx).rows.first_page_ms.is_some());
     });
     // The first `j` after the filter selects the first filtered row.
     press_now(cx, handle, "enter");

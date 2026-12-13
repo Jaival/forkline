@@ -138,6 +138,24 @@ impl<T: Send + 'static> Rows<T> {
         self.loaded = true;
     }
 
+    /// Show the rows of `fetch` instead, read on this thread; no selection.
+    pub fn show_now(&mut self, fetch: Fetch<T>, cx: &App) {
+        self.fetch = fetch;
+        // Reads in flight are for the old rows.
+        self.generation += 1;
+        self.loading = false;
+        self.selected = None;
+        self.items.clear();
+        self.next = None;
+        self.load_now(cx);
+    }
+
+    /// Changes whenever the rows are read from the start again: a read tied
+    /// to the rows on show is stale once this moved.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
     pub fn selected_row(&self) -> Option<&T> {
         self.selected.map(|ix| &self.items[ix])
     }
@@ -256,7 +274,7 @@ impl<T: Send + 'static> Rows<T> {
     }
 
     /// Append the next page, if there is one and no read is in flight.
-    fn load_more<V: HasRows<Row = T>>(&mut self, cx: &mut Context<V>) {
+    pub fn load_more<V: HasRows<Row = T>>(&mut self, cx: &mut Context<V>) {
         let Some(offset) = self.next else { return };
         if self.loading {
             return;
