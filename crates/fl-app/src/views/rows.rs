@@ -160,13 +160,15 @@ impl<T: Send + 'static> Rows<T> {
         self.read(1, false, cx, move |rows| rows.first_page_ms = Some(started.elapsed().as_secs_f64() * 1000.0));
     }
 
-    /// Read again as many pages as are loaded; keep the selection by key.
+    /// Read again as many pages as are loaded; keep the selection by key, or
+    /// move it to the neighbour when its row left.
     pub fn reload<V: HasRows<Row = T>>(&mut self, cx: &mut Context<V>) {
         self.read(0, true, cx, |_| {});
     }
 
     /// Read `pages` pages from the start (0: as many as are loaded now) and
-    /// replace the rows; `keep` keeps the selection by key, else none.
+    /// replace the rows; `keep` keeps the selection (see [`Rows::reload`]),
+    /// else none.
     fn read<V: HasRows<Row = T>>(
         &mut self,
         pages: usize,
@@ -200,8 +202,13 @@ impl<T: Send + 'static> Rows<T> {
                 rows.loaded = true;
                 match result {
                     Ok((items, next)) => {
-                        let before = keep.then(|| rows.selected_row().map(rows.key)).flatten();
-                        rows.selected = before.and_then(|k| items.iter().position(|r| (rows.key)(r) == k));
+                        // A selected row that left passes the selection to the
+                        // row that took its place, so `j` / `k` go on from there.
+                        rows.selected = rows.selected.filter(|_| keep).and_then(|ix| {
+                            let key = (rows.key)(&rows.items[ix]);
+                            let last = items.len().checked_sub(1)?;
+                            Some(items.iter().position(|r| (rows.key)(r) == key).unwrap_or(ix.min(last)))
+                        });
                         rows.items = items;
                         rows.next = next;
                         rows.failed = false;

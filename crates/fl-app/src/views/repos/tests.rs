@@ -55,6 +55,24 @@ fn j_k_move_from_no_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_selected_row_that_leaves_passes_the_selection_to_its_neighbour(cx: &mut TestAppContext) {
+    let (_d, handle, _, view) = open(cx, ViewRef::Starred);
+    press(cx, handle, "j");
+    assert_eq!(selected(cx, &view), Some(1));
+    // The row below takes its place.
+    write(cx, "UPDATE repos SET starred = 0 WHERE id = 1; UPDATE repos SET starred = 1 WHERE id = 2;", Scope::REPOS);
+    assert_eq!(names(cx, &view), ["o/alpha", "x/gamma"]);
+    assert_eq!(selected(cx, &view), Some(2));
+    // The last row left: the new last row.
+    press(cx, handle, "j");
+    write(cx, "UPDATE repos SET starred = 0 WHERE id = 3", Scope::REPOS);
+    assert_eq!(selected(cx, &view), Some(2));
+    // No rows, no selection.
+    write(cx, "UPDATE repos SET starred = 0", Scope::REPOS);
+    assert_eq!(selected(cx, &view), None);
+}
+
+#[gpui_kit::test]
 fn the_row_menu_pins_the_clicked_repo_and_links_to_it(cx: &mut TestAppContext) {
     let (_d, handle, _, view) = open(cx, ViewRef::Repos);
     press(cx, handle, "j");
