@@ -7,7 +7,7 @@ use super::*;
 use crate::test_support::open_seeded;
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
-use crate::views::queue::Queue;
+use crate::views::queue::{Queue, UNDO_DONE};
 use crate::workspace::Workspace;
 
 // Inbox order: 101 review request (PR 3), 102 mention (issue 1), 103 mention
@@ -352,12 +352,123 @@ fn a_approves_the_pull_request(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path());
     show(cx, handle, &ws, "101", 3);
     press(cx, handle, "a");
-    wait_for(cx, "approve queued", |cx| kinds(cx).contains(&"submit_review".to_owned()));
-    let review = actions(cx).into_iter().find(|(kind, _)| kind == "submit_review").unwrap().1;
-    assert!(review.contains("APPROVE"), "payload: {review}");
+    // A second `a` in the undo time does not approve twice.
+    press(cx, handle, "a");
+    cx.run_until_parked();
+    assert!(payloads(cx, "submit_review").is_empty(), "waits for Undo");
+    assert_eq!((count(cx, handle, "action-approve"), count(cx, handle, "action-approve-undo")), (0, 1));
+    cx.executor().advance_clock(UNDO_DONE);
+    wait_for(cx, "approve queued", |cx| !payloads(cx, "submit_review").is_empty());
+    let reviews = payloads(cx, "submit_review");
+    assert_eq!(reviews.len(), 1);
+    assert!(reviews[0].contains("APPROVE"), "payload: {}", reviews[0]);
+    assert_eq!((count(cx, handle, "action-approve"), count(cx, handle, "action-approve-undo")), (1, 0));
     // Applied at once: a local review row.
     let state: String = read_db(cx, |c| c.query_row("SELECT state FROM reviews WHERE pr_id = 3", [], |r| r.get(0)));
     assert_eq!(state, "APPROVED");
+}
+
+#[gpui_kit::test]
+fn undo_takes_an_approve_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    show(cx, handle, &ws, "101", 3);
+    press(cx, handle, "a");
+    click(cx, handle, "action-approve-undo");
+    assert_eq!(count(cx, handle, "action-approve"), 1);
+    cx.executor().advance_clock(UNDO_DONE);
+    press(cx, handle, "j");
+    assert!(payloads(cx, "submit_review").is_empty());
+}
+
+#[gpui_kit::test]
+fn the_next_row_sends_a_waiting_approve_once_for_the_first_pr(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    show(cx, handle, &ws, "101", 3);
+    press(cx, handle, "a");
+    press(cx, handle, "j");
+    wait_for(cx, "approve queued", |cx| !payloads(cx, "submit_review").is_empty());
+    cx.executor().advance_clock(UNDO_DONE);
+    cx.run_until_parked();
+    let reviews = payloads(cx, "submit_review");
+    assert_eq!(reviews.len(), 1);
+    assert!(reviews[0].contains("\"pr_id\":3"), "{reviews:?}");
+}
+
+#[gpui_kit::test]
+fn closing_the_tab_or_the_app_sends_a_waiting_approve(cx: &mut TestAppContext) {
+    for quit in [false, true] {
+        let (handle, _, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+        press(cx, handle, "a");
+        assert!(payloads(cx, "submit_review").is_empty());
+        if quit {
+            // As `main` does when its last window closes.
+            cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+            cx.quit();
+        } else {
+            press(cx, handle, "ctrl-w");
+        }
+        // No wait: it is in the database before the app can exit.
+        assert_eq!(payloads(cx, "submit_review").len(), 1, "quit {quit}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_merge_goes_out_after_a_waiting_approve(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    press(cx, handle, "a");
+    reading.update(cx, |pane, cx| {
+        pane.pick_merge(MergeMethod::Squash, cx);
+        pane.confirm_merge(cx);
+    });
+    wait_for(cx, "merge queued", |cx| kinds(cx).contains(&"merge".to_owned()));
+    let sent: Vec<String> = kinds(cx).into_iter().filter(|k| k == "merge" || k == "submit_review").collect();
+    assert_eq!(sent, ["submit_review", "merge"]);
+}
+
+#[gpui_kit::test]
+fn the_conversation_keeps_a_readable_width(cx: &mut TestAppContext) {
+    let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    for (window_width, want) in [(2000., Some(860.)), (800., None)] {
+        cx.simulate_window_resize(handle, gpui_kit::size(gpui_kit::px(window_width), gpui_kit::px(700.)));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let pane = window.find("conversation").bounds();
+            let item = window.find_all("conversation-item")[0].bounds();
+            assert_eq!(item.left() - pane.left(), gpui_kit::px(24.), "left-aligned");
+            match want {
+                Some(want) => assert_eq!(item.size.width, gpui_kit::px(want)),
+                None => assert_eq!(item.size.width, pane.size.width - gpui_kit::px(48.)),
+            }
+        })
+        .unwrap();
+    }
+    drop(reading);
+}
+
+#[gpui_kit::test]
+fn the_palette_opens_the_tabs_and_the_merge_confirm(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    let dispatch = |cx: &mut TestAppContext, action: Box<dyn gpui_kit::Action>| {
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(action, cx)).unwrap();
+        cx.run_until_parked();
+    };
+    let tab = |cx: &mut TestAppContext| cx.read(|cx| reading.read(cx).tab);
+    dispatch(cx, Box::new(ShowCommits));
+    assert_eq!(tab(cx), PaneTab::Commits);
+    dispatch(cx, Box::new(ShowChecks));
+    assert_eq!(tab(cx), PaneTab::Checks);
+    dispatch(cx, Box::new(ShowConversation));
+    assert_eq!(tab(cx), PaneTab::Conversation);
+    dispatch(cx, Box::new(StartMerge));
+    assert_eq!(cx.read(|cx| reading.read(cx).merge_confirm), Some(MergeMethod::Merge));
+    assert!(!kinds(cx).contains(&"merge".to_owned()));
 }
 
 #[gpui_kit::test]
@@ -621,6 +732,126 @@ fn an_issue_reply_has_no_review_buttons(cx: &mut TestAppContext) {
     assert_eq!(count(cx, handle, "reply-send"), 1);
     assert_eq!(count(cx, handle, "review-approve"), 0);
     assert_eq!(count(cx, handle, "review-request-changes"), 0);
+}
+
+// ---- links to GitHub (plan 011 step 1) --------------------------------------
+
+fn copied(cx: &mut TestAppContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui_kit::test]
+fn o_opens_the_item_on_github_and_copy_link_copies_its_url(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, _) = show(cx, handle, &ws, "101", 3);
+    press(cx, handle, "o");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b/pull/1"));
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(CopyLink), cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(copied(cx).as_deref(), Some("https://github.com/o/b/pull/1"));
+    // An issue, then a release: a row without an item links to its repo.
+    select(cx, handle, &queue, "102");
+    press(cx, handle, "o");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/a/issues/1"));
+    select(cx, handle, &queue, "105");
+    press(cx, handle, "o");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b"));
+}
+
+#[gpui_kit::test]
+fn the_header_copies_the_branch_and_a_check_row_opens_its_page(cx: &mut TestAppContext) {
+    let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    click(cx, handle, "head-branch");
+    assert_eq!(copied(cx).as_deref(), Some("topic"));
+    click(cx, handle, "open-on-github");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b/pull/1"));
+
+    reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Checks, cx));
+    assert_eq!(count_check_rows(cx, handle), 0, "a check without a URL is no link");
+    crate::test_support::write(cx, "UPDATE checks SET url = 'https://ci.example/run/1' WHERE id = 1", &["pr"]);
+    wait_for(cx, "check URL", |cx| count_check_rows(cx, handle) == 1);
+    cx.update_window(handle, |_, window, cx| window.click(("check", 0usize), cx)).unwrap();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://ci.example/run/1"));
+}
+
+fn count_check_rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> usize {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.find_all(("check", 0usize)).len()
+    })
+    .unwrap()
+}
+
+// ---- right-click menu (plan 011 step 2) --------------------------------------
+
+fn right_click(cx: &mut TestAppContext, handle: AnyWindowHandle, row: usize) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(("queue-row", row), cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// Pick the open menu's item `ix` (separators count).
+fn pick_item(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) {
+    cx.update_window(handle, |_, window, cx| window.within("popup-menu").click(ix, cx)).unwrap();
+}
+
+/// Open | GitHub | link | --- | Reply | Labels | Assignees | Close | --- | Done | Snooze.
+const ISSUE_CLOSE: usize = 7;
+/// The same with Approve before Reply.
+const PR_CLOSE: usize = 8;
+
+#[gpui_kit::test]
+fn the_row_menu_acts_on_the_clicked_row(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, reading) = show(cx, handle, &ws, "101", 3);
+    right_click(cx, handle, 1);
+    cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
+    wait_for(cx, "issue detail", |cx| detail_id(cx, &reading) == Some(1));
+    pick_item(cx, handle, ISSUE_CLOSE);
+    wait_for(cx, "close queued", |cx| !payloads(cx, "set_state").is_empty());
+    let sent = payloads(cx, "set_state");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("\"issue_id\":1") && sent[0].contains("closed"), "{sent:?}");
+    assert_eq!(issue_state(cx, 3), "open");
+    // Focus is back on the queue.
+    press(cx, handle, "j");
+    cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("103")));
+}
+
+/// The details of the clicked row load after the selection: a pick before
+/// they arrive must not run on the item that was on show.
+#[gpui_kit::test]
+fn a_menu_pick_before_the_details_never_hits_the_old_item(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    right_click(cx, handle, 1);
+    assert_eq!(detail_id(cx, &reading), None, "not loaded yet");
+    pick_item(cx, handle, ISSUE_CLOSE);
+    wait_for(cx, "issue detail", |cx| detail_id(cx, &reading) == Some(1));
+    assert_eq!(issue_state(cx, 3), "open");
+    assert!(payloads(cx, "set_state").iter().all(|p| p.contains("\"issue_id\":1")), "{:?}", payloads(cx, "set_state"));
+}
+
+#[gpui_kit::test]
+fn a_row_that_leaves_under_its_menu_takes_the_action_with_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, reading) = panes(cx, handle, &ws);
+    right_click(cx, handle, 0);
+    wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
+    crate::test_support::write(cx, "DELETE FROM notifications WHERE id = '101'", &["inbox"]);
+    wait_for(cx, "neighbour on show", |cx| detail_id(cx, &reading) == Some(1));
+    cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    pick_item(cx, handle, PR_CLOSE);
+    cx.run_until_parked();
+    assert!(payloads(cx, "set_state").is_empty(), "{:?}", payloads(cx, "set_state"));
 }
 
 // ---- labels and assignees (parity step 3) ----------------------------------

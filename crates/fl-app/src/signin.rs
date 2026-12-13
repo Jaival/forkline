@@ -19,7 +19,7 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, Window, actions, div, px,
 };
 
-use crate::theme::ActivePalette as _;
+use crate::theme::{ActivePalette as _, RADIUS_LG, RADIUS_SM};
 use crate::store::Store;
 use crate::theme::TextScale as _;
 
@@ -227,7 +227,7 @@ impl Render for SignIn {
                                 .test_support()
                                 .px_3()
                                 .py_2()
-                                .rounded(px(4.))
+                                .rounded(RADIUS_SM)
                                 .bg(theme.raised)
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(crate::theme::scaled(18.)).line_height(crate::theme::scaled(26.))
@@ -324,7 +324,7 @@ impl Render for SignIn {
             .w(px(480.))
             .p_5()
             .gap_3()
-            .rounded(px(8.))
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(theme.border)
             .bg(theme.control)

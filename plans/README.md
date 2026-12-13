@@ -19,7 +19,7 @@ starting, honor its STOP conditions, and update your row when done.
 | 007 | [Flat lists share one header bar](007-shared-list-header.md) | P3 | S | 006 | TODO |
 | 009 | [Overlays share a backdrop base and dialog surface](009-shared-overlay-and-dialog-surface.md) | P3 | S | 008 | TODO |
 | 010 | [Small backend de-dups (fake clock, fl-db tests, REST paging)](010-backend-small-dedups.md) | P3 | S | 008 | TODO (step B done in G5 step 2, `68343e7`; run A and C only) |
-| 011 | [Links to GitHub, panes that fit, readable small text](011-ui-links-narrow-window-contrast.md) | P1 | M | PRs #23, #26, #27 | TODO (UI; added 2026-12-12 by a ui-pass audit at `68343e7`) |
+| 011 | [Links to GitHub, panes that fit, readable small text](011-ui-links-narrow-window-contrast.md) | P1 | M | PRs #23, #26, #27 | DONE (branch `plan-011-ui-links`, 2026-12-13; benched 2026-12-13: 11 of 12 rounds within budget, the other in the 30 fps slow mode that also hit the base) |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
 
@@ -40,7 +40,7 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
 
 ## Owner decisions surfaced (not in any plan)
 
-- Sign-in dialog radius is 8 px; palette and Appearance use 10 px (`RADIUS_LG`). Likely drift (plan 009 notes).
+- Sign-in dialog radius: settled by plan 011 step 7, every dialog uses `RADIUS_LG` (10 px).
 - Keep-selection rule after reload: Queue moves to the neighbour row; flat
   lists drop the selection. Decide one rule before moving Queue onto `Rows` (plan 002 notes).
 - `docs/HANDOFF.md` scope list lacks `views` (plan 003 notes). (HANDOFF was rewritten 2026-12-10; the old list is in `docs/handoff/archive/2026-12-10.md`.)

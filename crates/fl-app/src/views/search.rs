@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use fl_types::{DataChanged, SearchHit};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
@@ -20,6 +21,7 @@ use super::queue::FocusFilter;
 use super::rows::{self, Fetch, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
+use crate::github::github_url;
 use crate::icons::{ListIcons, Mark};
 use crate::store::Store;
 use crate::view_ref::ViewRef;
@@ -214,6 +216,10 @@ impl HasRows for SearchView {
 
     fn open_ref(&self, hit: &SearchHit) -> Option<ViewRef> {
         Some(item_ref(&hit.row))
+    }
+
+    fn menu(&self, hit: &SearchHit, menu: PopupMenu) -> PopupMenu {
+        rows::link_items(menu, github_url(&hit.row.repo, Some(hit.row.number), hit.row.is_pr))
     }
 }
 

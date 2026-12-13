@@ -91,7 +91,11 @@ pub const GROUP_HEADER: f32 = 30.;
 pub const ROW_HEIGHT: f32 = 54.;
 pub const FOOTER_HEIGHT: f32 = 28.;
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
+/// Chips and key boxes.
+pub const RADIUS_SM: Pixels = px(4.);
+/// Rows, buttons, inputs, cards.
 pub const RADIUS: Pixels = px(6.);
+/// Dialogs.
 pub const RADIUS_LG: Pixels = px(10.);
 
 /// One GitHub state: icon / text colour, pill fill, pill text.
@@ -147,7 +151,8 @@ pub struct Palette {
     /// Titles of read rows.
     pub text_read: Hsla,
     pub text_muted: Hsla,
-    /// Counts, key hints, line numbers. Not for text that must be read.
+    /// Counts, key hints, quiet labels. Reads on `bg`, `surface` and `control`;
+    /// where the fill can be `raised` or `selected`, use `text_muted`.
     pub text_faint: Hsla,
 
     // Accent.
@@ -220,7 +225,7 @@ pub const MIDNIGHT: Palette = Palette {
     text_body: hsl(220., 14., 84.),
     text_read: hsl(220., 14., 76.),
     text_muted: hsl(222., 8., 60.),
-    text_faint: hsl(222., 8., 48.),
+    text_faint: hsl(222., 8., 54.5),
     accent: hsl(228., 92., 69.),
     accent_text: hsl(228., 92., 74.),
     accent_fill: hsl(228., 72., 57.),
@@ -274,7 +279,7 @@ pub const DAYLIGHT: Palette = Palette {
     text_body: hsl(225., 15., 22.),
     text_read: hsl(225., 12., 30.),
     text_muted: hsl(222., 10., 42.),
-    text_faint: hsl(222., 8., 56.),
+    text_faint: hsl(222., 8., 45.5),
     accent: hsl(228., 78., 56.),
     accent_text: hsl(228., 78., 50.),
     accent_fill: hsl(228., 78., 56.),
@@ -328,7 +333,7 @@ pub const GRAPHITE: Palette = Palette {
     text_body: hsl(40., 8., 83.),
     text_read: hsl(40., 6., 75.),
     text_muted: hsl(35., 5., 61.),
-    text_faint: hsl(35., 4., 48.),
+    text_faint: hsl(35., 4., 53.),
     accent: hsl(36., 92., 60.),
     accent_text: hsl(36., 92., 64.),
     accent_fill: hsl(36., 92., 60.),
@@ -382,7 +387,7 @@ pub const FJORD: Palette = Palette {
     text_body: hsl(215., 20., 84.),
     text_read: hsl(215., 16., 78.),
     text_muted: hsl(215., 14., 68.),
-    text_faint: hsl(215., 10., 55.),
+    text_faint: hsl(215., 10., 58.5),
     accent: hsl(193., 60., 62.),
     accent_text: hsl(193., 65., 68.),
     accent_fill: hsl(193., 60., 62.),
@@ -436,7 +441,7 @@ pub const FOREST: Palette = Palette {
     text_body: hsl(150., 10., 83.),
     text_read: hsl(150., 8., 75.),
     text_muted: hsl(155., 7., 61.),
-    text_faint: hsl(155., 6., 48.),
+    text_faint: hsl(155., 6., 52.),
     accent: hsl(152., 60., 52.),
     accent_text: hsl(152., 60., 58.),
     accent_fill: hsl(152., 60., 52.),
@@ -490,7 +495,7 @@ pub const ROSE: Palette = Palette {
     text_body: hsl(320., 12., 84.),
     text_read: hsl(315., 9., 76.),
     text_muted: hsl(310., 7., 63.),
-    text_faint: hsl(310., 6., 50.),
+    text_faint: hsl(310., 6., 54.5),
     accent: hsl(336., 85., 70.),
     accent_text: hsl(336., 85., 74.),
     accent_fill: hsl(336., 85., 70.),
@@ -598,7 +603,7 @@ pub const PAPER: Palette = Palette {
     text_body: hsl(30., 12., 21.),
     text_read: hsl(30., 10., 28.),
     text_muted: hsl(30., 8., 35.),
-    text_faint: hsl(30., 6., 52.),
+    text_faint: hsl(30., 6., 42.5),
     accent: hsl(178., 65., 30.),
     accent_text: hsl(178., 65., 26.),
     accent_fill: hsl(178., 65., 30.),
@@ -919,7 +924,7 @@ impl Palette {
         // body size) in rows 1.6 times that: this gives TEXT_CODE / LINE_CODE.
         t.mono_font_size = TEXT_CODE * (16. / f32::from(TEXT_BODY));
         t.radius = RADIUS;
-        t.radius_lg = px(8.);
+        t.radius_lg = RADIUS_LG;
         t.shadow = false;
         t.highlight_theme = self.highlight_theme();
         let c = &mut t.colors;

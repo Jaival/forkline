@@ -19,7 +19,7 @@ use super::{Detail, ReadingPane};
 use crate::motion::hover_bg;
 use crate::theme::ActivePalette as _;
 use crate::store::Store;
-use crate::theme::{TextScale as _, scaled};
+use crate::theme::{RADIUS, TextScale as _, scaled};
 
 actions!(reading, [EditLabels, EditAssignees, ClosePicker]);
 
@@ -184,7 +184,7 @@ impl ReadingPane {
                         .px(px(6.))
                         .h(scaled(24.))
                         .items_center()
-                        .rounded(px(4.))
+                        .rounded(RADIUS)
                         .cursor_pointer()
                         .text_body()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_choice(id, cx)))

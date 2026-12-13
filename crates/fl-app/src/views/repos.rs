@@ -8,6 +8,7 @@ use fl_types::{DataChanged, PAGE_MAX, RepoFilter, RepoRow};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -199,6 +200,10 @@ impl HasRows for ReposView {
 
     fn open_ref(&self, row: &RepoRow) -> Option<ViewRef> {
         Some(ViewRef::Repo { repo_id: row.id })
+    }
+
+    fn menu(&self, row: &RepoRow, menu: PopupMenu) -> PopupMenu {
+        rows::repo_menu(menu, &row.owner, &row.name, row.pinned)
     }
 }
 

@@ -68,7 +68,7 @@ fn wait_for_setting(cx: &mut TestAppContext, key: &str, want: Option<&str>) {
 #[gpui_kit::test]
 fn the_rail_menu_sets_the_mode_and_opens_appearance(cx: &mut TestAppContext) {
     let (handle, ws, _dir) = start(cx);
-    // Menu: System 0, Light 1, Dark 2, separator 3, Appearance… 4.
+    // Menu: System 0, Light 1, Dark 2, separator 3, Appearance… 4, Settings 5.
     let pick = |cx: &mut TestAppContext, ix: usize| {
         click(cx, handle, "nav-theme");
         cx.update_window(handle, |_, window, cx| {
@@ -88,6 +88,9 @@ fn the_rail_menu_sets_the_mode_and_opens_appearance(cx: &mut TestAppContext) {
     pick(cx, 0);
     assert_eq!(cx.read(|cx| cx.global::<Choices>().mode), None);
     wait_for_setting(cx, "theme", None);
+    pick(cx, 5);
+    assert_eq!(crate::test_support::tabs(cx, &ws).iter().filter(|t| t.ends_with("Settings")).count(), 1);
+    assert!(!is_open(cx, &ws));
     pick(cx, 4);
     assert!(is_open(cx, &ws));
 }

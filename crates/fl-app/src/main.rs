@@ -8,6 +8,7 @@ mod bench;
 mod drafts;
 mod fonts;
 mod footer;
+mod github;
 mod icons;
 mod menu_preview;
 mod merge_batch;

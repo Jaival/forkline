@@ -4,13 +4,16 @@
 //! `X` close / reopen, `E` done, `H` snooze; Merge (button only: it asks
 //! for a confirm).
 //!
+//! `A` and the Approve button wait `UNDO_DONE` before they send; the bar shows
+//! Undo in that time. Another item, a closed tab or quit sends it at once.
+//!
 //! Approve, reply, close / reopen and merge go through the optimistic action
 //! queue (`fl-sync`). Done is local state of an Inbox notification and is
 //! also sent to GitHub (`NotificationDone`); snooze is local only (GitHub has
 //! no snooze). The queue hides the row until it updates or the snooze ends.
 
 use fl_db::queries::{inbox, repo};
-use fl_types::{Action, CheckState, IssueState, MergeMethod, ReviewEvent};
+use fl_types::{Action, CheckState, DraftReviewComment, IssueId, IssueState, MergeMethod, ReviewEvent};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use crate::motion::DropdownMenu as _;
@@ -19,8 +22,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, Window, actions, div, px,
+    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, Task, TestSupportExt as _, Window, actions, div, px,
 };
 use rusqlite::Connection;
 
@@ -28,9 +31,10 @@ use super::pickers::{EditAssignees, EditLabels};
 use super::{Detail, ReadingPane};
 use crate::drafts::Drafts;
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, TextScale as _};
+use crate::theme::{ActivePalette as _, RADIUS_SM, TextScale as _};
+use crate::views::queue::UNDO_DONE;
 
-actions!(reading, [Approve, Reply, ToggleState, Done, Snooze, CancelReply]);
+actions!(reading, [Approve, Reply, ToggleState, Done, Snooze, StartMerge, CancelReply]);
 
 /// `H` snoozes for one day.
 const SNOOZE_SECS: i64 = 86_400;
@@ -55,6 +59,32 @@ pub(super) enum MergeState {
     Blocked(&'static str),
 }
 
+/// An approve that waits for Undo, with the inline drafts it took.
+pub(super) struct Approval {
+    pr_id: IssueId,
+    /// `owner/name#number`, for an error that comes after the item left.
+    name: String,
+    comments: Vec<DraftReviewComment>,
+    _timer: Task<()>,
+}
+
+impl Approval {
+    fn action(&self) -> Action {
+        Action::SubmitReview {
+            pr_id: self.pr_id,
+            event: ReviewEvent::Approve,
+            body_md: String::new(),
+            comments: self.comments.clone(),
+        }
+    }
+
+    /// The queue refused it: the drafts go back and the footer says so.
+    fn failed(self, error: &str, cx: &mut App) {
+        Drafts::global(cx).update(cx, |d, cx| d.restore(self.pr_id, self.comments, cx));
+        Store::notice(format!("Approve of {} not sent: {error}", self.name), cx);
+    }
+}
+
 impl ReadingPane {
     /// The open pull request on show, if any.
     fn open_pr(&self) -> Option<i64> {
@@ -68,8 +98,58 @@ impl ReadingPane {
     }
 
     pub(crate) fn approve(&mut self, _: &Approve, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(pr_id) = self.open_pr() else { return };
-        self.submit_review(pr_id, ReviewEvent::Approve, String::new(), cx);
+        let Some(row) = self.detail.as_ref().and_then(Detail::pr).map(|pr| &pr.row) else { return };
+        if row.state != IssueState::Open || self.approval.is_some() {
+            return;
+        }
+        let (pr_id, name) = (row.id, format!("{}#{}", row.repo, row.number));
+        self.notice = None;
+        self.approval = Some(Approval {
+            pr_id,
+            name,
+            comments: Drafts::global(cx).update(cx, |d, cx| d.take(pr_id, cx)),
+            _timer: cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(UNDO_DONE).await;
+                let _ = this.update(cx, |this, cx| this.send_approval(cx));
+            }),
+        });
+        cx.notify();
+    }
+
+    /// Take back an approve that still waits: nothing was sent.
+    fn undo_approval(&mut self, cx: &mut Context<Self>) {
+        let Some(Approval { pr_id, comments, .. }) = self.approval.take() else { return };
+        Drafts::global(cx).update(cx, |d, cx| d.restore(pr_id, comments, cx));
+        cx.notify();
+    }
+
+    /// Queue the waiting approve, if any.
+    pub(super) fn send_approval(&mut self, cx: &mut Context<Self>) {
+        let Some(approval) = self.approval.take() else { return };
+        cx.notify();
+        let store = Store::global(cx).read(cx);
+        let (engine, action) = (store.sync().clone(), approval.action());
+        let task = store.run(cx, async move { engine.enqueue(action).await });
+        // Not bound to the pane: it may show another item, or be gone.
+        cx.spawn(async move |_, cx| {
+            let error = match task.await {
+                Ok(Ok(_)) => return,
+                Ok(Err(e)) => e.to_string(),
+                Err(e) => e.to_string(),
+            };
+            cx.update(|cx| approval.failed(&error, cx));
+        })
+        .detach();
+    }
+
+    /// The same, in the queue before this returns: the app may exit, or an
+    /// action follows that must come after the approve.
+    pub(super) fn send_approval_now(&mut self, cx: &mut App) {
+        let Some(approval) = self.approval.take() else { return };
+        let store = Store::global(cx).read(cx);
+        if let Err(e) = store.run_now(store.sync().enqueue(approval.action())) {
+            approval.failed(&e.to_string(), cx);
+        }
     }
 
     /// Inline comments drafted for the PR on show, waiting for the review.
@@ -81,6 +161,7 @@ impl ReadingPane {
     /// Send a review with the PR's drafts. The drafts leave the store; a
     /// rejected review puts them back.
     fn submit_review(&mut self, pr_id: i64, event: ReviewEvent, body_md: String, cx: &mut Context<Self>) {
+        self.send_approval_now(cx);
         let drafts = Drafts::global(cx);
         let comments = drafts.update(cx, |d, cx| d.take(pr_id, cx));
         let back = comments.clone();
@@ -124,6 +205,13 @@ impl ReadingPane {
         cx.notify();
     }
 
+    /// "Merge…" in the palette: the button's click. It only asks to confirm.
+    pub(crate) fn start_merge(&mut self, _: &StartMerge, _: &mut Window, cx: &mut Context<Self>) {
+        if self.merge_state() == MergeState::Ready {
+            self.pick_merge(self.merge_method, cx);
+        }
+    }
+
     pub(super) fn confirm_merge(&mut self, cx: &mut Context<Self>) {
         let Some(method) = self.merge_confirm.take() else { return };
         cx.notify();
@@ -132,6 +220,7 @@ impl ReadingPane {
         }
         let Some(pr_id) = self.open_pr() else { return };
         let Some(repo_id) = self.detail.as_ref().map(|d| d.row().repo_id) else { return };
+        self.send_approval_now(cx);
         // Remember it for the repo now, not on GitHub's answer.
         self.merge_method = method;
         let db = Store::global(cx).read(cx).db().clone();
@@ -313,7 +402,7 @@ impl ReadingPane {
                 .small()
                 .outline()
                 .label(label)
-                .when(!key.is_empty(), |b| b.child(div().text_label().text_color(p.text_faint).child(key)))
+                .when(!key.is_empty(), |b| b.child(div().text_label().text_color(p.text_muted).child(key)))
         };
         Some(
             h_flex()
@@ -324,7 +413,25 @@ impl ReadingPane {
                 .gap(px(8.))
                 .items_center()
                 .text_body()
-                .when(approve, |d| {
+                .when(self.approval.is_some(), |d| {
+                    d.child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .text_small()
+                            .text_color(p.open.fg)
+                            .child(Icon::new(IconName::Check).with_size(px(12.)))
+                            .child("Approved"),
+                    )
+                    .child(
+                        Button::new("action-approve-undo")
+                            .small()
+                            .outline()
+                            .label("Undo")
+                            .on_click(cx.listener(|this, _, _, cx| this.undo_approval(cx))),
+                    )
+                })
+                .when(approve && self.approval.is_none(), |d| {
                     d.child(
                         Button::new("action-approve")
                             .small()
@@ -334,7 +441,7 @@ impl ReadingPane {
                             .child(
                                 div()
                                     .px(px(5.))
-                                    .rounded(px(3.))
+                                    .rounded(RADIUS_SM)
                                     .bg(p.on_accent.opacity(0.22))
                                     .text_label()
                                     .child("A"),

@@ -383,6 +383,12 @@ fn approve_takes_the_drafts_too(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.input("these lines", cx)).unwrap();
     press(cx, handle, "ctrl-enter");
     press(cx, handle, "a");
+    assert!(drafts(cx, &tab).is_empty());
+    // Undo puts them back; the next approve takes them again.
+    click(cx, handle, "action-approve-undo");
+    assert_eq!(drafts(cx, &tab).len(), 1);
+    press(cx, handle, "a");
+    cx.executor().advance_clock(crate::views::queue::UNDO_DONE);
     wait_for(cx, "review queued", |cx| kinds(cx).iter().any(|(k, _)| k == "submit_review"));
     let review = kinds(cx).into_iter().find(|(k, _)| k == "submit_review").unwrap().1;
     assert!(review.contains("APPROVE") && review.contains("\"start_line\":2"), "payload: {review}");
@@ -473,6 +479,7 @@ fn drafts_stay_with_the_pr_across_an_item_switch(cx: &mut TestAppContext) {
     wait_for(cx, "files ready", |cx| ready(cx, &tab));
     assert_eq!(drafts(cx, &tab)[0].body_md, "keep me");
     press(cx, handle, "a");
+    cx.executor().advance_clock(crate::views::queue::UNDO_DONE);
     wait_for(cx, "review queued", |cx| kinds(cx).iter().any(|(k, _)| k == "submit_review"));
     assert!(kinds(cx).into_iter().any(|(k, p)| k == "submit_review" && p.contains("keep me")));
     assert_eq!(store_count(cx, 3), 0);

@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, TextScale as _};
+use crate::theme::{ActivePalette as _, RADIUS, RADIUS_LG, TextScale as _};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -250,7 +250,7 @@ impl Render for MergeBatch {
             .overflow_y_scroll()
             .border_1()
             .border_color(p.border)
-            .rounded(px(6.))
+            .rounded(RADIUS)
             .children(self.rows.iter().map(|r| {
                 let blocked = r.blocker.is_some();
                 h_flex()
@@ -278,7 +278,7 @@ impl Render for MergeBatch {
             .w(px(620.))
             .p_5()
             .gap_3()
-            .rounded(px(8.))
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(p.border)
             .bg(p.control)

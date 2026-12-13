@@ -11,15 +11,19 @@ use std::time::Instant;
 
 use fl_types::{Page, PageReq};
 
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _,
     ScrollStrategy, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
     Window, div, px, uniform_list,
 };
 use rusqlite::Connection;
 
+use super::TogglePin;
 use super::queue::{OpenSelected, SelectNext, SelectPrev};
+use crate::github::github_url;
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, RADIUS, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
@@ -58,6 +62,26 @@ pub trait HasRows: Sized + 'static {
     fn rows_mut(&mut self) -> &mut Rows<Self::Row>;
     /// The tab `Enter` and double-click open for a row.
     fn open_ref(&self, row: &Self::Row) -> Option<ViewRef>;
+    /// The right-click menu of a row.
+    fn menu(&self, row: &Self::Row, menu: PopupMenu) -> PopupMenu;
+}
+
+/// The start of every row's menu: open it here, or its GitHub page `url`.
+pub fn link_items(menu: PopupMenu, url: String) -> PopupMenu {
+    let copy = url.clone();
+    menu.menu("Open", Box::new(OpenSelected))
+        .item(PopupMenuItem::new("Open on GitHub").on_click(move |_, _, cx| cx.open_url(&url)))
+        .item(
+            PopupMenuItem::new("Copy link")
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+        )
+}
+
+/// The menu of a repository row (`owner/name`).
+pub fn repo_menu(menu: PopupMenu, owner: &str, name: &str, pinned: bool) -> PopupMenu {
+    link_items(menu, github_url(&format!("{owner}/{name}"), None, false))
+        .separator()
+        .menu(if pinned { "Unpin" } else { "Pin" }, Box::new(TogglePin))
 }
 
 /// `rows` / `rows_mut` of a [`HasRows`] impl whose [`Rows`] is the field `rows`.
@@ -245,8 +269,8 @@ pub fn list_keys<V: HasRows>(root: Div, cx: &mut Context<V>) -> Div {
     .on_action(cx.listener(|v: &mut V, _: &OpenSelected, window, cx| open(v, window, cx)))
 }
 
-/// One row: fixed height, selection tint and bar, hover, click selects and
-/// double-click opens.
+/// One row: fixed height, selection tint and bar, hover, click selects,
+/// double-click opens and right-click shows [`HasRows::menu`].
 pub fn row_shell<V: HasRows>(id: &'static str, ix: usize, height: f32, v: &V, cx: &Context<V>) -> impl gpui_kit::ParentElement + IntoElement + use<V> {
     let p = cx.palette();
     let selected = v.rows().selected == Some(ix);
@@ -268,9 +292,22 @@ pub fn row_shell<V: HasRows>(id: &'static str, ix: usize, height: f32, v: &V, cx
             if ev.click_count() >= 2 {
                 open(v, window, cx);
             }
+        }))
+        // Before the menu opens, so it is this row's menu.
+        .on_mouse_down(MouseButton::Right, cx.listener(move |v: &mut V, _, _, cx| {
+            v.rows_mut().selected = Some(ix);
+            cx.notify();
         }));
     let (rest, hover) = if selected { (p.selected, None) } else { (p.hover.opacity(0.), Some(p.hover)) };
-    crate::motion::hover_bg(row, rest, hover)
+    let view = cx.weak_entity();
+    crate::motion::hover_bg(row, rest, hover).context_menu(move |menu, _, cx| {
+        let Some(view) = view.upgrade() else { return menu };
+        let view = view.read(cx);
+        match view.rows().selected_row() {
+            Some(row) => view.menu(row, menu),
+            None => menu,
+        }
+    })
 }
 
 /// The virtualized list with a scrollbar. `row` renders one row by index.

@@ -18,8 +18,8 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::{
     Anchor, AnimationExt as _, AnyElement, App, Bounds, Global, Pixels, deferred, Context, DismissEvent, Div, ElementId, Entity, Focusable as _,
-    Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, TestSupportExt as _, Window, div, px,
+    Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, TestSupportExt as _, Window, div, px,
 };
 
 /// Hover tint fade in and out.
@@ -143,6 +143,19 @@ pub fn hover_bg<E: Hoverable>(inner: E, rest: Hsla, hover: Option<Hsla>) -> Hove
 impl<E: Hoverable> ParentElement for HoverBg<E> {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.inner.extend(elements);
+    }
+}
+
+impl<E: Hoverable> Styled for HoverBg<E> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+/// So a row can take the kit's `context_menu` around its hover.
+impl<E: Hoverable> InteractiveElement for HoverBg<E> {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.inner.interactivity()
     }
 }
 

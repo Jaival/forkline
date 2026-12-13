@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{icons, rail};
-use crate::theme::{ActivePalette as _, SIDEBAR_WIDTH, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS, SIDEBAR_WIDTH, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
@@ -46,7 +46,7 @@ pub fn render(
             .px(px(10.))
             .gap(px(10.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(RADIUS)
             .text_color(fg)
             .cursor_pointer()
             .child(icons::nav(&view_ref, 16., selected, p.text_muted, p))
@@ -84,7 +84,7 @@ pub fn render(
             .px(px(10.))
             .gap(px(10.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(RADIUS)
             .text_color(p.text_muted)
             .cursor_pointer()
             .child(crate::repo_color::dot(&name, cx))
@@ -92,7 +92,7 @@ pub fn render(
             // full name on hover.
             .child(div().flex_1().min_w_0().truncate().child(r.name.clone()))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .child(div().text_small().text_color(p.text_faint).child(counts))
+            .child(div().text_small().child(counts))
             .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.open(ViewRef::Repo { repo_id }, window, cx)));
         crate::motion::hover_bg(row, p.raised.opacity(0.), Some(p.raised))
     });

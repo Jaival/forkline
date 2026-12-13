@@ -14,7 +14,7 @@ use gpui_kit::{
     Styled as _, Window, div, px,
 };
 
-use crate::theme::{ActivePalette as _, Choices, Palette, RAIL_BUTTON, RAIL_WIDTH};
+use crate::theme::{ActivePalette as _, Choices, Palette, RADIUS, RAIL_BUTTON, RAIL_WIDTH};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
@@ -37,8 +37,10 @@ pub fn render(
         Button::new(id)
             .custom(style)
             .size(px(RAIL_BUTTON))
+            // The kit's padding grows with the text and would cut the icon.
+            .p_0()
             .justify_center()
-            .rounded(px(8.))
+            .rounded(RADIUS)
             .tooltip(tip)
     };
     let button = |id: &'static str, icon: IconName, tip: SharedString| {
@@ -115,7 +117,7 @@ pub fn render(
         Button::new("nav-account")
             .custom(style)
             .with_size(px(RAIL_BUTTON))
-            .rounded(px(8.))
+            .rounded(RADIUS)
             .mt(px(4.))
             .child(avatar(login, 26., p))
             .tooltip(format!("Signed in as {login}"))
@@ -256,7 +258,7 @@ pub fn colour_menu(repos: Vec<(String, i64)>) -> impl Fn(PopupMenu, &mut Window,
 }
 
 /// The theme menu: System / Light / Dark (the saved mode checked), then
-/// "Appearance…".
+/// "Appearance…" and "Settings".
 pub fn theme_menu(ws: &Entity<Workspace>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let ws_theme = ws.clone();
     move |menu, _, cx| {
@@ -267,7 +269,7 @@ pub fn theme_menu(ws: &Entity<Workspace>) -> impl Fn(PopupMenu, &mut Window, &mu
                 .checked(mode == pick)
                 .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.set_mode(pick, window, cx)))
         };
-        let ws = ws_theme.clone();
+        let (ws, ws_settings) = (ws_theme.clone(), ws_theme.clone());
         menu.item(item("System", None))
             .item(item("Light", Some(ThemeMode::Light)))
             .item(item("Dark", Some(ThemeMode::Dark)))
@@ -275,6 +277,10 @@ pub fn theme_menu(ws: &Entity<Workspace>) -> impl Fn(PopupMenu, &mut Window, &mu
             .item(
                 PopupMenuItem::new("Appearance…")
                     .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.open_appearance(window, cx))),
+            )
+            .item(
+                PopupMenuItem::new("Settings")
+                    .on_click(move |_, window, cx| ws_settings.update(cx, |ws, cx| ws.go_to(ViewRef::Settings, window, cx))),
             )
     }
 }

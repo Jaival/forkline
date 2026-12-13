@@ -29,7 +29,7 @@ use crate::motion::hover_bg;
 use crate::icons::{self, ListIcons, Mark};
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
-use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, THEMES, contrast, TextScale as _};
+use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, RADIUS_LG, RADIUS_SM, THEMES, TextScale as _, contrast};
 
 #[cfg(test)]
 mod tests;
@@ -255,7 +255,7 @@ impl Appearance {
         let picture = h_flex()
             .h(px(64.))
             .overflow_hidden()
-            .rounded(px(7.))
+            .rounded(RADIUS)
             .border_1()
             .border_color(p.border)
             .bg(p.bg)
@@ -286,7 +286,7 @@ impl Appearance {
             .min_w_0()
             .p(px(3.))
             .gap(px(5.))
-            .rounded(px(10.))
+            .rounded(RADIUS_LG)
             .border_2()
             .border_color(if selected { ui.accent_text } else { ui.surface.opacity(0.) })
             .cursor_pointer()
@@ -321,7 +321,7 @@ fn icons_card(id: &'static str, style: ListIcons, on: bool, ui: &Palette, cx: &m
         ListIcons::Branch => ("Branch", "GitHub's shapes, drawn from the Forkline logo."),
         ListIcons::Graph => ("Commit graph", "Square: pull request. Circle: issue. Solid: merged or done."),
     };
-    let list = v_flex().py(px(4.)).rounded(px(7.)).border_1().border_color(ui.border).bg(ui.bg).children(
+    let list = v_flex().py(px(4.)).rounded(RADIUS).border_1().border_color(ui.border).bg(ui.bg).children(
         ROWS.into_iter().enumerate().map(|(ix, (mark, label))| {
             h_flex()
                 .relative()
@@ -342,7 +342,7 @@ fn icons_card(id: &'static str, style: ListIcons, on: bool, ui: &Palette, cx: &m
         .min_w_0()
         .p(px(6.))
         .gap(px(6.))
-        .rounded(px(10.))
+        .rounded(RADIUS_LG)
         .border_2()
         .border_color(if on { ui.accent_text } else { ui.surface.opacity(0.) })
         .cursor_pointer()
@@ -436,7 +436,7 @@ fn sample(fonts: &Fonts, p: &Palette) -> impl IntoElement {
             h_flex()
                 .flex_wrap()
                 .child("Looks good. Can we read ")
-                .child(div().px(px(4.)).rounded(px(4.)).bg(p.raised).font_family(code).child("retry_after"))
+                .child(div().px(px(4.)).rounded(RADIUS_SM).bg(p.raised).font_family(code).child("retry_after"))
                 .child(" from the response headers?"),
         );
     let line = |sign: &'static str, text: &'static str, bg: Hsla, fg: Hsla| {
@@ -466,7 +466,7 @@ fn sample(fonts: &Fonts, p: &Palette) -> impl IntoElement {
         .test_support()
         .gap(px(10.))
         .p(px(10.))
-        .rounded(px(8.))
+        .rounded(RADIUS)
         .bg(p.bg)
         .border_1()
         .border_color(p.border)
@@ -491,7 +491,7 @@ fn segment(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(5.))
+        .rounded(RADIUS_SM)
         .text_secondary()
         .cursor_pointer()
         .when(on, |d| d.text_color(ui.text_strong).font_weight(FontWeight::SEMIBOLD))
@@ -579,7 +579,7 @@ impl Render for Appearance {
                 .test_support()
                 .flex_1()
                 .h(px(28.))
-                .rounded(px(7.))
+                .rounded(RADIUS)
                 .bg(theme::swatch(hue))
                 .border_2()
                 .border_color(if on { ui.text_strong } else { ui.surface.opacity(0.) })
@@ -695,7 +695,7 @@ impl Render for Appearance {
                                     .h(px(186.))
                                     .overflow_y_scroll()
                                     .p(px(10.))
-                                    .rounded(px(8.))
+                                    .rounded(RADIUS)
                                     .bg(ui.bg)
                                     .border_1()
                                     .border_color(ui.border)
@@ -726,7 +726,7 @@ impl Render for Appearance {
             .min_h_0()
             .p(px(20.))
             .gap(px(16.))
-            .rounded(px(10.))
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(ui.border)
             .bg(ui.control)

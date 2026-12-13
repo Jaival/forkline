@@ -48,7 +48,7 @@ use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::drafts::Drafts;
 use crate::store::Store;
-use crate::theme::{TextScale as _, scaled};
+use crate::theme::{RADIUS, TextScale as _, scaled};
 
 /// Review threads read per PR; the rail says when there are more.
 const THREAD_LIMIT: u32 = 100;
@@ -489,7 +489,7 @@ impl FilesTab {
                 .px(px(8.))
                 .gap(px(6.))
                 .items_center()
-                .rounded(px(4.))
+                .rounded(RADIUS)
                 .text_small()
                 .font_family(cx.theme().mono_font_family.clone())
                 .when(self.current == Some(ix), |d| d.text_color(theme.text))
@@ -627,7 +627,7 @@ impl FilesTab {
                 );
             v_flex()
                 .flex_none()
-                .rounded(px(6.))
+                .rounded(RADIUS)
                 .border_1()
                 .border_color(theme.border)
                 .text_small()
@@ -862,7 +862,7 @@ fn annotation_element(tab: &Entity<FilesTab>, annotation: &DiffAnnotation, cx: &
         .my(px(4.))
         .p(px(8.))
         .gap(px(4.))
-        .rounded(px(6.))
+        .rounded(RADIUS)
         .border_1()
         .border_color(theme.border)
         .bg(theme.bg)

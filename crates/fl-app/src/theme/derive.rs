@@ -3,7 +3,7 @@
 //! Surfaces, text and the accent come from per-mode lightness targets in
 //! OKLCH (values: the "Custom accent" board, `docs/design/mockups/`). Then a
 //! contrast pass moves any token that misses its rule away from the
-//! backgrounds: text >= 7:1, muted text >= 4.5:1, accent >= 3:1 (accent
+//! backgrounds: text >= 7:1, muted and faint text >= 4.5:1, accent >= 3:1 (accent
 //! text >= 4.5:1), button text on the accent >= 4.5:1. GitHub state, diff and
 //! syntax colours keep the hues of Midnight / Daylight and are lifted the same
 //! way until they read on the derived backgrounds.
@@ -169,7 +169,7 @@ pub fn derive(accent: Accent, dark: bool) -> Palette {
     p.text_body = fit(t(0.87, 0.30, 0.008), &[p.bg], 7., dark);
     p.text_read = fit(t(0.81, 0.36, 0.01), &panes, 4.5, dark);
     p.text_muted = fit(t(0.71, 0.50, 0.014), &panes, 4.5, dark);
-    p.text_faint = fit(t(0.58, 0.62, 0.012), &[p.bg], 3., dark);
+    p.text_faint = fit(t(0.58, 0.62, 0.012), &[p.bg, p.surface, p.control], 4.5, dark);
 
     // Accent.
     let lines = [p.bg, p.surface, p.selected];

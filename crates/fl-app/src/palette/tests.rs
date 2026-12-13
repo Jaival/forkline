@@ -154,6 +154,10 @@ fn item_actions_follow_the_view_that_had_focus(cx: &mut TestAppContext) {
     press(cx, handle, "ctrl-k");
     let l = labels(cx, &ws);
     assert!(has(&l, "Approve") && has(&l, "Filter queue"));
+    assert!(has(&l, "Open on GitHub") && has(&l, "Copy link"));
+    for label in ["Merge…", "Show conversation", "Show files", "Show commits", "Show checks"] {
+        assert!(has(&l, label), "{label}");
+    }
     press(cx, handle, "escape");
     // A placeholder tab has no item actions.
     cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open(ViewRef::Settings, window, cx))).unwrap();
@@ -162,6 +166,7 @@ fn item_actions_follow_the_view_that_had_focus(cx: &mut TestAppContext) {
     press(cx, handle, "ctrl-k");
     let l = labels(cx, &ws);
     assert!(!has(&l, "Approve") && has(&l, "New tab"));
+    assert!(!has(&l, "Open on GitHub") && !has(&l, "Copy link"));
 }
 
 #[gpui_kit::test]

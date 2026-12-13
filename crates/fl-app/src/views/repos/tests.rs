@@ -55,6 +55,31 @@ fn j_k_move_from_no_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_row_menu_pins_the_clicked_repo_and_links_to_it(cx: &mut TestAppContext) {
+    let (_d, handle, _, view) = open(cx, ViewRef::Repos);
+    press(cx, handle, "j");
+    let menu = |cx: &mut TestAppContext, ix: usize| {
+        cx.update_window(handle, |_, window, cx| window.right_click(("repos-row", 1usize), cx)).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.within("popup-menu").click(ix, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    // Open | GitHub | link | --- | Pin.
+    menu(cx, 4);
+    assert_eq!(selected(cx, &view), Some(1));
+    assert_eq!(query_i64(cx, "SELECT pinned FROM repos WHERE id = 1"), 1);
+    assert_eq!(query_i64(cx, "SELECT pinned FROM repos WHERE id = 2"), 1, "the row selected before stays pinned");
+    let beta = names(cx, &view).iter().position(|n| n == "o/beta");
+    assert_eq!(beta, Some(1));
+    menu(cx, 1);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/beta"));
+}
+
+#[gpui_kit::test]
 fn enter_opens_the_repo(cx: &mut TestAppContext) {
     let (_d, handle, ws, _) = open(cx, ViewRef::Repos);
     press(cx, handle, "j");

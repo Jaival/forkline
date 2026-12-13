@@ -23,17 +23,19 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window, actions, div, px,
+    ClipboardItem, ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
+    actions, div, px,
 };
 use rusqlite::Connection;
 
-pub use self::action_bar::{Approve, CancelReply, Done, Reply, Snooze, ToggleState};
+pub use self::action_bar::{Approve, CancelReply, Done, Reply, Snooze, StartMerge, ToggleState};
 pub use self::pickers::{ClosePicker, EditAssignees, EditLabels};
 use self::conversation::Conversation;
 use self::files::FilesTab;
 use super::Built;
 use crate::bench;
 use crate::drafts::Drafts;
+use crate::github::github_url;
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, TextScale as _};
 
@@ -112,7 +114,10 @@ impl PaneTab {
     const ALL: [Self; 4] = [Self::Conversation, Self::Files, Self::Commits, Self::Checks];
 }
 
-actions!(reading, [NextFile, PrevFile, ToggleViewed, ShowFiles]);
+actions!(
+    reading,
+    [NextFile, PrevFile, ToggleViewed, ShowConversation, ShowFiles, ShowCommits, ShowChecks, OpenOnGitHub, CopyLink]
+);
 
 pub struct ReadingPane {
     /// The selected queue row: the header until the details arrive, and all
@@ -148,6 +153,8 @@ pub struct ReadingPane {
     pub(super) notice: Option<SharedString>,
     /// The merge method picked, waiting for Confirm.
     pub(super) merge_confirm: Option<MergeMethod>,
+    /// An approve that Undo can still take back.
+    approval: Option<action_bar::Approval>,
     /// What the Merge button offers: the method last sent in the PR's repo,
     /// else a merge commit.
     pub(super) merge_method: MergeMethod,
@@ -155,6 +162,8 @@ pub struct ReadingPane {
     _store: Subscription,
     /// The Files tab label and the composer count the PR's drafts.
     _drafts: Subscription,
+    /// Closing the tab or the app sends an approve that still waits.
+    _close: [Subscription; 2],
 }
 
 impl ReadingPane {
@@ -183,10 +192,18 @@ impl ReadingPane {
             return_focus: None,
             notice: None,
             merge_confirm: None,
+            approval: None,
             merge_method: MergeMethod::Merge,
             focus: cx.focus_handle(),
             _store: subscription,
             _drafts: cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()),
+            _close: [
+                cx.on_release(|this, cx| this.send_approval_now(cx)),
+                cx.on_app_quit(|this, cx| {
+                    this.send_approval_now(cx);
+                    std::future::ready(())
+                }),
+            ],
         }
     }
 
@@ -214,6 +231,7 @@ impl ReadingPane {
             return;
         }
         self.target = target;
+        self.send_approval(cx);
         // A draft belongs to the item it was written for. The box held the
         // focus only if the user clicked into the pane; then it stays there.
         self.reply = None;
@@ -329,10 +347,49 @@ impl ReadingPane {
         }
     }
 
-    /// Open the Files tab of the PR on show (no key yet; the bench uses it).
-    pub(crate) fn show_files(&mut self, _: &ShowFiles, _: &mut Window, cx: &mut Context<Self>) {
+    /// Open `tab` of the PR on show (from the palette; the bench opens Files).
+    fn show_pr_tab(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
         if self.detail.as_ref().and_then(Detail::pr).is_some() {
-            self.set_tab(PaneTab::Files, cx);
+            self.set_tab(tab, cx);
+        }
+    }
+
+    pub(crate) fn show_conversation(&mut self, _: &ShowConversation, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Conversation, cx);
+    }
+
+    pub(crate) fn show_files(&mut self, _: &ShowFiles, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Files, cx);
+    }
+
+    pub(crate) fn show_commits(&mut self, _: &ShowCommits, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Commits, cx);
+    }
+
+    pub(crate) fn show_checks(&mut self, _: &ShowChecks, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Checks, cx);
+    }
+
+    /// The GitHub page of the item on show. A row without an issue or pull
+    /// request (a release) links to its repository.
+    fn url(&self) -> Option<String> {
+        let (repo, number, is_pr) = match (&self.detail, &self.item) {
+            (Some(detail), _) => (&detail.row().repo, Some(detail.row().number), detail.row().is_pr),
+            (None, Some(row)) => (&row.repo, row.number, row.is_pr),
+            (None, None) => return None,
+        };
+        (!repo.is_empty()).then(|| github_url(repo, number, is_pr))
+    }
+
+    pub(crate) fn open_on_github(&mut self, _: &OpenOnGitHub, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(url) = self.url() {
+            cx.open_url(&url);
+        }
+    }
+
+    pub(crate) fn copy_link(&mut self, _: &CopyLink, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(url) = self.url() {
+            cx.write_to_clipboard(ClipboardItem::new_string(url));
         }
     }
 
@@ -398,6 +455,7 @@ impl ReadingPane {
 
     fn header_extra(&self) -> header::Extra<'_> {
         header::Extra {
+            url: self.url(),
             assignees: &self.assignees,
             labels_pending: self.field_pending(pickers::PickerKind::Labels),
             assignees_pending: self.field_pending(pickers::PickerKind::Assignees),
@@ -421,7 +479,13 @@ impl Render for ReadingPane {
             .on_action(cx.listener(Self::next_file))
             .on_action(cx.listener(Self::prev_file))
             .on_action(cx.listener(Self::toggle_viewed))
+            .on_action(cx.listener(Self::start_merge))
+            .on_action(cx.listener(Self::show_conversation))
             .on_action(cx.listener(Self::show_files))
+            .on_action(cx.listener(Self::show_commits))
+            .on_action(cx.listener(Self::show_checks))
+            .on_action(cx.listener(Self::open_on_github))
+            .on_action(cx.listener(Self::copy_link))
             .size_full();
         if self.item.is_none() && self.target.is_none() {
             return root.child(super::empty_state(&["Select an item"], cx));

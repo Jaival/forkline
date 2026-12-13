@@ -20,12 +20,13 @@ use gpui_kit::{
 
 use super::repos::{set_pinned, set_sync_mine};
 use super::{Built, Load, TogglePin};
+use crate::github::github_url;
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::Store;
 use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
-use crate::theme::{TextScale as _, scaled};
+use crate::theme::{RADIUS, TextScale as _, scaled};
 
 pub struct RepoView {
     repo_id: i64,
@@ -143,7 +144,7 @@ fn section(title: impl Into<SharedString>, body: impl IntoElement, cx: &App) -> 
         .min_w_0()
         .gap(px(8.))
         .p(px(14.))
-        .rounded(px(6.))
+        .rounded(RADIUS)
         .border_1()
         .border_color(theme.border)
         .child(div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme.text_muted).child(title.into().to_uppercase()))
@@ -162,7 +163,7 @@ fn card(id: &'static str, count: u32, label: &'static str, view: ViewRef, cx: &A
         .test_support()
         .flex_1()
         .p(px(14.))
-        .rounded(px(6.))
+        .rounded(RADIUS)
         .border_1()
         .border_color(theme.border)
         .cursor_pointer()
@@ -364,7 +365,16 @@ impl RepoView {
                             .icon(IconName::Pin)
                             .label(if pinned { "Unpin" } else { "Pin" })
                             .on_click(move |_, _, cx| set_pinned(id, !pinned, cx)),
-                    ),
+                    )
+                    .child({
+                        let url = github_url(&full_name, None, false);
+                        Button::new("open-on-github")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ExternalLink)
+                            .tooltip("Open on GitHub")
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                    }),
             )
             .child(div().text_color(theme.text_muted).child(o.description.clone().unwrap_or_else(|| "No description.".into())))
             .child(h_flex().flex_wrap().gap_x(px(16.)).text_body().text_color(theme.text_muted).children(stats));

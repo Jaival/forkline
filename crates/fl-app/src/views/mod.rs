@@ -13,7 +13,8 @@ pub(crate) mod settings;
 
 pub use queue::{FocusFilter, SaveView, SelectNext, ToggleGrouped};
 pub use reading::{
-    Approve, Done, EditAssignees, EditLabels, NextFile, PrevFile, Reply, ShowFiles, Snooze, ToggleState, ToggleViewed,
+    Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, Reply, ShowChecks,
+    ShowCommits, ShowConversation, ShowFiles, Snooze, StartMerge, ToggleState, ToggleViewed,
 };
 
 use fl_types::{QueueKind, QueueQuery};
@@ -70,6 +71,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("l", reading::EditLabels, Some(TRIAGE)),
         KeyBinding::new("e", reading::Done, Some(TRIAGE)),
         KeyBinding::new("h", reading::Snooze, Some(TRIAGE)),
+        KeyBinding::new("o", reading::OpenOnGitHub, Some(TRIAGE)),
         // Queue lists: grouped or flat. A plain key; never make `g` a prefix.
         KeyBinding::new("g", queue::ToggleGrouped, Some(TRIAGE)),
         // Files tab of a PR: act only while it is on show.

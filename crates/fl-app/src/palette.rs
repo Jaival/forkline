@@ -18,11 +18,13 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 
-use crate::theme::ActivePalette as _;
+use crate::theme::{ActivePalette as _, RADIUS_LG, RADIUS_SM};
 use crate::store::Store;
 use crate::view_ref::ViewRef;
 use crate::views::{
-    Approve, Done, EditAssignees, EditLabels, FocusFilter, NextFile, PrevFile, Reply, SaveView, ShowFiles, Snooze, ToggleGrouped, ToggleState, ToggleViewed,
+    Approve, CopyLink, Done, EditAssignees, EditLabels, FocusFilter, NextFile, OpenOnGitHub, PrevFile, Reply, SaveView, ShowChecks,
+    ShowCommits, ShowConversation, ShowFiles, StartMerge,
+    Snooze, ToggleGrouped, ToggleState, ToggleViewed,
 };
 use crate::workspace::{
     DecreaseFontSize, GoTo, IncreaseFontSize, NewTab, NextTab, OpenAppearance, OpenSignIn, OpenView, PrevTab, ResetFontSize, SignOut, SplitRight, ToggleOpenHome, ToggleSidebar, ToggleTheme,
@@ -143,12 +145,18 @@ impl Palette {
         let items: Vec<Cmd> = [
             action("Approve", Some("A"), Approve),
             action("Reply", Some("R"), Reply),
+            action("Merge…", None, StartMerge),
             action("Close or reopen", Some("X"), ToggleState),
             action("Edit labels", Some("L"), EditLabels),
             action("Edit assignees", None, EditAssignees),
             action("Mark done", Some("E"), Done),
             action("Snooze for a day", Some("H"), Snooze),
+            action("Open on GitHub", Some("O"), OpenOnGitHub),
+            action("Copy link", None, CopyLink),
+            action("Show conversation", None, ShowConversation),
             action("Show files", None, ShowFiles),
+            action("Show commits", None, ShowCommits),
+            action("Show checks", None, ShowChecks),
             action("Next file", Some("]"), NextFile),
             action("Previous file", Some("["), PrevFile),
             action("Toggle viewed", Some("V"), ToggleViewed),
@@ -288,7 +296,7 @@ fn kbd(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
         .px(px(5.))
         .py(px(1.))
-        .rounded(px(3.))
+        .rounded(RADIUS_SM)
         .border_1()
         .border_color(theme.border)
         .text_small()
@@ -346,7 +354,7 @@ impl Render for Palette {
             .id("palette")
             .w(px(560.))
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(theme.border)
             .bg(theme.control)

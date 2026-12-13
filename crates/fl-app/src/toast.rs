@@ -13,7 +13,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px,
 };
 
-use crate::theme::{ActivePalette as _, TextScale as _};
+use crate::theme::{ActivePalette as _, RADIUS, TextScale as _};
 
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -78,7 +78,7 @@ impl RenderOnce for Toast {
             .test_support()
             .occlude()
             .w(px(380.))
-            .rounded(px(6.))
+            .rounded(RADIUS)
             .border_1()
             .border_color(p.border_strong)
             .bg(p.control)

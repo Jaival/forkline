@@ -7,6 +7,7 @@ use fl_db::queries::explore;
 use fl_types::{DataChanged, ExploreRow, PAGE_MAX};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -142,6 +143,10 @@ impl HasRows for ExploreView {
 
     fn open_ref(&self, row: &ExploreRow) -> Option<ViewRef> {
         Some(ViewRef::Repo { repo_id: row.repo_id })
+    }
+
+    fn menu(&self, row: &ExploreRow, menu: PopupMenu) -> PopupMenu {
+        rows::repo_menu(menu, &row.owner, &row.name, row.pinned)
     }
 }
 

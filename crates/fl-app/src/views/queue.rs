@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use fl_db::queries::{queue, repo, sync, views};
 use fl_types::{
-    Action, CheckState, DataChanged, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow,
+    Action, CheckState, DataChanged, IssueState, PAGE_MAX, PageReq, QueueGroup, QueueKind, QueueQuery, QueueRow,
     RowReason, SavedView,
 };
 use gpui_kit::assets::IconName;
@@ -16,23 +16,27 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use crate::motion::hover_bg;
 use crate::motion::DropdownMenu as _;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
     Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     actions, div, px, size,
 };
 use rusqlite::Connection;
 
+use super::reading::{
+    Approve, CopyLink, Done, EditAssignees, EditLabels, OpenOnGitHub, Reply, Snooze, ToggleState,
+};
+
 use crate::bench;
 use crate::drafts::Drafts;
 use crate::icons::{self, ListIcons, Mark};
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, GROUP_HEADER, PANE_HEADER, RADIUS, ROW_HEIGHT, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, GROUP_HEADER, PANE_HEADER, RADIUS, RADIUS_SM, ROW_HEIGHT, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::{OpenMergeBatch, OpenView, SaveLayout, SetViewRef};
 
@@ -79,9 +83,10 @@ fn done_failed_text(sent: usize, total: usize, error: &str) -> String {
     format!("Marked {sent} of {total} done. {failed} failed: {error}")
 }
 
-/// How long "Done all" waits before it sends, so Undo can take it back:
-/// GitHub has no way to restore a done notification.
-const UNDO_DONE: Duration = Duration::from_secs(6);
+/// How long "Done all" and Approve wait before they send, so Undo can take
+/// them back: GitHub has no way to restore a done notification, and a review
+/// notifies the author at once.
+pub(super) const UNDO_DONE: Duration = Duration::from_secs(6);
 
 struct Snapshot {
     rows: Vec<QueueRow>,
@@ -292,14 +297,24 @@ impl Queue {
         cx.notify();
     }
 
+    fn filtered(&self) -> bool {
+        !self.filter.trim().is_empty()
+    }
+
     /// What an empty list says.
     pub(super) fn empty_text(&self) -> &'static str {
         if self.syncing {
             "Still syncing\u{2026}"
-        } else if self.query.kind == QueueKind::Reviews && self.filter.trim().is_empty() {
-            "No review requests. PRs on your repos are on Home."
+        } else if self.filtered() {
+            "No items match this filter."
         } else {
-            "Nothing here"
+            match self.query.kind {
+                QueueKind::Inbox => "Inbox is empty",
+                QueueKind::Pulls => "No open pull requests",
+                QueueKind::Issues => "No issues",
+                QueueKind::Reviews => "No review requests. PRs on your repos are on Home.",
+                QueueKind::Home => "No open pull requests or issues",
+            }
         }
     }
 
@@ -680,7 +695,7 @@ impl Queue {
                         .xsmall()
                         .label(format!("Merge all green ({})", ids.len()))
                         // Not a fold of the group.
-                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             window.dispatch_action(Box::new(OpenMergeBatch(ids.clone())), cx);
@@ -708,11 +723,8 @@ impl Queue {
         let selected = self.selected == Some(row_ix);
         let mark = Mark::new(row.is_pr, row.state, row.draft);
         let style = ListIcons::get(cx);
+        let queue = cx.weak_entity();
 
-        let mut repo = row.repo.clone();
-        if let Some(number) = row.number {
-            repo.push_str(&format!(" #{number}"));
-        }
         let drafts = row.issue_id.filter(|_| row.is_pr).is_some_and(|id| Drafts::global(cx).read(cx).count(id) > 0);
         let check = row.checks.map(|state| match state {
             CheckState::Success => (IconName::Check, p.open.fg),
@@ -720,10 +732,14 @@ impl Queue {
             CheckState::Pending => (IconName::Clock, p.pending.fg),
         });
         let author = row.author.as_ref().map(|login| {
-            h_flex()
+            let who = h_flex()
+                .id(("queue-author", row_ix))
+                .test_support()
+                .flex_none()
+                .max_w(scaled(160.))
                 .gap(px(6.))
                 .items_center()
-                .min_w_0()
+                .child("\u{b7}")
                 .child(crate::rail::avatar(login, 14., p))
                 .child(div().truncate().child(login.clone()))
                 .when(row.bot, |d| {
@@ -731,13 +747,23 @@ impl Queue {
                         div()
                             .flex_none()
                             .px(px(4.))
-                            .rounded(px(3.))
+                            .rounded(RADIUS_SM)
                             .border_1()
                             .border_color(p.border_strong)
                             .text_label()
                             .child("bot"),
                     )
-                })
+                });
+            // The author gives way before the repo name does: when it does not
+            // fit whole, it wraps below the one visible line.
+            h_flex()
+                .flex_wrap()
+                .flex_shrink(1000.)
+                .min_w_0()
+                .h(scaled(16.))
+                .overflow_hidden()
+                .child(div().h_full())
+                .child(who)
         });
         let reason = row.reason.map(|reason| {
             let color = match reason {
@@ -768,6 +794,8 @@ impl Queue {
                             this.open(window, cx);
                         }
                     }))
+                    // Before the menu opens, so it is this row's menu.
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.select(Some(row_ix), cx)))
                     .map(|d| hover_bg(d, if selected { p.selected } else { p.hover.opacity(0.) }, (!selected).then_some(p.hover)))
                     .child(mark.icon(style).with_size(px(16.)).flex_none().text_color(mark.color(p).fg))
                     .child(
@@ -796,8 +824,21 @@ impl Queue {
                                     .text_color(p.text_muted)
                                     .overflow_hidden()
                                     .when(!row.repo.is_empty(), |d| d.child(crate::repo_color::dot(&row.repo, cx)))
-                                    .child(div().flex_none().font_family(mono).text_label().child(repo))
-                                    .when_some(author, |d, author| d.child("\u{b7}").child(author))
+                                    .when(!row.repo.is_empty(), |d| {
+                                        d.child(div().min_w_0().truncate().font_family(mono.clone()).text_label().child(row.repo.clone()))
+                                    })
+                                    .when_some(row.number, |d, number| {
+                                        d.child(
+                                            div()
+                                                .id(("queue-number", row_ix))
+                                                .test_support()
+                                                .flex_none()
+                                                .font_family(mono)
+                                                .text_label()
+                                                .child(format!("#{number}")),
+                                        )
+                                    })
+                                    .children(author)
                                     .when_some(check, |d, (icon, color)| {
                                         d.child(Icon::new(icon).with_size(px(12.)).flex_none().text_color(color))
                                     }),
@@ -820,7 +861,7 @@ impl Queue {
                                                 .id(("queue-drafts", row_ix))
                                                 .test_support()
                                                 .px(px(5.))
-                                                .rounded(px(3.))
+                                                .rounded(RADIUS_SM)
                                                 .border_1()
                                                 .border_dashed()
                                                 .border_color(p.pending.fg)
@@ -834,7 +875,11 @@ impl Queue {
                                 Some(reason) => d.child(reason),
                                 None => d.child(div().size(px(7.)).rounded_full().when(row.unread, |d| d.bg(p.accent))),
                             }),
-                    ),
+                    )
+                    .context_menu(move |menu, _, cx| match queue.upgrade() {
+                        Some(queue) => row_menu(&queue, menu, cx),
+                        None => menu,
+                    }),
             )
             // The row's padding (8 + 12) and half of its 16 px mark.
             .when(style == ListIcons::Graph, |d| d.child(icons::graph_line(28., up, down, p)))
@@ -855,11 +900,31 @@ impl Queue {
         let button = Button::new("queue-repo-filter").outline().small().dropdown_caret(true);
         let button = match self.query.repo_id {
             None => button.label(label),
-            Some(_) => button.child(
-                h_flex().gap(px(6.)).items_center().child(crate::repo_color::dot(&label, cx)).child(label),
-            ),
+            // The name without its owner, as in the sidebar, and not wider
+            // than the narrowest list has room for; the tooltip has it all.
+            Some(_) => {
+                let name = label.rsplit('/').next().unwrap_or(&label).to_owned();
+                button.tooltip(label.clone()).child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(crate::repo_color::dot(&label, cx))
+                        .child(div().max_w(px(120.)).truncate().child(name)),
+                )
+            }
         };
         button.dropdown_menu(repo_filter_menu(repos, queue))
+    }
+
+    /// Inbox: the header's "..." menu.
+    fn more_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let queue = cx.weak_entity();
+        Button::new("queue-more").ghost().small().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
+            let queue = queue.clone();
+            menu.item(PopupMenuItem::new("Mark done: merged and closed").on_click(move |_, _, cx| {
+                let _ = queue.update(cx, |q, cx| q.done_all(None, true, cx));
+            }))
+        })
     }
 
     /// The `/` row under the header, and the result line when a filter is set.
@@ -885,17 +950,23 @@ impl Queue {
                 h_flex()
                     .key_context("QueryBar")
                     .on_action(cx.listener(Self::escape_filter))
-                    .h(scaled(30.))
-                    .pl(px(12.))
-                    .pr(px(12.))
-                    .gap(px(6.))
+                    // The buttons move to a second line when the field would
+                    // get less than its minimum width beside them.
+                    .flex_wrap()
+                    .min_h(scaled(30.))
+                    .px(px(12.))
+                    .pb(px(3.))
+                    .gap_x(px(6.))
+                    .gap_y(px(3.))
                     .items_center()
                     // A field, not text: its own fill and border set it apart
                     // from the ghost buttons beside it.
                     .child(
                         h_flex()
+                            .id("queue-filter")
+                            .test_support()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(scaled(160.))
                             .h(scaled(24.))
                             .px(px(8.))
                             .gap(px(6.))
@@ -907,7 +978,7 @@ impl Queue {
                             .child(div().text_color(p.text_faint).child("/"))
                             .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).bordered(false))),
                     )
-                    .child(
+                    .child(h_flex().flex_none().gap(px(6.)).items_center().child(
                         Button::new("queue-grouped")
                             .ghost()
                             .small()
@@ -939,7 +1010,7 @@ impl Queue {
                                 let _ = queue.update(cx, |q, cx| q.set_filter_text("", window, cx));
                             }))
                         },
-                    )),
+                    ))),
             )
             .when(!self.filter.is_empty(), |d| {
                 d.child(
@@ -1055,25 +1126,22 @@ impl Render for Queue {
             .pr(px(12.))
             .gap(px(8.))
             .items_center()
+            // No control may draw over the reading pane.
+            .overflow_hidden()
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_pane_title()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )
             .when(counts_ready, |d| {
-                d.child(div().text_secondary().text_color(p.text_muted).child(total.to_string()))
+                d.child(div().flex_none().text_secondary().text_color(p.text_muted).child(total.to_string()))
             })
             .child(div().flex_1())
             .when(self.query.kind == QueueKind::Inbox, |d| {
-                d.child(
-                    Button::new("queue-done-closed")
-                        .ghost()
-                        .small()
-                        .label("Done: merged / closed")
-                        .tooltip("Mark done every notification whose issue or PR is merged or closed")
-                        .on_click(cx.listener(|this, _, _, cx| this.done_all(None, true, cx))),
-                )
+                d.child(self.more_menu(cx))
             })
             .when(self.query.kind != QueueKind::Home, |d| d.child(self.filter_button(cx)));
 
@@ -1101,7 +1169,19 @@ impl Render for Queue {
         });
 
         let body = if self.rows.is_empty() {
-            super::empty_state(&[self.empty_text()], cx).id("queue-empty").test_support().into_any_element()
+            super::empty_state(&[self.empty_text()], cx)
+                .when(self.filtered(), |d| {
+                    d.child(
+                        Button::new("queue-empty-clear")
+                            .outline()
+                            .small()
+                            .label("Clear filter")
+                            .on_click(cx.listener(|this, _, window, cx| this.set_filter_text("", window, cx))),
+                    )
+                })
+                .id("queue-empty")
+                .test_support()
+                .into_any_element()
         } else {
             let list = v_virtual_list(cx.entity(), "queue-list", self.sizes.clone(), |this, range, _, cx| {
                 if range.end + LOAD_AHEAD >= this.items.len() {
@@ -1156,6 +1236,44 @@ fn toggle_term(filter: &str, term: &str) -> String {
     } else {
         format!("{} {term}", filter.trim_end())
     }
+}
+
+/// The right-click menu of the selected row: the actions of the reading pane
+/// that apply to it.
+fn row_menu(queue: &Entity<Queue>, menu: PopupMenu, cx: &App) -> PopupMenu {
+    let this = queue.read(cx);
+    let Some(row) = this.selected.map(|ix| &this.rows[ix]) else { return menu };
+    let item = |label: &'static str, action: &dyn gpui_kit::Action| {
+        let (queue, key, action) = (queue.downgrade(), row.key.clone(), action.boxed_clone());
+        PopupMenuItem::new(label).action(action.boxed_clone()).on_click(move |_, window, cx| {
+            // Only while the row is still selected: a sync under the open
+            // menu can drop it and select its neighbour.
+            let on_show = queue.read_with(cx, |q, _| q.selected.is_some_and(|ix| q.rows[ix].key == key));
+            if on_show.unwrap_or(false) {
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+        })
+    };
+    let cached = row.issue_id.is_some();
+    let toggle = match row.state {
+        Some(IssueState::Open) => Some("Close"),
+        Some(IssueState::Closed) => Some("Reopen"),
+        _ => None,
+    };
+    menu.when(cached, |m| m.item(item("Open in new tab", &OpenSelected)))
+        .item(item("Open on GitHub", &OpenOnGitHub))
+        .item(item("Copy link", &CopyLink))
+        .when(cached, |m| {
+            m.separator()
+                .when(row.is_pr && row.state == Some(IssueState::Open), |m| m.item(item("Approve", &Approve)))
+                .item(item("Reply", &Reply))
+                .item(item("Labels\u{2026}", &EditLabels))
+                .item(item("Assignees\u{2026}", &EditAssignees))
+                .when_some(toggle, |m, label| m.item(item(label, &ToggleState)))
+        })
+        .when(this.query.kind == QueueKind::Inbox, |m| {
+            m.separator().item(item("Done", &Done)).item(item("Snooze", &Snooze))
+        })
 }
 
 /// The queue's repo filter: "All repos", then each pinned repo with its dot.
