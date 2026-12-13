@@ -1,5 +1,5 @@
-//! Paged, selectable rows behind the flat lists of step 7 (Repositories,
-//! Starred, Explore, Search, Home).
+//! Paged, selectable rows behind every list: the flat ones (Repositories,
+//! Starred, Explore, Search) and the grouped `Queue`.
 //!
 //! A view keeps a [`Rows`] and implements [`HasRows`]. A flat list also
 //! implements [`FlatList`]: [`list_keys`] wires
@@ -125,21 +125,34 @@ impl<T: Send + 'static> Rows<T> {
 
     /// Read the first page on this thread, so the first frame has rows.
     pub fn load_now(&mut self, cx: &App) {
-        let fetch = self.fetch.clone();
-        let req = PageReq { offset: 0, limit: self.page_size };
-        match Store::global(cx).read(cx).db().read(|c| fetch(c, req)) {
-            Ok(page) => {
-                self.items = page.items;
-                self.next = page.next;
-                self.failed = false;
-            }
-            Err(_) => self.failed = true,
-        }
-        self.loaded = true;
+        self.load_now_with(cx, |_| Ok(()));
     }
 
-    /// Show the rows of `fetch` instead, read on this thread; no selection.
-    pub fn show_now(&mut self, fetch: Fetch<T>, cx: &App) {
+    /// [`Rows::load_now`] that also reads `extra`, on the same connection:
+    /// another one has a cold cache. `None` when the read failed.
+    pub fn load_now_with<X>(
+        &mut self,
+        cx: &App,
+        extra: impl FnOnce(&Connection) -> rusqlite::Result<X>,
+    ) -> Option<X> {
+        let req = PageReq { offset: 0, limit: self.page_size };
+        let read = Store::global(cx).read(cx).db().read(|c| Ok(((self.fetch)(c, req)?, extra(c)?)));
+        self.loaded = true;
+        self.failed = read.is_err();
+        let (page, extra) = read.ok()?;
+        self.items = page.items;
+        self.next = page.next;
+        Some(extra)
+    }
+
+    /// Show the rows of `fetch` instead, read on this thread with `extra`
+    /// (see [`Rows::load_now_with`]); no selection.
+    pub fn show_now<X>(
+        &mut self,
+        fetch: Fetch<T>,
+        cx: &App,
+        extra: impl FnOnce(&Connection) -> rusqlite::Result<X>,
+    ) -> Option<X> {
         self.fetch = fetch;
         // Reads in flight are for the old rows.
         self.generation += 1;
@@ -147,7 +160,7 @@ impl<T: Send + 'static> Rows<T> {
         self.selected = None;
         self.items.clear();
         self.next = None;
-        self.load_now(cx);
+        self.load_now_with(cx, extra)
     }
 
     /// Changes whenever the rows are read from the start again: a read tied

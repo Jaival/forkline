@@ -162,7 +162,7 @@ impl Queue {
     pub fn new(query: QueueQuery, title: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Read synchronously: the first frame must have rows.
         let mut rows = Rows::new(fetch(query, String::new()), PAGE_MAX, |a: &QueueRow, b| a.key == b.key);
-        rows.load_now(cx);
+        let first_totals = rows.load_now_with(cx, |c| totals(c, &query, ""));
         let db = Store::global(cx).read(cx).db().clone();
         let repos = db
             .read(repo::pinned)
@@ -215,22 +215,18 @@ impl Queue {
             _input: input_subscription,
             _drafts: cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()),
         };
-        this.read_totals_now(cx);
+        this.set_totals(first_totals);
         this.rebuild();
         this
     }
 
-    fn set_totals(&mut self, totals: Totals) {
-        self.counts = totals.counts;
-        self.counts_ready = true;
-        self.syncing = totals.syncing;
-        self.green = totals.green;
-    }
-
-    fn read_totals_now(&mut self, cx: &App) {
-        self.counts_ready = false;
-        if let Ok(totals) = Store::global(cx).read(cx).db().read(|c| totals(c, &self.query, &self.filter)) {
-            self.set_totals(totals);
+    /// `None`: the read failed, so there are no counts to show.
+    fn set_totals(&mut self, totals: Option<Totals>) {
+        self.counts_ready = totals.is_some();
+        if let Some(totals) = totals {
+            self.counts = totals.counts;
+            self.syncing = totals.syncing;
+            self.green = totals.green;
         }
     }
 
@@ -420,9 +416,9 @@ impl Queue {
 
     fn set_repo(&mut self, repo_id: Option<i64>, cx: &mut Context<Self>) {
         self.query.repo_id = repo_id;
-        self.rows.show_now(fetch(self.query, self.filter.clone()), cx);
+        let totals = self.rows.show_now(fetch(self.query, self.filter.clone()), cx, |c| totals(c, &self.query, &self.filter));
         self.counts = Vec::new();
-        self.read_totals_now(cx);
+        self.set_totals(totals);
         self.rebuild();
         self.tell_selected(cx);
         cx.notify();
@@ -527,7 +523,7 @@ impl Queue {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let (query, filter) = (self.query, self.filter.clone());
-        self.rows.reload_with(cx, move |c| totals(c, &query, &filter), |this, totals, _| this.set_totals(totals));
+        self.rows.reload_with(cx, move |c| totals(c, &query, &filter), |this, totals, _| this.set_totals(Some(totals)));
     }
 
     #[cfg(test)]
