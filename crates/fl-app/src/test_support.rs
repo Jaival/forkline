@@ -1,6 +1,6 @@
 //! Shared setup for UI tests: a workspace window over a temp database.
 
-use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, TestAppContext, WindowBounds, WindowOptions, px, size};
 
 use gpui_kit::test::TestWindowExt as _;
 
@@ -76,6 +76,14 @@ pub fn wait_for(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppC
     }
 }
 
+/// Open the workspace over `sql` on its default tab and draw a frame.
+pub fn start(cx: &mut TestAppContext, dir: &std::path::Path, sql: &str) -> (AnyWindowHandle, Entity<Workspace>) {
+    let (handle, ws) = open_seeded(cx, dir, sql);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    (handle, ws)
+}
+
 /// Open the workspace over `sql`, open `view` and draw a frame.
 pub fn start_on(
     cx: &mut TestAppContext,
@@ -110,6 +118,38 @@ pub fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// Press `key` and draw a frame; background reads stay pending.
+pub fn press_now(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.press(key, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+/// Click `id`, draw a frame, and let background reads finish.
+pub fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update_window(handle, |_, window, cx| {
+        window.click(id, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// Draw a frame, click `id` and draw again; background reads stay pending.
+pub fn click_now(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
 }
 
 /// Type `text` into the focused input.

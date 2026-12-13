@@ -9,7 +9,7 @@ starting, honor its STOP conditions, and update your row when done.
 
 | Plan | Title | Priority | Effort | Depends on | Status |
 |------|-------|----------|--------|------------|--------|
-| 001 | [fl-app UI tests use one set of helpers](001-shared-ui-test-helpers.md) | P1 | S | — | TODO |
+| 001 | [fl-app UI tests use one set of helpers](001-shared-ui-test-helpers.md) | P1 | S | — | DONE (first commit of G5 step 4, 2026-12-13; `click` in `signin` and `merge_batch` tests stays local: no shared match) |
 | 002 | [Queue shows read failures and uses the shared list helpers](002-queue-uses-shared-list-helpers.md) | P1 | S | 001 | REJECTED (folded into G5 step 4 as its first commit, 2026-12-10) |
 | 004 | [Files tab drops out-of-date thread reads](004-files-tab-thread-reload-guard.md) | P1 | S | — | TODO |
 | 003 | [One list of data-changed scopes](003-data-changed-scope-constants.md) | P2 | S | — | REJECTED (superseded by G5 step 3: scope enum + subscribe helper, 2026-12-10) |

@@ -4,7 +4,7 @@ use fl_types::{CheckState, IssueState, ReviewEvent};
 use rusqlite::Connection;
 
 use super::*;
-use crate::test_support::open_seeded;
+use crate::test_support::{active, click_now, open_seeded, press_now};
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
 use crate::views::queue::{Queue, UNDO_DONE};
@@ -37,36 +37,18 @@ pub(super) const SEED: &str = "
       ('106',2,'PullRequest',5,'t','subscribed',1,0,5);";
 
 pub(super) fn start(cx: &mut TestAppContext, dir: &std::path::Path) -> (AnyWindowHandle, Entity<Workspace>) {
-    let (handle, ws) = open_seeded(cx, dir, SEED);
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-    (handle, ws)
-}
-
-pub(super) fn list(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) -> Entity<ListView> {
-    cx.update_window(handle, |_, window, cx| {
-        ws.read(cx).active_view(window, cx).unwrap().downcast::<ListView>().ok().unwrap()
-    })
-    .unwrap()
+    crate::test_support::start(cx, dir, SEED)
 }
 
 pub(super) fn panes(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) -> (Entity<Queue>, Entity<ReadingPane>) {
-    let list = list(cx, handle, ws);
+    let list = active::<ListView>(cx, handle, ws);
     cx.read(|cx| (list.read(cx).queue.clone(), list.read(cx).reading.clone()))
-}
-
-pub(super) fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.press(key, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
 }
 
 /// Press `j` until the queue selects `key`.
 pub(super) fn select(cx: &mut TestAppContext, handle: AnyWindowHandle, queue: &Entity<Queue>, key: &str) {
     for _ in 0..10 {
-        press(cx, handle, "j");
+        press_now(cx, handle, "j");
         if cx.read(|cx| queue.read(cx).selected_key() == Some(key)) {
             return;
         }
@@ -201,8 +183,8 @@ fn nothing_is_marked_at_launch(cx: &mut TestAppContext) {
 fn enter_on_a_pull_request_opens_a_reading_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
-    press(cx, handle, "j");
-    press(cx, handle, "enter");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "enter");
     let reading = active_pane(cx, handle, &ws);
     wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
     assert_eq!(detail_id(cx, &reading), Some(3));
@@ -212,9 +194,9 @@ fn enter_on_a_pull_request_opens_a_reading_tab(cx: &mut TestAppContext) {
 fn enter_on_an_issue_opens_a_reading_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
-    press(cx, handle, "j");
-    press(cx, handle, "j");
-    press(cx, handle, "enter");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "enter");
     let reading = active_pane(cx, handle, &ws);
     wait_for(cx, "issue detail", |cx| comment_count(cx, &reading).is_some());
     assert_eq!(detail_id(cx, &reading), Some(1));
@@ -264,8 +246,8 @@ fn the_last_selection_wins_over_a_read_in_flight(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, reading) = panes(cx, handle, &ws);
-    press(cx, handle, "j");
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "j");
     wait_for(cx, "detail of the second row", |cx| detail_id(cx, &reading) == Some(1));
     cx.run_until_parked();
     assert_eq!(detail_id(cx, &reading), Some(1));
@@ -351,9 +333,9 @@ fn a_approves_the_pull_request(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     show(cx, handle, &ws, "101", 3);
-    press(cx, handle, "a");
+    press_now(cx, handle, "a");
     // A second `a` in the undo time does not approve twice.
-    press(cx, handle, "a");
+    press_now(cx, handle, "a");
     cx.run_until_parked();
     assert!(payloads(cx, "submit_review").is_empty(), "waits for Undo");
     assert_eq!((count(cx, handle, "action-approve"), count(cx, handle, "action-approve-undo")), (0, 1));
@@ -373,11 +355,11 @@ fn undo_takes_an_approve_back(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     show(cx, handle, &ws, "101", 3);
-    press(cx, handle, "a");
-    click(cx, handle, "action-approve-undo");
+    press_now(cx, handle, "a");
+    click_now(cx, handle, "action-approve-undo");
     assert_eq!(count(cx, handle, "action-approve"), 1);
     cx.executor().advance_clock(UNDO_DONE);
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
     assert!(payloads(cx, "submit_review").is_empty());
 }
 
@@ -386,8 +368,8 @@ fn the_next_row_sends_a_waiting_approve_once_for_the_first_pr(cx: &mut TestAppCo
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     show(cx, handle, &ws, "101", 3);
-    press(cx, handle, "a");
-    press(cx, handle, "j");
+    press_now(cx, handle, "a");
+    press_now(cx, handle, "j");
     wait_for(cx, "approve queued", |cx| !payloads(cx, "submit_review").is_empty());
     cx.executor().advance_clock(UNDO_DONE);
     cx.run_until_parked();
@@ -400,14 +382,14 @@ fn the_next_row_sends_a_waiting_approve_once_for_the_first_pr(cx: &mut TestAppCo
 fn closing_the_tab_or_the_app_sends_a_waiting_approve(cx: &mut TestAppContext) {
     for quit in [false, true] {
         let (handle, _, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-        press(cx, handle, "a");
+        press_now(cx, handle, "a");
         assert!(payloads(cx, "submit_review").is_empty());
         if quit {
             // As `main` does when its last window closes.
             cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
             cx.quit();
         } else {
-            press(cx, handle, "ctrl-w");
+            press_now(cx, handle, "ctrl-w");
         }
         // No wait: it is in the database before the app can exit.
         assert_eq!(payloads(cx, "submit_review").len(), 1, "quit {quit}");
@@ -419,7 +401,7 @@ fn a_merge_goes_out_after_a_waiting_approve(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, reading) = show(cx, handle, &ws, "101", 3);
-    press(cx, handle, "a");
+    press_now(cx, handle, "a");
     reading.update(cx, |pane, cx| {
         pane.pick_merge(MergeMethod::Squash, cx);
         pane.confirm_merge(cx);
@@ -476,7 +458,7 @@ fn a_on_an_issue_queues_nothing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     show(cx, handle, &ws, "102", 1);
-    press(cx, handle, "a");
+    press_now(cx, handle, "a");
     cx.run_until_parked();
     assert!(!kinds(cx).contains(&"submit_review".to_owned()), "{:?}", kinds(cx));
 }
@@ -486,11 +468,11 @@ fn r_opens_a_reply_and_ctrl_enter_sends_it(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (queue, reading) = show(cx, handle, &ws, "101", 3);
-    press(cx, handle, "r");
+    press_now(cx, handle, "r");
     assert!(reply_open(cx, &reading));
     // The action keys type text in the box; they do not act.
     cx.update_window(handle, |_, window, cx| window.input("lgtm, ahead", cx)).unwrap();
-    press(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "ctrl-enter");
     assert!(!reply_open(cx, &reading));
     wait_for(cx, "comment queued", |cx| kinds(cx).contains(&"comment".to_owned()));
     let kinds = kinds(cx);
@@ -498,7 +480,7 @@ fn r_opens_a_reply_and_ctrl_enter_sends_it(cx: &mut TestAppContext) {
     let comment = actions(cx).into_iter().find(|(kind, _)| kind == "comment").unwrap().1;
     assert!(comment.contains("lgtm, ahead"), "payload: {comment}");
     // Focus is back on the queue: `j` moves the selection again.
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
     cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
 }
 
@@ -507,9 +489,9 @@ fn escape_closes_the_reply_without_sending(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, reading) = show(cx, handle, &ws, "102", 1);
-    press(cx, handle, "r");
+    press_now(cx, handle, "r");
     cx.update_window(handle, |_, window, cx| window.input("draft", cx)).unwrap();
-    press(cx, handle, "escape");
+    press_now(cx, handle, "escape");
     cx.run_until_parked();
     assert!(!reply_open(cx, &reading));
     assert!(!kinds(cx).contains(&"comment".to_owned()), "{:?}", kinds(cx));
@@ -520,7 +502,7 @@ fn e_marks_the_row_done_and_selects_the_next(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (queue, reading) = show(cx, handle, &ws, "102", 1);
-    press(cx, handle, "e");
+    press_now(cx, handle, "e");
     wait_for(cx, "row gone", |cx| cx.read(|cx| !queue.read(cx).keys().contains(&"102")));
     assert!(notification::<Option<i64>>(cx, "102", "done_at").is_some());
     // Done goes to GitHub too, for this thread.
@@ -539,7 +521,7 @@ fn h_snoozes_the_row_for_a_day(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (queue, _) = show(cx, handle, &ws, "102", 1);
-    press(cx, handle, "h");
+    press_now(cx, handle, "h");
     wait_for(cx, "row gone", |cx| cx.read(|cx| !queue.read(cx).keys().contains(&"102")));
     let until: i64 = notification::<Option<i64>>(cx, "102", "snoozed_until").unwrap();
     let left = until - fl_sync::now();
@@ -556,8 +538,8 @@ fn done_and_snooze_need_an_inbox_row(cx: &mut TestAppContext) {
     .unwrap();
     let reading = active_pane(cx, handle, &ws);
     wait_for(cx, "issue detail", |cx| detail_id(cx, &reading) == Some(1));
-    press(cx, handle, "e");
-    press(cx, handle, "h");
+    press_now(cx, handle, "e");
+    press_now(cx, handle, "h");
     cx.run_until_parked();
     let marked: i64 = read_db(cx, |c| {
         c.query_row("SELECT COUNT(*) FROM notifications WHERE done_at IS NOT NULL OR snoozed_until IS NOT NULL", [], |r| r.get(0))
@@ -590,7 +572,7 @@ fn shown_state(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> Option
 #[gpui_kit::test]
 fn x_closes_then_reopens_the_item(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Issue { id: 1 }, 1);
-    press(cx, handle, "x");
+    press_now(cx, handle, "x");
     // Applied at once; the pane reloads on `issues` and offers Reopen.
     wait_for(cx, "closed", |cx| shown_state(cx, &reading) == Some(IssueState::Closed));
     assert_eq!(issue_state(cx, 1), "closed");
@@ -599,7 +581,7 @@ fn x_closes_then_reopens_the_item(cx: &mut TestAppContext) {
         window.find_all("action-reopen").len()
     });
     assert_eq!(shown.unwrap(), 1);
-    press(cx, handle, "x");
+    press_now(cx, handle, "x");
     wait_for(cx, "open", |cx| shown_state(cx, &reading) == Some(IssueState::Open));
     assert_eq!(issue_state(cx, 1), "open");
     let states: Vec<String> =
@@ -677,21 +659,12 @@ fn count(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) -> 
     .unwrap()
 }
 
-fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(id, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-}
-
 #[gpui_kit::test]
 fn request_changes_sends_the_body_as_a_review(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-    press(cx, handle, "r");
+    press_now(cx, handle, "r");
     cx.update_window(handle, |_, window, cx| window.input("please split this", cx)).unwrap();
-    click(cx, handle, "review-request-changes");
+    click_now(cx, handle, "review-request-changes");
     assert!(!reply_open(cx, &reading));
     wait_for(cx, "review queued", |cx| kinds(cx).contains(&"submit_review".to_owned()));
     let review = actions(cx).into_iter().find(|(kind, _)| kind == "submit_review").unwrap().1;
@@ -704,9 +677,9 @@ fn request_changes_sends_the_body_as_a_review(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn approve_from_the_composer_keeps_the_body(cx: &mut TestAppContext) {
     let (handle, _, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-    press(cx, handle, "r");
+    press_now(cx, handle, "r");
     cx.update_window(handle, |_, window, cx| window.input("nice work", cx)).unwrap();
-    click(cx, handle, "review-approve");
+    click_now(cx, handle, "review-approve");
     wait_for(cx, "review queued", |cx| kinds(cx).contains(&"submit_review".to_owned()));
     let review = actions(cx).into_iter().find(|(kind, _)| kind == "submit_review").unwrap().1;
     assert!(review.contains("APPROVE") && review.contains("nice work"), "payload: {review}");
@@ -715,7 +688,7 @@ fn approve_from_the_composer_keeps_the_body(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn request_changes_needs_a_body(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-    press(cx, handle, "r");
+    press_now(cx, handle, "r");
     cx.update_window(handle, |_, window, cx| {
         reading.update(cx, |pane, cx| pane.send_review(ReviewEvent::RequestChanges, window, cx));
     })
@@ -728,7 +701,7 @@ fn request_changes_needs_a_body(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_issue_reply_has_no_review_buttons(cx: &mut TestAppContext) {
     let (handle, _, _dir) = open_item(cx, ViewRef::Issue { id: 1 }, 1);
-    press(cx, handle, "r");
+    press_now(cx, handle, "r");
     assert_eq!(count(cx, handle, "reply-send"), 1);
     assert_eq!(count(cx, handle, "review-approve"), 0);
     assert_eq!(count(cx, handle, "review-request-changes"), 0);
@@ -745,26 +718,26 @@ fn o_opens_the_item_on_github_and_copy_link_copies_its_url(cx: &mut TestAppConte
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (queue, _) = show(cx, handle, &ws, "101", 3);
-    press(cx, handle, "o");
+    press_now(cx, handle, "o");
     assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b/pull/1"));
     cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(CopyLink), cx)).unwrap();
     cx.run_until_parked();
     assert_eq!(copied(cx).as_deref(), Some("https://github.com/o/b/pull/1"));
     // An issue, then a release: a row without an item links to its repo.
     select(cx, handle, &queue, "102");
-    press(cx, handle, "o");
+    press_now(cx, handle, "o");
     assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/a/issues/1"));
     select(cx, handle, &queue, "105");
-    press(cx, handle, "o");
+    press_now(cx, handle, "o");
     assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b"));
 }
 
 #[gpui_kit::test]
 fn the_header_copies_the_branch_and_a_check_row_opens_its_page(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-    click(cx, handle, "head-branch");
+    click_now(cx, handle, "head-branch");
     assert_eq!(copied(cx).as_deref(), Some("topic"));
-    click(cx, handle, "open-on-github");
+    click_now(cx, handle, "open-on-github");
     assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/b/pull/1"));
 
     reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Checks, cx));
@@ -819,7 +792,7 @@ fn the_row_menu_acts_on_the_clicked_row(cx: &mut TestAppContext) {
     assert!(sent[0].contains("\"issue_id\":1") && sent[0].contains("closed"), "{sent:?}");
     assert_eq!(issue_state(cx, 3), "open");
     // Focus is back on the queue.
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
     cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("103")));
 }
 
@@ -884,7 +857,7 @@ fn click_pick(cx: &mut TestAppContext, handle: AnyWindowHandle, id: usize) {
 fn l_opens_the_labels_of_the_repo_and_a_click_sends_the_set(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Issue { id: 1 }, 1);
     crate::test_support::write(cx, LABELS, Scope::default());
-    press(cx, handle, "l");
+    press_now(cx, handle, "l");
     assert_eq!(picker_kind(cx, &reading), Some(pickers::PickerKind::Labels));
     wait_for(cx, "choices", |cx| choices_loaded(cx, &reading));
     // The labels of this repo only.
@@ -912,14 +885,14 @@ fn l_opens_the_labels_of_the_repo_and_a_click_sends_the_set(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn the_assignee_search_and_enter_pick_the_first_match(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Issue { id: 1 }, 1);
-    click(cx, handle, "action-assignees");
+    click_now(cx, handle, "action-assignees");
     assert_eq!(picker_kind(cx, &reading), Some(pickers::PickerKind::Assignees));
     wait_for(cx, "choices", |cx| choices_loaded(cx, &reading));
     // Keys type into the search box; `l` does not act.
     cx.update_window(handle, |_, window, cx| window.input("BO", cx)).unwrap();
     let ids: Vec<i64> = cx.read(|cx| reading.read(cx).visible_choices(cx).iter().map(|c| c.id).collect());
     assert_eq!(ids, [2]);
-    press(cx, handle, "enter");
+    press_now(cx, handle, "enter");
     wait_for(cx, "assignees queued", |cx| !payloads(cx, "set_assignees").is_empty());
     assert!(payloads(cx, "set_assignees")[0].contains("[2]"), "{:?}", payloads(cx, "set_assignees"));
     wait_for(cx, "assigned", |cx| cx.read(|cx| reading.read(cx).assignees.iter().any(|u| u.login == "bob")));
@@ -930,15 +903,15 @@ fn escape_closes_the_picker_and_another_item_drops_it(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (queue, reading) = show(cx, handle, &ws, "101", 3);
-    press(cx, handle, "l");
+    press_now(cx, handle, "l");
     assert!(picker_kind(cx, &reading).is_some());
-    press(cx, handle, "escape");
+    press_now(cx, handle, "escape");
     assert!(picker_kind(cx, &reading).is_none());
     // Focus is back on the queue.
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
     cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
     wait_for(cx, "issue", |cx| detail_id(cx, &reading) == Some(1));
-    press(cx, handle, "l");
+    press_now(cx, handle, "l");
     assert!(picker_kind(cx, &reading).is_some());
     reading.update(cx, |pane, cx| pane.set_item(None, cx));
     assert!(picker_kind(cx, &reading).is_none());
@@ -980,19 +953,19 @@ fn the_merge_button_offers_the_method_last_sent_in_the_repo(cx: &mut TestAppCont
     // First merge in the repo: a merge commit.
     let reading = open_pr_in(cx, handle, &ws, 3);
     cx.read(|cx| assert_eq!(reading.read(cx).merge_method, fl_types::MergeMethod::Merge));
-    click(cx, handle, "action-merge");
+    click_now(cx, handle, "action-merge");
     cx.read(|cx| assert_eq!(reading.read(cx).merge_confirm, Some(fl_types::MergeMethod::Merge)));
-    click(cx, handle, "action-merge-cancel");
+    click_now(cx, handle, "action-merge-cancel");
     // Another method from the menu; saved when sent, before GitHub answers.
     reading.update(cx, |pane, cx| pane.pick_merge(fl_types::MergeMethod::Squash, cx));
-    click(cx, handle, "action-merge-confirm");
+    click_now(cx, handle, "action-merge-confirm");
     wait_for(cx, "method saved", |cx| saved_method(cx, 2).as_deref() == Some("squash"));
     assert!(actions(cx).into_iter().any(|(k, p)| k == "merge" && p.contains("squash")));
 
     // The next PR in that repo offers squash; a PR in another repo does not.
     let next = open_pr_in(cx, handle, &ws, 7);
     cx.read(|cx| assert_eq!(next.read(cx).merge_method, fl_types::MergeMethod::Squash));
-    click(cx, handle, "action-merge");
+    click_now(cx, handle, "action-merge");
     cx.read(|cx| assert_eq!(next.read(cx).merge_confirm, Some(fl_types::MergeMethod::Squash)));
     let other = open_pr_in(cx, handle, &ws, 8);
     cx.read(|cx| assert_eq!(other.read(cx).merge_method, fl_types::MergeMethod::Merge));

@@ -2,7 +2,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, Focusable as _, TestAppContext};
 
 use super::*;
-use crate::test_support::open_seeded;
+use crate::test_support::{active, press_now, start, tabs, type_text};
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
 use crate::workspace::Workspace;
@@ -41,40 +41,13 @@ fn row(key: &str, group: QueueGroup) -> QueueRow {
     }
 }
 
-/// Open the workspace over `sql`, with the first frame drawn.
-fn start(cx: &mut TestAppContext, dir: &std::path::Path, sql: &str) -> (AnyWindowHandle, Entity<Workspace>) {
-    let (handle, ws) = open_seeded(cx, dir, sql);
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-    (handle, ws)
-}
-
-fn list(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) -> Entity<ListView> {
-    cx.update_window(handle, |_, window, cx| {
-        ws.read(cx).active_view(window, cx).unwrap().downcast::<ListView>().ok().unwrap()
-    })
-    .unwrap()
-}
-
 fn queue_of(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) -> Entity<Queue> {
-    let list = list(cx, handle, ws);
+    let list = active::<ListView>(cx, handle, ws);
     cx.read(|cx| list.read(cx).queue.clone())
-}
-
-fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.press(key, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
 }
 
 fn selected(cx: &mut TestAppContext, queue: &Entity<Queue>) -> Option<String> {
     cx.read(|cx| queue.read(cx).selected_key().map(str::to_owned))
-}
-
-fn tabs(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
-    cx.read(|cx| ws.read(cx).tab_groups(cx).into_iter().next().unwrap())
 }
 
 /// With real font metrics, every control of the Inbox header and filter row,
@@ -310,16 +283,16 @@ fn j_and_k_move_the_selection(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
     assert_eq!(selected(cx, &queue), None);
-    press(cx, handle, "j");
-    press(cx, handle, "j");
-    press(cx, handle, "k");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "k");
     assert_eq!(selected(cx, &queue).as_deref(), Some("rev"));
-    press(cx, handle, "k");
+    press_now(cx, handle, "k");
     assert_eq!(selected(cx, &queue).as_deref(), Some("rev"));
     // `rev` ends the first group; `men1` starts the next.
-    press(cx, handle, "down");
+    press_now(cx, handle, "down");
     assert_eq!(selected(cx, &queue).as_deref(), Some("men1"));
-    press(cx, handle, "up");
+    press_now(cx, handle, "up");
     assert_eq!(selected(cx, &queue).as_deref(), Some("rev"));
 }
 
@@ -328,7 +301,7 @@ fn k_with_no_selection_selects_the_first_row(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
-    press(cx, handle, "k");
+    press_now(cx, handle, "k");
     assert_eq!(selected(cx, &queue).as_deref(), Some("rev"));
 }
 
@@ -336,8 +309,8 @@ fn k_with_no_selection_selects_the_first_row(cx: &mut TestAppContext) {
 fn enter_opens_a_pull_request(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
-    press(cx, handle, "j");
-    press(cx, handle, "enter");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "enter");
     cx.run_until_parked();
     assert_eq!(tabs(cx, &ws), ["Inbox", "*#1 a pull request"]);
 }
@@ -346,9 +319,9 @@ fn enter_opens_a_pull_request(cx: &mut TestAppContext) {
 fn enter_opens_an_issue(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
-    press(cx, handle, "j");
-    press(cx, handle, "j");
-    press(cx, handle, "enter");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "enter");
     cx.run_until_parked();
     assert_eq!(tabs(cx, &ws), ["Inbox", "*#1 an issue"]);
 }
@@ -358,9 +331,9 @@ fn enter_on_a_row_without_an_item_does_nothing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     for _ in 0..5 {
-        press(cx, handle, "j");
+        press_now(cx, handle, "j");
     }
-    press(cx, handle, "enter");
+    press_now(cx, handle, "enter");
     cx.run_until_parked();
     assert_eq!(tabs(cx, &ws), ["*Inbox"]);
 }
@@ -385,11 +358,11 @@ fn click_selects_and_double_click_opens(cx: &mut TestAppContext) {
 fn selection_shows_in_the_reading_pane(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
-    let list = list(cx, handle, &ws);
+    let list = active::<ListView>(cx, handle, &ws);
     let reading = cx.read(|cx| list.read(cx).reading.clone());
     cx.read(|cx| assert!(reading.read(cx).item.is_none()));
-    press(cx, handle, "j");
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "j");
     cx.read(|cx| assert_eq!(reading.read(cx).item.as_ref().map(|r| r.key.as_str()), Some("men1")));
 }
 
@@ -422,8 +395,8 @@ fn reload_keeps_the_selection_by_key(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
-    press(cx, handle, "j");
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "j");
     assert_eq!(selected(cx, &queue).as_deref(), Some("men1"));
     cx.update(|cx| {
         Store::global(cx)
@@ -451,7 +424,7 @@ fn repo_filter_keeps_that_repos_rows(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
     queue.update(cx, |q, cx| q.set_repo(Some(1), cx));
     cx.read(|cx| {
         assert_eq!(queue.read(cx).keys(), ["men1", "men2", "sub"]);
@@ -491,15 +464,6 @@ fn index(cx: &mut TestAppContext) {
     });
 }
 
-fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.input(text, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-}
-
 /// `(input focused, queue focused)`.
 fn focus_of(cx: &mut TestAppContext, handle: AnyWindowHandle, queue: &Entity<Queue>) -> (bool, bool) {
     cx.update_window(handle, |_, window, cx| {
@@ -519,7 +483,7 @@ fn slash_focuses_the_query_bar(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
     focus_queue(cx, handle, &queue);
-    press(cx, handle, "/");
+    press_now(cx, handle, "/");
     assert_eq!(focus_of(cx, handle, &queue), (true, false));
     // Typing `j` goes to the input, not to the list.
     type_text(cx, handle, "j");
@@ -533,9 +497,9 @@ fn typing_filters_the_rows_and_clears_the_selection(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), SEED);
     index(cx);
     let queue = queue_of(cx, handle, &ws);
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
     assert_eq!(selected(cx, &queue).as_deref(), Some("rev"));
-    press(cx, handle, "/");
+    press_now(cx, handle, "/");
     type_text(cx, handle, "pull");
     cx.read(|cx| assert_eq!(queue.read(cx).keys(), ["rev"]));
     assert_eq!(selected(cx, &queue), None);
@@ -544,8 +508,8 @@ fn typing_filters_the_rows_and_clears_the_selection(cx: &mut TestAppContext) {
         assert!(queue.read(cx).filter_ms.is_some());
     });
     // The first `j` after the filter selects the first filtered row.
-    press(cx, handle, "enter");
-    press(cx, handle, "j");
+    press_now(cx, handle, "enter");
+    press_now(cx, handle, "j");
     assert_eq!(selected(cx, &queue).as_deref(), Some("rev"));
 }
 
@@ -555,10 +519,10 @@ fn escape_clears_the_filter_and_returns_the_focus(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), SEED);
     index(cx);
     let queue = queue_of(cx, handle, &ws);
-    press(cx, handle, "/");
+    press_now(cx, handle, "/");
     type_text(cx, handle, "pull");
     cx.read(|cx| assert_eq!(queue.read(cx).keys(), ["rev"]));
-    press(cx, handle, "escape");
+    press_now(cx, handle, "escape");
     cx.run_until_parked();
     assert_eq!(focus_of(cx, handle, &queue), (false, true));
     cx.read(|cx| {
@@ -566,7 +530,7 @@ fn escape_clears_the_filter_and_returns_the_focus(cx: &mut TestAppContext) {
         assert_eq!(queue.read(cx).input().read(cx).value(), "");
         assert_eq!(queue.read(cx).keys(), ["rev", "men1", "men2", "sub", "rel"]);
     });
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
     assert_eq!(selected(cx, &queue).as_deref(), Some("rev"));
 }
 
@@ -576,16 +540,16 @@ fn enter_keeps_the_filter_and_returns_the_focus(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), SEED);
     index(cx);
     let queue = queue_of(cx, handle, &ws);
-    press(cx, handle, "/");
+    press_now(cx, handle, "/");
     type_text(cx, handle, "issue");
-    press(cx, handle, "enter");
+    press_now(cx, handle, "enter");
     cx.run_until_parked();
     assert_eq!(focus_of(cx, handle, &queue), (false, true));
     cx.read(|cx| {
         assert_eq!(queue.read(cx).filter(), "issue");
         assert_eq!(queue.read(cx).keys(), ["men1", "men2", "sub"]);
     });
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
     assert_eq!(selected(cx, &queue).as_deref(), Some("men1"));
     // The key `enter` of the list did not run: no tab opened.
     assert_eq!(tabs(cx, &ws), ["*Inbox"]);
@@ -596,10 +560,10 @@ fn slash_from_the_reading_pane_reaches_the_queue(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
-    let list = list(cx, handle, &ws);
+    let list = active::<ListView>(cx, handle, &ws);
     let reading = cx.read(|cx| list.read(cx).reading.clone());
     cx.update_window(handle, |_, window, cx| window.focus(&reading.read(cx).focus.clone(), cx)).unwrap();
-    press(cx, handle, "/");
+    press_now(cx, handle, "/");
     assert_eq!(focus_of(cx, handle, &queue), (true, false));
 }
 
@@ -613,7 +577,7 @@ fn save_view_writes_a_row_and_the_queue_lists_it(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(SaveView), cx)).unwrap();
     cx.run_until_parked();
     cx.read(|cx| assert!(queue.read(cx).view_queries().is_empty()));
-    press(cx, handle, "/");
+    press_now(cx, handle, "/");
     type_text(cx, handle, "issue");
     cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(SaveView), cx)).unwrap();
     cx.run_until_parked();
@@ -629,7 +593,7 @@ fn set_filter_filters_a_list_view(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), SEED);
     index(cx);
     let queue = queue_of(cx, handle, &ws);
-    let list = list(cx, handle, &ws);
+    let list = active::<ListView>(cx, handle, &ws);
     let view: gpui_kit::AnyView = list.clone().into();
     let done = cx.update_window(handle, |_, window, cx| crate::views::set_filter(&view, "pull", window, cx)).unwrap();
     assert!(done);
@@ -649,7 +613,7 @@ fn a_data_change_reload_keeps_the_filter(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), SEED);
     index(cx);
     let queue = queue_of(cx, handle, &ws);
-    let view: gpui_kit::AnyView = list(cx, handle, &ws).into();
+    let view: gpui_kit::AnyView = active::<ListView>(cx, handle, &ws).into();
     cx.update_window(handle, |_, window, cx| crate::views::set_filter(&view, "issue", window, cx)).unwrap();
     cx.run_until_parked();
     cx.update(|cx| Store::emit_changed(Scope::INBOX, cx));
@@ -708,7 +672,7 @@ fn g_and_the_grouped_button_switch_to_one_list(cx: &mut TestAppContext) {
         assert_eq!(queue.read(cx).keys(), ["rev", "men1", "men2", "sub", "rel"]);
         assert_eq!(queue.read(cx).headers(), 3);
     });
-    press(cx, handle, "g");
+    press_now(cx, handle, "g");
     cx.run_until_parked();
     cx.read(|cx| {
         assert!(queue.read(cx).flat());
@@ -733,7 +697,7 @@ fn g_works_from_the_reading_pane_and_keeps_the_filter(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
-    let list = list(cx, handle, &ws);
+    let list = active::<ListView>(cx, handle, &ws);
     cx.update_window(handle, |_, window, cx| {
         queue.update(cx, |q, cx| q.set_filter_text("is:unread", window, cx));
     })
@@ -746,7 +710,7 @@ fn g_works_from_the_reading_pane_and_keeps_the_filter(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .unwrap();
-    press(cx, handle, "g");
+    press_now(cx, handle, "g");
     cx.run_until_parked();
     cx.read(|cx| {
         assert!(queue.read(cx).flat());
@@ -761,8 +725,8 @@ fn switching_theme_keeps_the_selection(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
-    press(cx, handle, "j");
-    press(cx, handle, "j");
+    press_now(cx, handle, "j");
+    press_now(cx, handle, "j");
     let before = selected(cx, &queue);
     assert!(before.is_some());
     cx.read(|cx| assert!(cx.palette().dark));
