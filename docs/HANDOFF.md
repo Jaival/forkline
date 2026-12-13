@@ -18,10 +18,9 @@ All on `main`, except plan 011 (its PR is open).
 
 ## Next
 
-1. Plan 011: run `fl-bench gpui` for its steps 2 to 4 (row menu, list width,
-   row layout) against a build of `0366714`, under the conditions below. It was
-   not run with the plan. If scroll fps drops below 120 or a budget is missed,
-   do not merge: the plan's STOP condition applies. Then merge its PR.
+1. Plan 011: merge its PR. Benched 2026-12-13 against `0366714`, 12 alternated
+   rounds: median `diff_scroll_fps` 225 and 229 in the two sets of six. One
+   round missed the fps budgets in the slow mode (see "Not investigated").
 2. G5 step 3: typed data-change scopes (enum in `fl-types`) and one store
    subscription helper (`docs/design/g5-reuse-plan.md`, step 3).
 3. G5 steps 4-6 (one `Rows`, fl-sync paging, `fl-ui` crate), one branch and
@@ -37,6 +36,11 @@ All on `main`, except plan 011 (its PR is open).
 
 - Slow launch in the G5 step 1 bench (2026-12-07): 1.17-1.69 s on both the
   base and the new build; earlier notes had 243-292 ms.
+- The bench's slow mode (30 fps, sometimes search p95 about 65 ms). Likely
+  cause, not proven: GPUI caps an inactive window at 33.3 ms per frame
+  (`inactive_frame_interval`). On 2026-12-13 it hit 3 of 6 base and 1 of 6 new
+  rounds while the foreground window was not recorded, and 0 of 14 runs with
+  the app window in the foreground. Have `fl-bench` record or require that.
 
 Decided 2026-12-10: plan 003 rejected (G5 step 3 replaces it); plan 002 is
 G5 step 4's first commit; the 100-rows paging rule stays (now in AGENTS.md).

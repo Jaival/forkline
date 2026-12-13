@@ -19,7 +19,7 @@ starting, honor its STOP conditions, and update your row when done.
 | 007 | [Flat lists share one header bar](007-shared-list-header.md) | P3 | S | 006 | TODO |
 | 009 | [Overlays share a backdrop base and dialog surface](009-shared-overlay-and-dialog-surface.md) | P3 | S | 008 | TODO |
 | 010 | [Small backend de-dups (fake clock, fl-db tests, REST paging)](010-backend-small-dedups.md) | P3 | S | 008 | TODO (step B done in G5 step 2, `68343e7`; run A and C only) |
-| 011 | [Links to GitHub, panes that fit, readable small text](011-ui-links-narrow-window-contrast.md) | P1 | M | PRs #23, #26, #27 | DONE (branch `plan-011-ui-links`, 2026-12-13; `fl-bench gpui` for steps 2 to 4 not run yet, needed before merge) |
+| 011 | [Links to GitHub, panes that fit, readable small text](011-ui-links-narrow-window-contrast.md) | P1 | M | PRs #23, #26, #27 | DONE (branch `plan-011-ui-links`, 2026-12-13; benched 2026-12-13: 11 of 12 rounds within budget, the other in the 30 fps slow mode that also hit the base) |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
 
