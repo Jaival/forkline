@@ -20,8 +20,9 @@ All on `main`, except G5 step 3 (its PR is not merged yet).
   mode (see "Not investigated").
 - G5 step 3 (branch `g5-step3-scopes`): typed data-change scopes
   (`fl_types::Scope`, a bit set shared with fl-sync) and one subscription
-  helper, `store::on_change`, at all 12 sites. No behaviour change. Not
-  benched.
+  helper, `store::on_change`, at all 12 sites. No behaviour change. Benched
+  2026-12-13 against `08de34e`, 6 alternated rounds, app in the foreground:
+  no budget missed, median `diff_scroll_fps` 240 on both.
 
 ## Next
 
