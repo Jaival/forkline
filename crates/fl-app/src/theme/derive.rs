@@ -8,9 +8,10 @@
 //! syntax colours keep the hues of Midnight / Daylight and are lifted the same
 //! way until they read on the derived backgrounds.
 
-use gpui_kit::{Hsla, Rgba};
+use fl_ui::color::{Lch, contrast, fit, fit_hsla, hsl};
+use gpui_kit::Hsla;
 
-use super::{DAYLIGHT, MIDNIGHT, Palette, REPO_HUES, StateColor, contrast, hsl};
+use super::{DAYLIGHT, MIDNIGHT, Palette, REPO_HUES, StateColor};
 
 /// The saved `accent` setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,68 +59,6 @@ impl Accent {
 /// and chroma (OKLCH 0.66, 0.16).
 pub fn swatch(hue: u16) -> Hsla {
     Lch(0.66, 0.16, hue as f32).hsla()
-}
-
-/// A colour in OKLCH: lightness 0-1, chroma, hue in degrees.
-#[derive(Clone, Copy, Debug)]
-struct Lch(f32, f32, f32);
-
-impl Lch {
-    /// The sRGB colour; chroma is reduced until it fits in sRGB.
-    fn hsla(self) -> Hsla {
-        let Lch(l, c, h) = self;
-        let rgb = |c: f32| oklab_to_srgb(l, c * h.to_radians().cos(), c * h.to_radians().sin());
-        let in_gamut = |v: [f32; 3]| v.iter().all(|x| (-0.0005..=1.0005).contains(x));
-        let mut v = rgb(c);
-        if !in_gamut(v) {
-            let (mut lo, mut hi) = (0., c);
-            for _ in 0..24 {
-                let mid = (lo + hi) / 2.;
-                if in_gamut(rgb(mid)) { lo = mid } else { hi = mid }
-            }
-            v = rgb(lo);
-        }
-        let [r, g, b] = v.map(|x| x.clamp(0., 1.));
-        Rgba { r, g, b, a: 1. }.into()
-    }
-}
-
-/// OKLab -> gamma-encoded sRGB (Björn Ottosson's matrices); not clamped.
-fn oklab_to_srgb(l: f32, a: f32, b: f32) -> [f32; 3] {
-    let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
-    let m_ = l - 0.105_561_35 * a - 0.063_854_17 * b;
-    let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
-    let (l3, m3, s3) = (l_.powi(3), m_.powi(3), s_.powi(3));
-    let lin = [
-        4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_94 * s3,
-        -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_4 * s3,
-        -0.004_196_086 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3,
-    ];
-    lin.map(|v| if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.max(0.).powf(1. / 2.4) - 0.055 })
-}
-
-/// Move `c`'s OKLCH lightness away from the backgrounds (up in dark mode,
-/// down in light mode) until it reaches `min`:1 on every one of them.
-fn fit(c: Lch, against: &[Hsla], min: f32, dark: bool) -> Hsla {
-    let step = if dark { 0.005 } else { -0.005 };
-    let mut c = c;
-    loop {
-        let out = c.hsla();
-        if against.iter().all(|bg| contrast(out, *bg) >= min) || !(0. ..=1.).contains(&(c.0 + step)) {
-            return out;
-        }
-        c.0 += step;
-    }
-}
-
-/// The same for a fixed colour, in HSL lightness so its hue and saturation stay.
-fn fit_hsla(c: Hsla, against: &[Hsla], min: f32, dark: bool) -> Hsla {
-    let step = if dark { 0.005 } else { -0.005 };
-    let mut c = c;
-    while !against.iter().all(|bg| contrast(c, *bg) >= min) && (0. ..=1.).contains(&(c.l + step)) {
-        c.l += step;
-    }
-    c
 }
 
 /// The full palette for `accent` in dark or light mode.

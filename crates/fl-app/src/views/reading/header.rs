@@ -61,7 +61,7 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
         h_flex()
             .gap(px(6.))
             .items_center()
-            .child(crate::rail::avatar(login, 18., p))
+            .child(fl_ui::avatar(login, 18., p.avatar(login)))
             .child(div().text_color(p.text).child(login.to_owned()))
     };
 

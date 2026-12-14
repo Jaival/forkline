@@ -240,7 +240,7 @@ impl Queue {
                 .gap(px(6.))
                 .items_center()
                 .child("\u{b7}")
-                .child(crate::rail::avatar(login, 14., p))
+                .child(fl_ui::avatar(login, 14., p.avatar(login)))
                 .child(div().truncate().child(login.clone()))
                 .when(row.bot, |d| {
                     d.child(

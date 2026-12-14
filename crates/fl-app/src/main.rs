@@ -19,12 +19,10 @@ mod rail;
 mod repo_color;
 mod sidebar;
 mod signin;
-mod smooth_scroll;
 mod store;
 mod text;
 mod theme;
 mod titlebar;
-mod toast;
 #[cfg(test)]
 mod test_support;
 mod view_ref;

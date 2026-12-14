@@ -1,7 +1,7 @@
 # G5 plan: code reuse (2026-11-27)
 
 Status: agreed with the user on 2026-11-27 (see Decisions). Starts after
-G4 ships. Nothing is built.
+G4 ships. Steps 1-6 are built (2026-12-14); results: `docs/HANDOFF.md`.
 
 Source: a read-only survey of the workspace on branch `g3-workflow` after
 the rebase on `main` (2026-11-27). Line numbers below are from that survey
@@ -129,6 +129,12 @@ Store, ViewRef or DB types).
 Needs step 1 first. Cost: a theme trait boundary between fl-ui and the
 app theme; gpui-kit stays pinned (`=0.9.0`) in both. Compile time may
 improve a little (fl-app rebuilds less), not measured.
+
+As built (2026-12-14): no theme trait. Only the toast reads theme colours, and
+it takes them from the gpui-component theme, which the app already writes;
+`avatar` gets its two colours from the caller. From the palette part only the
+colour maths moved (HSL, OKLCH, contrast): `Palette` and the built-in themes
+hold GitHub states, diff and repository colours, so they stay in fl-app.
 
 ### Not in G5 (investigate first)
 
