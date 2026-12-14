@@ -6,7 +6,7 @@ icons (bench tables, per-step notes, older open decisions) is in
 
 ## Done
 
-All on `main`, except G5 step 5 (its PR is not merged yet).
+All on `main`, except G5 step 6 (its PR is not merged yet).
 
 - G0-G4 (last: PR #25, G4 step 5, frame-rate gap inconclusive).
 - G5 step 1, shared time text, empty states, `Load<T>`, fading hovers (PR #26).
@@ -34,19 +34,29 @@ All on `main`, except G5 step 5 (its PR is not merged yet).
   (see "Not investigated"), on both builds. Read a first frame's rows and
   totals on one connection (`Rows::load_now_with`): two `db.read` calls use
   two readers, and startup was 6-10 ms slower.
-- G5 step 5 (branch `g5-step5-sync-paging`): every paged GitHub read goes
+- G5 step 5 (PR #33): every paged GitHub read goes
   through `Github::rest_all` (Link header) or `Github::graphql_pages`
   (cursor), both in `github.rs`. `sync.rs` is split by area into `sync/`;
   what callers use is re-exported from `sync`. New tests hold each page cap
   and a rate limit between two pages. One change: a capped REST list no
   longer requests one more page and drops it. Not benched: the bench does not
   sync. Also plan 010 part C.
+- G5 step 6 (branch `g5-step6-fl-ui`), the last G5 step: new crate `fl-ui`
+  with the transitions, `SmoothWheel`, `Toast`, `avatar`, the type scale and
+  the colour maths. It depends on gpui-kit only, and a test draws the widgets
+  in a plain gpui-kit window. Its theme boundary is the gpui-component theme,
+  which `theme::apply` already writes; there is no trait of our own. `Palette`,
+  the built-in themes and the dropdown menus stay in fl-app. No visible change.
+  Benched 2026-12-14 against `2b7e972`, 6 alternated rounds: median
+  `diff_scroll_fps` 239 (base 238), `launch_ms` 338 (332), `app_startup_ms`
+  61 (56). Both builds started slower than on 2026-12-13 (45) and each missed
+  the startup budget in 2 of 6 rounds; one new round missed the fps budgets
+  with the app window not in front.
 
 ## Next
 
-1. G5 step 5: merge its PR.
-2. G5 step 6 (`fl-ui` crate), own branch and PR.
-3. After G5: the multi-account phase. Plan it before code (schema change).
+1. G5 step 6: merge its PR. G5 is then done.
+2. The multi-account phase. Plan it before code (schema change).
 
 ## Open decisions
 
@@ -108,5 +118,5 @@ the row that took its place (the last row if none did).
 - `AGENTS.md` (Checks)
 - `docs/design/g5-reuse-plan.md`
 - `docs/adr/0001-gpui.md`
-- `crates/fl-app/src/motion.rs`, `smooth_scroll.rs`, `toast.rs`, `theme.rs`,
-  `rail.rs` (step 6)
+- `crates/fl-db/migrations/`, `crates/fl-app/src/signin.rs`,
+  `crates/fl-app/src/store.rs`, `crates/fl-sync/src/sync.rs` (multi-account)

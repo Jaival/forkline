@@ -15,6 +15,7 @@ fl-db = { path = "crates/fl-db" }
 fl-sync = { path = "crates/fl-sync" }
 fl-git = { path = "crates/fl-git" }
 fl-search = { path = "crates/fl-search" }
+fl-ui = { path = "crates/fl-ui" }
 
 anyhow = "1"
 thiserror = "2"

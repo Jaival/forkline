@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use fl_types::Timestamp;
+use fl_ui::SmoothWheel;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
@@ -15,7 +16,6 @@ use gpui_kit::{
 };
 
 use super::{Detail, Seen};
-use crate::smooth_scroll::SmoothWheel;
 use crate::theme::{ActivePalette as _, LINE_CODE, RADIUS_LG, TEXT_CODE, TextScale as _, scaled};
 
 /// The widest column: about 100 characters on a line.
@@ -290,7 +290,7 @@ impl Conversation {
                     h_flex()
                         .items_start()
                         .gap(px(12.))
-                        .child(crate::rail::avatar(&entry.author, 30., &p))
+                        .child(fl_ui::avatar(&entry.author, 30., p.avatar(&entry.author)))
                         .child(
                             v_flex()
                                 .flex_1()

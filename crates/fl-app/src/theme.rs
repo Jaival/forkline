@@ -1,6 +1,7 @@
-//! Forkline's look: every colour and the type scale. Views read tokens from
+//! Forkline's look: every colour and the layout sizes. Views read tokens from
 //! [`Palette`] (through [`ActivePalette::palette`]) and sizes from the
-//! constants here; they do no colour maths of their own.
+//! constants here (the type scale is `fl_ui::scale`); they do no colour maths
+//! of their own.
 //!
 //! [`apply`] picks the palette for a mode and writes it over the
 //! gpui-component theme too, so kit widgets (inputs, menus, buttons, the dock)
@@ -12,74 +13,13 @@ use std::sync::Arc;
 
 use gpui_kit::component::highlighter::{HighlightTheme, ThemeStyle};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Pixels, Rems, Rgba, Styled, Window, hsla, px, rems};
+use gpui_kit::{App, Global, Hsla, Rgba, Window, hsla};
+
+use fl_ui::color::{hsl, hsl_a};
 
 pub use derive::{Accent, derive, swatch};
-
-// Type scale (px at the default font size). Every text style also sets its
-// line height, so a font with taller metrics cannot change a fixed row height.
-// Views draw these through [`scaled`], so they follow the font size setting.
-pub const TEXT_BODY: Pixels = px(13.5);
-pub const TEXT_SECONDARY: Pixels = px(12.5);
-pub const TEXT_SMALL: Pixels = px(12.);
-pub const TEXT_LABEL: Pixels = px(11.5);
-pub const TEXT_PANE_TITLE: Pixels = px(17.);
-pub const TEXT_READING_TITLE: Pixels = px(21.);
-pub const LINE_BODY: Pixels = px(20.);
-pub const LINE_SECONDARY: Pixels = px(18.);
-pub const LINE_SMALL: Pixels = px(16.);
-pub const LINE_LABEL: Pixels = px(16.);
-pub const LINE_PANE_TITLE: Pixels = px(24.);
-pub const LINE_READING_TITLE: Pixels = px(28.);
-/// Code in the diff: the kit's row height is 1.6 x the code font size.
-pub const TEXT_CODE: Pixels = px(12.5);
-pub const LINE_CODE: Pixels = px(20.);
-
-/// Every (size, line height) pair the app sets; the font tests check that
-/// each bundled font's letters fit inside these line boxes.
-#[cfg(test)]
-pub const TEXT_STYLES: [(Pixels, Pixels); 7] = [
-    (TEXT_BODY, LINE_BODY),
-    (TEXT_SECONDARY, LINE_SECONDARY),
-    (TEXT_SMALL, LINE_SMALL),
-    (TEXT_LABEL, LINE_LABEL),
-    (TEXT_PANE_TITLE, LINE_PANE_TITLE),
-    (TEXT_READING_TITLE, LINE_READING_TITLE),
-    (TEXT_CODE, LINE_CODE),
-];
-
-/// `v` px at the default font size, as a length that follows the font size
-/// setting ([`crate::fonts::Fonts::size`]). The kit's rem is the body text
-/// size ([`TEXT_BODY`] at 100 %), so this is `v / TEXT_BODY` rem. Use it for
-/// text and for the fixed heights of rows that hold text.
-pub fn scaled(v: f32) -> Rems {
-    rems(v / f32::from(TEXT_BODY))
-}
-
-/// The type scale as styles: each sets a size and its line height, so a font
-/// with taller metrics cannot change a row's height.
-pub trait TextScale: Styled + Sized {
-    fn text_body(self) -> Self {
-        self.text_size(scaled(TEXT_BODY.into())).line_height(scaled(LINE_BODY.into()))
-    }
-    fn text_secondary(self) -> Self {
-        self.text_size(scaled(TEXT_SECONDARY.into())).line_height(scaled(LINE_SECONDARY.into()))
-    }
-    fn text_small(self) -> Self {
-        self.text_size(scaled(TEXT_SMALL.into())).line_height(scaled(LINE_SMALL.into()))
-    }
-    fn text_label(self) -> Self {
-        self.text_size(scaled(TEXT_LABEL.into())).line_height(scaled(LINE_LABEL.into()))
-    }
-    fn text_pane_title(self) -> Self {
-        self.text_size(scaled(TEXT_PANE_TITLE.into())).line_height(scaled(LINE_PANE_TITLE.into()))
-    }
-    fn text_reading_title(self) -> Self {
-        self.text_size(scaled(TEXT_READING_TITLE.into())).line_height(scaled(LINE_READING_TITLE.into()))
-    }
-}
-
-impl<T: Styled> TextScale for T {}
+pub use fl_ui::color::contrast;
+pub use fl_ui::scale::*;
 
 // Layout.
 pub const RAIL_WIDTH: f32 = 52.;
@@ -91,13 +31,6 @@ pub const GROUP_HEADER: f32 = 30.;
 pub const ROW_HEIGHT: f32 = 54.;
 pub const FOOTER_HEIGHT: f32 = 28.;
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
-/// Chips and key boxes.
-pub const RADIUS_SM: Pixels = px(4.);
-/// Rows, buttons, inputs, cards.
-pub const RADIUS: Pixels = px(6.);
-/// Dialogs.
-pub const RADIUS_LG: Pixels = px(10.);
-
 /// One GitHub state: icon / text colour, pill fill, pill text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StateColor {
@@ -193,14 +126,6 @@ pub struct Palette {
     avatar: (f32, f32, f32, f32),
     /// Repository dots: (saturation, lightness) of every [`REPO_HUES`] hue.
     repo: (f32, f32),
-}
-
-const fn hsl(h: f32, s: f32, l: f32) -> Hsla {
-    hsla(h / 360., s / 100., l / 100., 1.)
-}
-
-const fn hsl_a(h: f32, s: f32, l: f32, a: f32) -> Hsla {
-    hsla(h / 360., s / 100., l / 100., a)
 }
 
 const fn state(fg: Hsla, fill: Hsla, on_fill: Hsla) -> StateColor {
@@ -1074,19 +999,6 @@ pub fn hwnd(window: &Window) -> Option<isize> {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,
     }
-}
-
-/// Relative luminance (WCAG 2).
-pub fn luminance(c: Hsla) -> f32 {
-    let Rgba { r, g, b, .. } = c.to_rgb();
-    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
-}
-
-/// WCAG contrast ratio of two opaque colours.
-pub fn contrast(a: Hsla, b: Hsla) -> f32 {
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 #[cfg(test)]

@@ -113,7 +113,7 @@ pub fn render(
                     .min_w_0()
                     .gap(px(8.))
                     .items_center()
-                    .child(rail::avatar(login, 26., p))
+                    .child(fl_ui::avatar(login, 26., p.avatar(login)))
                     .child(div().min_w_0().truncate().child(login.to_owned())),
             )
             .dropdown_menu(rail::account_menu(ws, login))

@@ -3,6 +3,7 @@
 //! avatar.
 
 use fl_types::RepoSummary;
+use fl_ui::avatar;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use crate::motion::DropdownMenu as _;
@@ -10,11 +11,11 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Sizable as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _, Window, div, px,
 };
 
-use crate::theme::{ActivePalette as _, Choices, Palette, RADIUS, RAIL_BUTTON, RAIL_WIDTH};
+use crate::theme::{ActivePalette as _, Choices, RADIUS, RAIL_BUTTON, RAIL_WIDTH};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
@@ -119,7 +120,7 @@ pub fn render(
             .with_size(px(RAIL_BUTTON))
             .rounded(RADIUS)
             .mt(px(4.))
-            .child(avatar(login, 26., p))
+            .child(avatar(login, 26., p.avatar(login)))
             .tooltip(format!("Signed in as {login}"))
             .dropdown_menu(account_menu(ws, login))
     });
@@ -168,33 +169,6 @@ pub fn account_menu(
         menu.separator()
             .item(PopupMenuItem::new("Sign out").on_click(move |_, _, cx| ws.update(cx, |ws, cx| ws.sign_out(cx))))
     }
-}
-
-/// A round avatar of `size` px: the login's initials on its hash colour.
-pub fn avatar(login: &str, size: f32, p: &Palette) -> gpui_kit::Div {
-    let (bg, fg) = p.avatar(login);
-    div()
-        .size(px(size))
-        .flex_none()
-        .rounded_full()
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px((size * 0.4).round().max(8.)))
-        .line_height(px(size))
-        .font_weight(if size < 20. { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
-        .flex()
-        .justify_center()
-        .child(initials(login))
-}
-
-/// Up to two capitals from the words of a login (`lena-dev` -> `LD`).
-pub fn initials(login: &str) -> String {
-    let words = login.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty());
-    let mut out: String = words.filter_map(|w| w.chars().next()).take(2).collect();
-    if out.is_empty() {
-        out = login.chars().take(1).collect();
-    }
-    out.to_uppercase()
 }
 
 /// The rail's repositories menu: Repositories, Starred and Explore, then
@@ -282,20 +256,5 @@ pub fn theme_menu(ws: &Entity<Workspace>) -> impl Fn(PopupMenu, &mut Window, &mu
                 PopupMenuItem::new("Settings")
                     .on_click(move |_, window, cx| ws_settings.update(cx, |ws, cx| ws.go_to(ViewRef::Settings, window, cx))),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::initials;
-
-    #[test]
-    fn initials_take_the_first_letter_of_each_word() {
-        assert_eq!(initials("lena-dev"), "LD");
-        assert_eq!(initials("jaival"), "J");
-        assert_eq!(initials("zed-industries"), "ZI");
-        assert_eq!(initials("a-b-c"), "AB");
-        assert_eq!(initials("42"), "4");
-        assert_eq!(initials(""), "");
     }
 }

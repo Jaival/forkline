@@ -416,7 +416,7 @@ impl Render for Footer {
         }
         let toast = t.filter(|_| !self.toast_shown.is_empty()).map(|t| {
             let title = if self.toast_shown.len() == 1 { "Error" } else { "Errors" };
-            let toast = crate::toast::Toast::error("footer-toast", title, self.toast_shown.clone())
+            let toast = fl_ui::Toast::error("footer-toast", title, self.toast_shown.clone())
                 .on_close({
                     let this = cx.entity().downgrade();
                     move |_, cx| _ = this.update(cx, |this, cx| this.close_toast(cx))
