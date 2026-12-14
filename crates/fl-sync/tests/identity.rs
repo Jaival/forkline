@@ -5,6 +5,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::Env;
 use fl_sync::auth::{Memory, SHARED_ENTRY, Tokens as _};
@@ -16,11 +17,11 @@ use wiremock::{Mock, ResponseTemplate};
 
 const ME: &str = "github:10";
 
-/// The seeded database and a mock GitHub that knows the tokens `me-token` and
-/// `bob-token`, and accepts closing issue 1.
+/// The seeded database and a mock GitHub that knows the tokens `me-token`,
+/// `me-new-token` and `bob-token`, and accepts closing issue 1.
 async fn env() -> Env {
     let env = common::env().await;
-    for (token, id, login) in [("me-token", 10, "me"), ("bob-token", 20, "bob")] {
+    for (token, id, login) in [("me-token", 10, "me"), ("me-new-token", 10, "me"), ("bob-token", 20, "bob")] {
         Mock::given(method("GET"))
             .and(path("/user"))
             .and(header("authorization", format!("Bearer {token}").as_str()))
@@ -152,6 +153,77 @@ async fn the_shared_entry_moves_to_its_user_only() {
     assert_eq!(engine.verified_token().await.unwrap().as_deref(), Some("me-token"));
     engine.sign_out().await.unwrap();
     assert_eq!(tokens.stored(SHARED_ENTRY).as_deref(), Some("bob-token"));
+
+    // Also when the check found no token of the owner.
+    let tokens = stored(&[(SHARED_ENTRY, "bob-token")]);
+    env.db.write(|c| c.execute("DELETE FROM settings WHERE key = 'signed_out'", [])).unwrap();
+    let engine = launch(&env, &tokens);
+    assert_eq!(engine.verified_token().await.unwrap(), None);
+    for _ in 0..2 {
+        engine.sign_out().await.unwrap();
+        assert_eq!(tokens.stored(SHARED_ENTRY).as_deref(), Some("bob-token"));
+    }
+}
+
+/// Start a sync pass whose first request (`/user/repos`) gets `answer` late,
+/// and return once GitHub has that request.
+async fn sync_in_flight(env: &Env, engine: &Arc<Engine>, answer: ResponseTemplate) -> tokio::task::JoinHandle<()> {
+    Mock::given(method("GET"))
+        .and(path("/user/repos"))
+        .respond_with(answer.set_delay(Duration::from_secs(1)))
+        .mount(&env.server)
+        .await;
+    let engine = engine.clone();
+    let pass = tokio::spawn(async move { engine.sync_once().await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !paths(env).await.contains(&"/user/repos".to_owned()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    pass
+}
+
+async fn paths(env: &Env) -> Vec<String> {
+    env.server.received_requests().await.unwrap().iter().map(|r| r.url.path().to_owned()).collect()
+}
+
+/// The old token's 401 arrives after the user has signed in again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_401_keeps_the_new_sign_in() {
+    let env = env().await;
+    let engine = launch(&env, &stored(&[(ME, "me-token")]));
+    let unauthorized = ResponseTemplate::new(401).set_body_json(json!({ "message": "Bad credentials" }));
+    let pass = sync_in_flight(&env, &engine, unauthorized).await;
+    engine.sign_in_with_token("me-new-token").await.unwrap();
+    assert!(!pass.is_finished(), "the 401 must come after the sign-in");
+    pass.await.unwrap();
+    assert_eq!(engine.token().as_deref(), Some("me-new-token"));
+    assert!(engine.auth_state().await.unwrap().signed_in);
+
+    // A 401 for the token in use still signs out.
+    engine.sync_once().await;
+    assert_eq!(engine.token(), None);
+    assert!(!engine.auth_state().await.unwrap().signed_in);
+}
+
+/// Sign-out ends the running pass after the current stage (the repo list).
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_out_stops_a_running_sync() {
+    let env = env().await;
+    // Without this answer the pass would end here with an error.
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&env.server)
+        .await;
+    let engine = launch(&env, &stored(&[(ME, "me-token")]));
+    let pass = sync_in_flight(&env, &engine, ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    engine.sign_out().await.unwrap();
+    assert!(!pass.is_finished(), "the answer must come after the sign-out");
+    pass.await.unwrap();
+    assert_eq!(paths(&env).await, ["/user", "/user/repos", "/user/starred"]);
 }
 
 /// A `gh` user never opens the sign-in dialog: the first token claims a

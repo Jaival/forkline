@@ -273,7 +273,7 @@ impl Engine {
         let token = self.verified_token().await?.ok_or(Error::Unauthorized)?;
         let result = sync::refresh(&self.gh, &token, &self.db, &ids).await;
         if let Err(e) = &result {
-            self.note_github_error(e);
+            self.note_github_error(Some(&token), e);
         }
         self.emit(Scope::ISSUES | Scope::PR);
         result
@@ -329,7 +329,7 @@ impl Engine {
                 Ok(None) => break,
                 Err(e) => {
                     // Nothing was claimed. Sync shows a network error.
-                    self.note_github_error(&e);
+                    self.note_github_error(None, &e);
                     break;
                 }
             };
@@ -348,7 +348,7 @@ impl Engine {
                 }
                 Err(e) => {
                     let stop = matches!(e, Error::Network(_) | Error::Unauthorized | Error::RateLimited { .. });
-                    self.note_github_error(&e);
+                    self.note_github_error(Some(&token), &e);
                     write(&self.db, move |c| queue::fail(c, id, &e, now())).await?;
                     stop
                 }
@@ -368,12 +368,13 @@ impl Engine {
         }
     }
 
-    /// Pause on rate limits; forget a rejected token.
-    fn note_github_error(&self, e: &Error) {
+    /// Pause on rate limits; forget a rejected token. `used` is the token the
+    /// request was sent with: a late 401 must not undo a newer sign-in.
+    fn note_github_error(&self, used: Option<&str>, e: &Error) {
         let mut rt = self.rt();
         match e {
             Error::RateLimited { until } => rt.paused_until = Some(*until),
-            Error::Unauthorized => {
+            Error::Unauthorized if used.is_some() && rt.token.as_deref() == used => {
                 rt.token = None;
                 rt.blocked = Some(Blocked::Rejected);
                 drop(rt);
@@ -405,7 +406,8 @@ impl Engine {
             Ok(()) => rt.error = None,
             Err(e @ (Error::RateLimited { .. } | Error::Unauthorized)) => {
                 drop(rt);
-                self.note_github_error(&e);
+                // `try_sync` has noted a 401 with the token it used.
+                self.note_github_error(None, &e);
                 rt = self.rt();
             }
             Err(e) => rt.error = Some(e.to_string()),
@@ -431,6 +433,17 @@ impl Engine {
         }
         self.check_budget()?;
         let Some(token) = self.verified_token().await? else { return Ok(()) };
+        let result = self.sync_due(&token).await;
+        if let Err(e) = &result {
+            self.note_github_error(Some(&token), e);
+        }
+        result
+    }
+
+    /// Sync whatever is due with `token`. Stops between stages when the user
+    /// signs out or in again; that sign-in wakes a new pass.
+    async fn sync_due(&self, token: &str) -> Result<()> {
+        let replaced = || self.rt().token.as_deref() != Some(token);
         let now = now();
         let emit = |s: Scope| self.emit(s);
         let (repos, searches, notes, due) = read(&self.db, move |c| {
@@ -452,20 +465,26 @@ impl Engine {
 
         let repos_due = repos + REPOS_EVERY <= now;
         if repos_due {
-            sync::repos(&self.gh, &token, &self.db, now, &emit).await?;
+            sync::repos(&self.gh, token, &self.db, now, &emit).await?;
             if write(&self.db, move |c| Ok(sync::auto_pin(c, now)?)).await? > 0 {
                 emit(Scope::REPOS);
                 // The new pins are due on the next pass.
                 self.wake();
             }
         }
+        if replaced() {
+            return Ok(());
+        }
         if notes <= now {
-            sync::notifications(&self.gh, &token, &self.db, now, &emit).await?;
+            sync::notifications(&self.gh, token, &self.db, now, &emit).await?;
         }
         let mut repo_error = None;
         for (repo_id, full_name) in due {
+            if replaced() {
+                return Ok(());
+            }
             self.check_budget()?;
-            match sync::deep(&self.gh, &token, &self.db, repo_id, now, &emit).await {
+            match sync::deep(&self.gh, token, &self.db, repo_id, now, &emit).await {
                 Ok(()) => {}
                 Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
                 Err(e) => {
@@ -479,9 +498,12 @@ impl Engine {
                 }
             }
         }
+        if replaced() {
+            return Ok(());
+        }
         if searches + DEEP_EVERY <= now {
             self.check_budget()?;
-            match sync::searches(&self.gh, &token, &self.db, now, &emit).await {
+            match sync::searches(&self.gh, token, &self.db, now, &emit).await {
                 Ok(()) => {}
                 Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
                 Err(e) => {
@@ -493,10 +515,13 @@ impl Engine {
                 }
             }
         }
+        if replaced() {
+            return Ok(());
+        }
         // Explore goes last on the repo tick: it is the first thing to skip
         // when the budget is low.
         if repos_due && !self.gh.rate().is_some_and(|(remaining, _)| remaining < LOW_REMAINING) {
-            match sync::explore(&self.gh, &token, &self.db, now, &emit).await {
+            match sync::explore(&self.gh, token, &self.db, now, &emit).await {
                 Ok(()) => self.rt().note = None,
                 Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
                 // Explore is optional (an org may block OAuth Apps): a
@@ -626,9 +651,15 @@ impl Engine {
     /// Cached data and unsent actions stay, for the same user.
     pub async fn sign_out(&self) -> Result<()> {
         let _identity = self.identity.lock().await;
-        let owner = read(&self.db, |c| Ok(sync::viewer(c)?)).await?;
-        // A shared entry still there after a check belongs to someone else.
-        let unchecked = self.rt().token.is_none();
+        let (owner, sources) = self.sources().await?;
+        // A check moves the shared entry if it is this user's, so one still
+        // there after a check, passed or failed, is not (or GitHub rejected it).
+        // Once signed out, it is no source: a second sign-out leaves it too.
+        let unchecked = {
+            let rt = self.rt();
+            let shared = Source::Stored(auth::SHARED_ENTRY.into());
+            rt.token.is_none() && rt.blocked.is_none() && sources.contains(&shared)
+        };
         write(&self.db, |c| Ok(fl_db::queries::layout::set_setting(c, SIGNED_OUT, "true")?)).await?;
         {
             let mut rt = self.rt();
