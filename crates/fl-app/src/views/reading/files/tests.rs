@@ -5,9 +5,9 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::{FilesTab, Load};
-use crate::test_support::open_seeded;
+use crate::test_support::{click_now, press_now};
 use crate::view_ref::ViewRef;
-use crate::views::reading::tests::{SEED, active_pane, is_pr_detail, panes, press, read_db, select, wait_for};
+use crate::views::reading::tests::{SEED, active_pane, is_pr_detail, panes, read_db, select, wait_for};
 use crate::views::reading::{PaneTab, ReadingPane};
 use crate::workspace::Workspace;
 
@@ -63,10 +63,7 @@ fn start(cx: &mut TestAppContext, dir: &Path) -> (AnyWindowHandle, Entity<Worksp
          INSERT INTO review_threads(id,node_id,pr_id,path,side,line,is_resolved) VALUES (1,'T',3,'a.txt','RIGHT',2,0);
          INSERT INTO review_comments(id,thread_id,author_id,body_md,created_at) VALUES (1,1,2,'please check',1);"
     );
-    let (handle, ws) = open_seeded(cx, dir, &sql);
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-    (handle, ws)
+    crate::test_support::start(cx, dir, &sql)
 }
 
 fn ready(cx: &mut TestAppContext, tab: &Entity<FilesTab>) -> bool {
@@ -130,13 +127,13 @@ fn brackets_step_between_files_and_wrap(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
-    press(cx, handle, "]");
+    press_now(cx, handle, "]");
     assert_eq!(current(cx, &tab), Some(1));
-    press(cx, handle, "[");
+    press_now(cx, handle, "[");
     assert_eq!(current(cx, &tab), Some(0));
-    press(cx, handle, "[");
+    press_now(cx, handle, "[");
     assert_eq!(current(cx, &tab), Some(2));
-    press(cx, handle, "]");
+    press_now(cx, handle, "]");
     assert_eq!(current(cx, &tab), Some(0));
 }
 
@@ -145,7 +142,7 @@ fn v_marks_a_file_viewed_and_again_unmarks_it(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
-    press(cx, handle, "v");
+    press_now(cx, handle, "v");
     assert!(is_viewed(cx, &tab, "a.txt"));
     assert!(is_collapsed(cx, &tab, "a.txt"));
     assert!(!is_collapsed(cx, &tab, "b.txt"));
@@ -155,9 +152,9 @@ fn v_marks_a_file_viewed_and_again_unmarks_it(cx: &mut TestAppContext) {
     assert_eq!(head.len(), 40);
 
     // Back to a.txt, then `v` again.
-    press(cx, handle, "[");
+    press_now(cx, handle, "[");
     assert_eq!(current(cx, &tab), Some(0));
-    press(cx, handle, "v");
+    press_now(cx, handle, "v");
     assert!(!is_viewed(cx, &tab, "a.txt"));
     assert!(!is_collapsed(cx, &tab, "a.txt"));
     wait_for(cx, "viewed row gone", |cx| viewed_rows(cx).is_empty());
@@ -171,7 +168,7 @@ fn viewing_every_file_stays_on_the_last_one(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
     for _ in 0..3 {
-        press(cx, handle, "v");
+        press_now(cx, handle, "v");
     }
     for p in PATHS {
         assert!(is_viewed(cx, &tab, p), "{p}");
@@ -186,7 +183,7 @@ fn viewed_files_persist_in_a_fresh_files_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
-    press(cx, handle, "v");
+    press_now(cx, handle, "v");
     wait_for(cx, "viewed row", |cx| viewed_rows(cx) == ["a.txt"]);
     drop(tab);
 
@@ -213,9 +210,9 @@ fn file_keys_do_nothing_outside_the_files_tab(cx: &mut TestAppContext) {
     let (queue, reading) = panes(cx, handle, &ws);
     select(cx, handle, &queue, "101");
     wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
-    press(cx, handle, "]");
-    press(cx, handle, "[");
-    press(cx, handle, "v");
+    press_now(cx, handle, "]");
+    press_now(cx, handle, "[");
+    press_now(cx, handle, "v");
     cx.run_until_parked();
     cx.read(|cx| assert!(reading.read(cx).files.is_none()));
     assert!(viewed_rows(cx).is_empty());
@@ -225,8 +222,8 @@ fn file_keys_do_nothing_outside_the_files_tab(cx: &mut TestAppContext) {
     let tab = files_tab(cx, &reading);
     wait_for(cx, "files ready", |cx| ready(cx, &tab));
     reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Conversation, cx));
-    press(cx, handle, "]");
-    press(cx, handle, "v");
+    press_now(cx, handle, "]");
+    press_now(cx, handle, "v");
     cx.run_until_parked();
     assert_eq!(current(cx, &tab), Some(0));
     assert!(!is_viewed(cx, &tab, "a.txt"));
@@ -250,28 +247,18 @@ fn kinds(cx: &mut TestAppContext) -> Vec<(String, String)> {
     })
 }
 
-fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) {
-    let id = id.into();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(id, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-}
-
 #[gpui_kit::test]
 fn resolve_then_unresolve_a_thread(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
-    click(cx, handle, ("thread-resolve", 0usize));
+    click_now(cx, handle, ("thread-resolve", 0usize));
     // Applied at once; the rail reloads on `pr`.
     wait_for(cx, "resolved", |cx| thread(cx, &tab).0);
     let resolve: Vec<String> =
         kinds(cx).into_iter().filter(|(k, _)| k == "resolve_thread").map(|(_, p)| p).collect();
     assert!(resolve.last().is_some_and(|p| p.contains("true")), "{resolve:?}");
-    click(cx, handle, ("thread-resolve", 0usize));
+    click_now(cx, handle, ("thread-resolve", 0usize));
     wait_for(cx, "open again", |cx| !thread(cx, &tab).0);
     let pending: i64 = read_db(cx, |c| {
         c.query_row("SELECT COUNT(*) FROM pending_fields WHERE table_name = 'review_threads'", [], |r| r.get(0))
@@ -284,11 +271,11 @@ fn reply_in_a_thread_with_ctrl_enter(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
-    click(cx, handle, ("thread-reply", 0usize));
+    click_now(cx, handle, ("thread-reply", 0usize));
     cx.read(|cx| assert!(tab.read(cx).reply.is_some()));
     // Keys type into the box: `v` and `]` do not act.
     cx.update_window(handle, |_, window, cx| window.input("fixed in v2]", cx)).unwrap();
-    press(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "ctrl-enter");
     cx.read(|cx| assert!(tab.read(cx).reply.is_none()));
     wait_for(cx, "reply shown", |cx| thread(cx, &tab).1 == 2);
     let reply = kinds(cx).into_iter().find(|(k, _)| k == "reply_thread").unwrap().1;
@@ -302,9 +289,9 @@ fn escape_cancels_a_thread_reply(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
-    click(cx, handle, ("thread-reply", 0usize));
+    click_now(cx, handle, ("thread-reply", 0usize));
     cx.update_window(handle, |_, window, cx| window.input("draft", cx)).unwrap();
-    press(cx, handle, "escape");
+    press_now(cx, handle, "escape");
     cx.read(|cx| assert!(tab.read(cx).reply.is_none()));
     cx.run_until_parked();
     assert!(kinds(cx).iter().all(|(k, _)| k != "reply_thread"));
@@ -348,7 +335,7 @@ fn drafts_go_with_the_next_review(cx: &mut TestAppContext) {
     open_composer(cx, handle, &tab, DiffLineRange::new("b.txt", DiffSide::Modified, 2, 2));
     // Keys type into the box: `v` and `]` do not act.
     cx.update_window(handle, |_, window, cx| window.input("nit: v]", cx)).unwrap();
-    press(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "ctrl-enter");
     let d = drafts(cx, &tab);
     assert_eq!(d.len(), 1);
     assert_eq!((d[0].path.as_str(), d[0].line, d[0].body_md.as_str()), ("b.txt", 2, "nit: v]"));
@@ -357,13 +344,13 @@ fn drafts_go_with_the_next_review(cx: &mut TestAppContext) {
     assert!(kinds(cx).iter().all(|(k, _)| k != "submit_review"), "a draft sends nothing");
 
     // `R`, then Ctrl+Enter with no text: a COMMENT review with the draft.
-    press(cx, handle, "r");
+    press_now(cx, handle, "r");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all("review-drafts").len(), 1);
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "ctrl-enter");
     wait_for(cx, "review queued", |cx| kinds(cx).iter().any(|(k, _)| k == "submit_review"));
     let review = kinds(cx).into_iter().find(|(k, _)| k == "submit_review").unwrap().1;
     assert!(review.contains("COMMENT") && review.contains("b.txt") && review.contains("nit: v]"), "payload: {review}");
@@ -381,13 +368,13 @@ fn approve_takes_the_drafts_too(cx: &mut TestAppContext) {
     let (_, tab) = open_files(cx, handle, &ws);
     open_composer(cx, handle, &tab, DiffLineRange::new("a.txt", DiffSide::Modified, 2, 4));
     cx.update_window(handle, |_, window, cx| window.input("these lines", cx)).unwrap();
-    press(cx, handle, "ctrl-enter");
-    press(cx, handle, "a");
+    press_now(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "a");
     assert!(drafts(cx, &tab).is_empty());
     // Undo puts them back; the next approve takes them again.
-    click(cx, handle, "action-approve-undo");
+    click_now(cx, handle, "action-approve-undo");
     assert_eq!(drafts(cx, &tab).len(), 1);
-    press(cx, handle, "a");
+    press_now(cx, handle, "a");
     cx.executor().advance_clock(crate::views::queue::UNDO_DONE);
     wait_for(cx, "review queued", |cx| kinds(cx).iter().any(|(k, _)| k == "submit_review"));
     let review = kinds(cx).into_iter().find(|(k, _)| k == "submit_review").unwrap().1;
@@ -402,13 +389,13 @@ fn escape_cancels_the_box_and_remove_drops_a_draft(cx: &mut TestAppContext) {
     let (_, tab) = open_files(cx, handle, &ws);
     open_composer(cx, handle, &tab, DiffLineRange::new("a.txt", DiffSide::Modified, 2, 2));
     cx.update_window(handle, |_, window, cx| window.input("gone", cx)).unwrap();
-    press(cx, handle, "escape");
+    press_now(cx, handle, "escape");
     cx.read(|cx| assert!(tab.read(cx).composer.is_none()));
     assert!(drafts(cx, &tab).is_empty());
 
     open_composer(cx, handle, &tab, DiffLineRange::new("a.txt", DiffSide::Modified, 2, 2));
     cx.update_window(handle, |_, window, cx| window.input("kept", cx)).unwrap();
-    press(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "ctrl-enter");
     assert_eq!(drafts(cx, &tab).len(), 1);
     tab.update(cx, |tab, cx| tab.remove_draft(0, cx));
     assert!(drafts(cx, &tab).is_empty());
@@ -420,15 +407,15 @@ fn toolbar_comment_opens_the_box_for_the_selected_lines(cx: &mut TestAppContext)
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
     // Nothing selected: the button does nothing.
-    click(cx, handle, "files-comment");
+    click_now(cx, handle, "files-comment");
     cx.read(|cx| assert!(tab.read(cx).composer.is_none()));
     let diff = cx.read(|cx| tab.read(cx).diff.clone().unwrap());
     diff.update(cx, |diff, cx| {
         diff.set_selected_lines(Some(DiffLineRange::new("a.txt", DiffSide::Modified, 2, 3)), cx);
     });
-    click(cx, handle, "files-comment");
+    click_now(cx, handle, "files-comment");
     cx.update_window(handle, |_, window, cx| window.input("two lines", cx)).unwrap();
-    press(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "ctrl-enter");
     let d = drafts(cx, &tab);
     assert_eq!((d[0].path.as_str(), d[0].line, d[0].start_line), ("a.txt", 3, Some(2)));
 }
@@ -438,7 +425,7 @@ fn toolbar_comment_opens_the_box_for_the_selected_lines(cx: &mut TestAppContext)
 fn add_draft(cx: &mut TestAppContext, handle: AnyWindowHandle, tab: &Entity<FilesTab>, text: &str) {
     open_composer(cx, handle, tab, DiffLineRange::new("b.txt", DiffSide::Modified, 2, 2));
     cx.update_window(handle, |_, window, cx| window.input(text, cx)).unwrap();
-    press(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "ctrl-enter");
 }
 
 fn store_count(cx: &mut TestAppContext, pr: i64) -> usize {
@@ -471,14 +458,14 @@ fn drafts_stay_with_the_pr_across_an_item_switch(cx: &mut TestAppContext) {
 
     // Back on the PR: the rebuilt Files tab shows the draft and the
     // composer still sends it.
-    press(cx, handle, "k");
+    press_now(cx, handle, "k");
     assert_eq!(cx.read(|cx| queue.read(cx).selected_key().map(str::to_owned)).as_deref(), Some("101"));
     wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
     reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Files, cx));
     let tab = files_tab(cx, &reading);
     wait_for(cx, "files ready", |cx| ready(cx, &tab));
     assert_eq!(drafts(cx, &tab)[0].body_md, "keep me");
-    press(cx, handle, "a");
+    press_now(cx, handle, "a");
     cx.executor().advance_clock(crate::views::queue::UNDO_DONE);
     wait_for(cx, "review queued", |cx| kinds(cx).iter().any(|(k, _)| k == "submit_review"));
     assert!(kinds(cx).into_iter().any(|(k, p)| k == "submit_review" && p.contains("keep me")));
@@ -511,7 +498,7 @@ fn closing_a_pr_tab_with_drafts_asks_first(cx: &mut TestAppContext) {
     assert_eq!(tab_titles(cx, &ws), ["Inbox", "*#1 a pull request"]);
 
     // Ctrl+W asks; Cancel keeps the tab.
-    press(cx, handle, "ctrl-w");
+    press_now(cx, handle, "ctrl-w");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
@@ -519,7 +506,7 @@ fn closing_a_pr_tab_with_drafts_asks_first(cx: &mut TestAppContext) {
 
     // The tab's own close button asks too; Close tab closes it. The
     // drafts stay for the session.
-    click(cx, handle, "tab-close-drafts");
+    click_now(cx, handle, "tab-close-drafts");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Close tab");
     cx.run_until_parked();
@@ -532,7 +519,7 @@ fn a_pr_tab_without_drafts_closes_at_once(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     open_pr_tab(cx, handle, &ws);
-    press(cx, handle, "ctrl-w");
+    press_now(cx, handle, "ctrl-w");
     assert!(!cx.has_pending_prompt());
     cx.run_until_parked();
     assert_eq!(tab_titles(cx, &ws), ["*Inbox"]);

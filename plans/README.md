@@ -9,8 +9,8 @@ starting, honor its STOP conditions, and update your row when done.
 
 | Plan | Title | Priority | Effort | Depends on | Status |
 |------|-------|----------|--------|------------|--------|
-| 001 | [fl-app UI tests use one set of helpers](001-shared-ui-test-helpers.md) | P1 | S | — | TODO |
-| 002 | [Queue shows read failures and uses the shared list helpers](002-queue-uses-shared-list-helpers.md) | P1 | S | 001 | REJECTED (folded into G5 step 4 as its first commit, 2026-12-10) |
+| 001 | [fl-app UI tests use one set of helpers](001-shared-ui-test-helpers.md) | P1 | S | — | DONE (first commit of G5 step 4, 2026-12-13; `click` in `signin` and `merge_batch` tests stays local: no shared match) |
+| 002 | [Queue shows read failures and uses the shared list helpers](002-queue-uses-shared-list-helpers.md) | P1 | S | 001 | DONE (in G5 step 4, 2026-12-13) |
 | 004 | [Files tab drops out-of-date thread reads](004-files-tab-thread-reload-guard.md) | P1 | S | — | TODO |
 | 003 | [One list of data-changed scopes](003-data-changed-scope-constants.md) | P2 | S | — | REJECTED (superseded by G5 step 3: scope enum + subscribe helper, 2026-12-10) |
 | 005 | [Reading-pane text box and return focus](005-reading-pane-text-box-and-return-focus.md) | P2 | M | 001 | TODO |
@@ -41,13 +41,13 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
 ## Owner decisions surfaced (not in any plan)
 
 - Sign-in dialog radius: settled by plan 011 step 7, every dialog uses `RADIUS_LG` (10 px).
-- Keep-selection rule after reload: Queue moves to the neighbour row; flat
-  lists drop the selection. Decide one rule before moving Queue onto `Rows` (plan 002 notes).
+- Keep-selection rule after reload: decided 2026-12-13, every list moves to the
+  neighbour row (done in G5 step 4).
 - `docs/HANDOFF.md` scope list lacks `views` (plan 003 notes). (HANDOFF was rewritten 2026-12-10; the old list is in `docs/handoff/archive/2026-12-10.md`.)
 
 ## Findings considered and rejected
 
-- Move Queue fully onto `Rows<T>` (~80 more lines): needs a generic key type, group counts, a variable-height list and a selection-rule decision. Too large for one plan; deferred (see 002).
+- Move Queue fully onto `Rows<T>` (~80 more lines): needs a generic key type, group counts, a variable-height list and a selection-rule decision. Too large for one plan; done in G5 step 4 (2026-12-13).
 - Shared view root (`key_context("List")` + actions): each view binds different actions; small gain.
 - Search's 40 px bar vs the 36 px list headers: a query bar with an input, not drift.
 - Shared `toggle_pin` handler for Repos / Explore / Repo: 3 lines each; `set_pinned` is already shared.

@@ -2,7 +2,7 @@ use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
-use crate::test_support::{open, press, type_text};
+use crate::test_support::{click, open, press, type_text};
 use crate::theme::{ActivePalette as _, Choices, Pick};
 use crate::workspace::Workspace;
 
@@ -12,17 +12,6 @@ fn start(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>, tempfi
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
     (handle, ws, dir)
-}
-
-fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) {
-    let id = id.into();
-    cx.update_window(handle, |_, window, cx| {
-        window.click(id, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
 }
 
 fn open_dialog(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) {

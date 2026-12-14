@@ -1,7 +1,7 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, FocusHandle, TestAppContext, point, px};
 
-use crate::test_support::open_seeded;
+use crate::test_support::{open_seeded, press, tabs, type_text};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
@@ -29,36 +29,12 @@ fn start(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>, tempfi
     (handle, ws, dir)
 }
 
-fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.press(key, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-}
-
-fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.input(text, cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-}
-
 fn focus_id(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<FocusHandle> {
     cx.update_window(handle, |_, window, cx| window.focused(cx)).unwrap()
 }
 
 fn labels(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<Vec<String>> {
     cx.read(|cx| ws.read(cx).palette().map(|p| p.read(cx).labels(cx)))
-}
-
-fn tabs(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
-    cx.read(|cx| ws.read(cx).tab_groups(cx).into_iter().next().unwrap())
 }
 
 fn has(labels: &Option<Vec<String>>, label: &str) -> bool {

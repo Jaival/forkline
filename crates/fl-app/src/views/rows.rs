@@ -1,7 +1,8 @@
-//! Paged, selectable rows behind the flat lists of step 7 (Repositories,
-//! Starred, Explore, Search, Home).
+//! Paged, selectable rows behind every list: the flat ones (Repositories,
+//! Starred, Explore, Search) and the grouped `Queue`.
 //!
-//! A view keeps a [`Rows`] and implements [`HasRows`]; [`list_keys`] wires
+//! A view keeps a [`Rows`] and implements [`HasRows`]. A flat list also
+//! implements [`FlatList`]: [`list_keys`] wires
 //! `j` / `k` / `Enter`, [`row_shell`] gives a row its selection look and
 //! clicks, [`list`] renders the virtualized list and loads the next page on
 //! scroll. Reads run on a background thread; a `generation` drops stale ones.
@@ -30,7 +31,7 @@ use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
 
 /// Start the next page when the rendered range ends this close to the end.
-const LOAD_AHEAD: usize = 20;
+pub(super) const LOAD_AHEAD: usize = 20;
 
 /// Reads one page of rows.
 pub type Fetch<T> = Arc<dyn Fn(&Connection, PageReq) -> rusqlite::Result<Page<T>> + Send + Sync>;
@@ -44,8 +45,8 @@ pub struct Rows<T> {
     generation: u32,
     fetch: Fetch<T>,
     page_size: u32,
-    /// Stable key of a row, to keep the selection across reloads.
-    key: fn(&T) -> i64,
+    /// Two reads of the same row, to keep the selection across reloads.
+    same: fn(&T, &T) -> bool,
     pub scroll: UniformListScrollHandle,
     /// The first page of the current fetch is in.
     pub loaded: bool,
@@ -60,6 +61,12 @@ pub trait HasRows: Sized + 'static {
     type Row: Send + 'static;
     fn rows(&self) -> &Rows<Self::Row>;
     fn rows_mut(&mut self) -> &mut Rows<Self::Row>;
+    /// A read replaced the rows or added a page.
+    fn rows_changed(&mut self, _cx: &mut Context<Self>) {}
+}
+
+/// A view whose [`Rows`] show as one flat [`list`] of [`row_shell`]s.
+pub trait FlatList: HasRows {
     /// The tab `Enter` and double-click open for a row.
     fn open_ref(&self, row: &Self::Row) -> Option<ViewRef>;
     /// The right-click menu of a row.
@@ -99,7 +106,7 @@ macro_rules! rows_field {
 pub(crate) use rows_field;
 
 impl<T: Send + 'static> Rows<T> {
-    pub fn new(fetch: Fetch<T>, page_size: u32, key: fn(&T) -> i64) -> Self {
+    pub fn new(fetch: Fetch<T>, page_size: u32, same: fn(&T, &T) -> bool) -> Self {
         Self {
             items: Vec::new(),
             next: None,
@@ -108,7 +115,7 @@ impl<T: Send + 'static> Rows<T> {
             generation: 0,
             fetch,
             page_size,
-            key,
+            same,
             scroll: UniformListScrollHandle::new(),
             loaded: false,
             failed: false,
@@ -118,17 +125,48 @@ impl<T: Send + 'static> Rows<T> {
 
     /// Read the first page on this thread, so the first frame has rows.
     pub fn load_now(&mut self, cx: &App) {
-        let fetch = self.fetch.clone();
+        self.load_now_with(cx, |_| Ok(()));
+    }
+
+    /// [`Rows::load_now`] that also reads `extra`, on the same connection:
+    /// another one has a cold cache. `None` when the read failed.
+    pub fn load_now_with<X>(
+        &mut self,
+        cx: &App,
+        extra: impl FnOnce(&Connection) -> rusqlite::Result<X>,
+    ) -> Option<X> {
         let req = PageReq { offset: 0, limit: self.page_size };
-        match Store::global(cx).read(cx).db().read(|c| fetch(c, req)) {
-            Ok(page) => {
-                self.items = page.items;
-                self.next = page.next;
-                self.failed = false;
-            }
-            Err(_) => self.failed = true,
-        }
+        let read = Store::global(cx).read(cx).db().read(|c| Ok(((self.fetch)(c, req)?, extra(c)?)));
         self.loaded = true;
+        self.failed = read.is_err();
+        let (page, extra) = read.ok()?;
+        self.items = page.items;
+        self.next = page.next;
+        Some(extra)
+    }
+
+    /// Show the rows of `fetch` instead, read on this thread with `extra`
+    /// (see [`Rows::load_now_with`]); no selection.
+    pub fn show_now<X>(
+        &mut self,
+        fetch: Fetch<T>,
+        cx: &App,
+        extra: impl FnOnce(&Connection) -> rusqlite::Result<X>,
+    ) -> Option<X> {
+        self.fetch = fetch;
+        // Reads in flight are for the old rows.
+        self.generation += 1;
+        self.loading = false;
+        self.selected = None;
+        self.items.clear();
+        self.next = None;
+        self.load_now_with(cx, extra)
+    }
+
+    /// Changes whenever the rows are read from the start again: a read tied
+    /// to the rows on show is stale once this moved.
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     pub fn selected_row(&self) -> Option<&T> {
@@ -151,28 +189,55 @@ impl<T: Send + 'static> Rows<T> {
     /// Show the rows of `fetch` instead: no selection, first page in the
     /// background. The old rows stay until it arrives.
     pub fn reset<V: HasRows<Row = T>>(&mut self, fetch: Fetch<T>, cx: &mut Context<V>) {
+        self.reset_then(fetch, cx, |_, _| {});
+    }
+
+    /// [`Rows::reset`], then `done` once the first page is in.
+    pub fn reset_then<V: HasRows<Row = T>>(
+        &mut self,
+        fetch: Fetch<T>,
+        cx: &mut Context<V>,
+        done: impl FnOnce(&mut V, &mut Context<V>) + 'static,
+    ) {
         let started = Instant::now();
         self.fetch = fetch;
         self.selected = None;
         self.loaded = false;
         self.first_page_ms = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.read(1, false, cx, move |rows| rows.first_page_ms = Some(started.elapsed().as_secs_f64() * 1000.0));
+        self.read(1, false, cx, |_| Ok(()), move |v, (), cx| {
+            v.rows_mut().first_page_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+            done(v, cx);
+        });
     }
 
-    /// Read again as many pages as are loaded; keep the selection by key.
+    /// Read again as many pages as are loaded; keep the selection by key, or
+    /// move it to the neighbour when its row left.
     pub fn reload<V: HasRows<Row = T>>(&mut self, cx: &mut Context<V>) {
-        self.read(0, true, cx, |_| {});
+        self.reload_with(cx, |_| Ok(()), |_, (), _| {});
+    }
+
+    /// [`Rows::reload`] that reads `extra` on the same connection and hands
+    /// it to `done` with the new rows in place.
+    pub fn reload_with<V: HasRows<Row = T>, X: Send + 'static>(
+        &mut self,
+        cx: &mut Context<V>,
+        extra: impl FnOnce(&Connection) -> rusqlite::Result<X> + Send + 'static,
+        done: impl FnOnce(&mut V, X, &mut Context<V>) + 'static,
+    ) {
+        self.read(0, true, cx, extra, done);
     }
 
     /// Read `pages` pages from the start (0: as many as are loaded now) and
-    /// replace the rows; `keep` keeps the selection by key, else none.
-    fn read<V: HasRows<Row = T>>(
+    /// replace the rows; `keep` keeps the selection (see [`Rows::reload`]),
+    /// else none. A failed read keeps the old rows and skips `done`.
+    fn read<V: HasRows<Row = T>, X: Send + 'static>(
         &mut self,
         pages: usize,
         keep: bool,
         cx: &mut Context<V>,
-        done: impl FnOnce(&mut Rows<T>) + 'static,
+        extra: impl FnOnce(&Connection) -> rusqlite::Result<X> + Send + 'static,
+        done: impl FnOnce(&mut V, X, &mut Context<V>) + 'static,
     ) {
         self.generation += 1;
         self.loading = true;
@@ -187,7 +252,7 @@ impl<T: Send + 'static> Rows<T> {
                 items.extend(page.items);
                 next = page.next;
             }
-            Ok((items, next))
+            Ok((items, next, extra(c)?))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -199,16 +264,22 @@ impl<T: Send + 'static> Rows<T> {
                 rows.loading = false;
                 rows.loaded = true;
                 match result {
-                    Ok((items, next)) => {
-                        let before = keep.then(|| rows.selected_row().map(rows.key)).flatten();
-                        rows.selected = before.and_then(|k| items.iter().position(|r| (rows.key)(r) == k));
+                    Ok((items, next, extra)) => {
+                        // A selected row that left passes the selection to the
+                        // row that took its place, so `j` / `k` go on from there.
+                        rows.selected = rows.selected.filter(|_| keep).and_then(|ix| {
+                            let before = &rows.items[ix];
+                            let last = items.len().checked_sub(1)?;
+                            Some(items.iter().position(|r| (rows.same)(r, before)).unwrap_or(ix.min(last)))
+                        });
                         rows.items = items;
                         rows.next = next;
                         rows.failed = false;
+                        v.rows_changed(cx);
+                        done(v, extra, cx);
                     }
                     Err(_) => rows.failed = true,
                 }
-                done(rows);
                 cx.notify();
             });
         })
@@ -216,7 +287,7 @@ impl<T: Send + 'static> Rows<T> {
     }
 
     /// Append the next page, if there is one and no read is in flight.
-    fn load_more<V: HasRows<Row = T>>(&mut self, cx: &mut Context<V>) {
+    pub fn load_more<V: HasRows<Row = T>>(&mut self, cx: &mut Context<V>) {
         let Some(offset) = self.next else { return };
         if self.loading {
             return;
@@ -235,6 +306,7 @@ impl<T: Send + 'static> Rows<T> {
                 if let Ok(page) = page {
                     rows.items.extend(page.items);
                     rows.next = page.next;
+                    v.rows_changed(cx);
                     cx.notify();
                 }
             });
@@ -248,14 +320,14 @@ impl<T: Send + 'static> Rows<T> {
     }
 }
 
-fn open<V: HasRows>(v: &V, window: &mut Window, cx: &mut App) {
+fn open<V: FlatList>(v: &V, window: &mut Window, cx: &mut App) {
     if let Some(view_ref) = v.rows().selected_row().and_then(|row| v.open_ref(row)) {
         window.dispatch_action(Box::new(OpenView(view_ref)), cx);
     }
 }
 
 /// Attach the list keys (`j` / `k` / arrows / `Enter`) to the view root.
-pub fn list_keys<V: HasRows>(root: Div, cx: &mut Context<V>) -> Div {
+pub fn list_keys<V: FlatList>(root: Div, cx: &mut Context<V>) -> Div {
     root.on_action(cx.listener(|v: &mut V, _: &SelectNext, _, cx| {
         if v.rows_mut().move_by(1) {
             cx.notify();
@@ -270,8 +342,8 @@ pub fn list_keys<V: HasRows>(root: Div, cx: &mut Context<V>) -> Div {
 }
 
 /// One row: fixed height, selection tint and bar, hover, click selects,
-/// double-click opens and right-click shows [`HasRows::menu`].
-pub fn row_shell<V: HasRows>(id: &'static str, ix: usize, height: f32, v: &V, cx: &Context<V>) -> impl gpui_kit::ParentElement + IntoElement + use<V> {
+/// double-click opens and right-click shows [`FlatList::menu`].
+pub fn row_shell<V: FlatList>(id: &'static str, ix: usize, height: f32, v: &V, cx: &Context<V>) -> impl gpui_kit::ParentElement + IntoElement + use<V> {
     let p = cx.palette();
     let selected = v.rows().selected == Some(ix);
     let row = div()
