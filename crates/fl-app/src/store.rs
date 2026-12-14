@@ -153,6 +153,7 @@ impl Store {
     /// only computed.
     fn resolve_clone(&self, pr_id: IssueId) -> impl FnOnce() -> Result<(std::path::PathBuf, pr::DiffTarget), String> + Send + 'static {
         let (db, git, sync, offline) = (self.db.clone(), self.git.clone(), self.sync.clone(), self.offline);
+        let runtime = self.runtime.handle().clone();
         move || {
             let target = db
                 .read(|c| pr::diff_target(c, pr_id))
@@ -162,8 +163,16 @@ impl Store {
                 git.root().join(&target.owner).join(format!("{}.git", target.name))
             } else {
                 let oids = [target.base_oid.as_str(), target.head_oid.as_str()];
-                git.ensure_commits(&target.owner, &target.name, sync.token().as_deref(), &oids)
-                    .map_err(|e| e.to_string())?
+                let fetch = |token: Option<String>| git.ensure_commits(&target.owner, &target.name, token.as_deref(), &oids);
+                let token = sync.token();
+                let known = token.is_some();
+                // Local commits need no token, so wait for its check only
+                // when the clone does.
+                let clone = match fetch(token) {
+                    Err(_) if !known => fetch(runtime.block_on(sync.verified_token()).map_err(|e| e.to_string())?),
+                    done => done,
+                };
+                clone.map_err(|e| e.to_string())?
             };
             Ok((clone, target))
         }

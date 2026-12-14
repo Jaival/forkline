@@ -56,8 +56,15 @@ All on `main`.
 ## Next
 
 The multi-account phase: `docs/design/multi-account-plan.md` (agreed
-2026-12-14). Build its step 1 first; it also fixes two sign-in bugs that exist
-today. It needs no SQL migration.
+2026-12-14). It needs no SQL migration.
+
+1. Step 1, a token bound to its user: branch `multi-step1-token-identity`,
+   not merged. `Engine::verified_token` asks GitHub once per launch whose
+   token it is; nothing syncs or sends before it matches `viewer`. It fixes
+   two bugs: queued actions could go out as another user, and sign-out did
+   not hold when `gh` had a token. Not tried against real GitHub yet, and not
+   benched (the bench is offline).
+2. Step 2, one `Store` per account.
 
 ## Open decisions
 
@@ -67,7 +74,9 @@ None.
 
 - UI tests that wait for the engine (`test_support::wait_for`, 2 s limit) can
   time out when the machine is slow: on 2026-12-13, a different test each
-  time, only in fl-app runs of 19 s or more (normal: 7-10 s).
+  time, only in fl-app runs of 19 s or more (normal: 7-10 s). Again on
+  2026-12-14: runs of 20-27 s on the base and the new build in alternation,
+  up to 3 timeouts in a run on both.
 - Slow launch in the G5 step 1 bench (2026-12-07): 1.17-1.69 s on both the
   base and the new build; earlier notes had 243-292 ms.
 - The bench's slow mode (30 fps, sometimes search p95 about 65 ms). Likely

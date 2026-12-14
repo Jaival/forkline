@@ -305,7 +305,7 @@ impl Render for SignIn {
                     ),
             );
         let body = if self.auth.env_override {
-            // The env token comes first (`fl_sync::auth::token`), so a new
+            // The env token comes first (`fl_sync::auth::sources`), so a new
             // token would not be used.
             div()
                 .child("GitHub rejected FORKLINE_GITHUB_TOKEN. Set it to a valid token, or unset it, and restart Forkline.")

@@ -24,7 +24,7 @@ combined inbox.
   clones and tokio runtime. Views look it up when they need it
   (`Store::global`), not when they are built.
 
-Two bugs in this, found by reading the code (not reproduced yet):
+Two bugs in this, both fixed by step 1 (`crates/fl-sync/tests/identity.rs`):
 
 - **Queued actions can change owner.** Nothing checks that the token belongs
   to `viewer`: `GET /user` runs only when the row is missing, and
@@ -34,9 +34,7 @@ Two bugs in this, found by reading the code (not reproduced yet):
   inbox and pins mix too.
 - **Sign out does nothing for `gh` users.** It deletes the stored token; the
   next lookup falls through to `gh auth token` and the user is signed in
-  again. No test can show this now: `Config::test` skips `auth::token()`.
-
-Step 1 fixes both, each with a failing test first.
+  again.
 
 ## Decisions
 
@@ -96,8 +94,9 @@ The handoff expected a schema change. With A there is none.
   ask for a new sign-in. Once the check matches, the token is copied to the
   new entry and the old one is deleted. On a mismatch the old entry stays: it
   may belong to another data directory.
-- `gh` is asked for a named user: `gh auth token --user <login>`. Only an
-  unclaimed database uses `gh`'s active account.
+- `gh` is asked for a named user first: `gh auth token --user <login>`, then
+  for its active account (an old `gh` has no `--user`). The identity check
+  decides whether either may be used.
 - `signed_out` blocks every source except the env token until the user signs
   in again in this data directory.
 
@@ -170,7 +169,7 @@ One branch and PR per step. Each ends with
 `cargo clippy --workspace --all-targets -- -D warnings` and
 `cargo test --workspace`.
 
-1. **A token bound to its user** (D3). Make the token sources injectable so
+1. **A token bound to its user** (D3). Done 2026-12-14. Make the token sources injectable so
    tests can cover them; the identity check; entries per user id; `gh --user`;
    sign-out that holds (the flag is a settings row until step 3) and keeps
    `viewer`. Until step 3, signing in as another user than `viewer` is refused
@@ -227,4 +226,3 @@ without background accounts would strand queued actions after a restart.
 |---|---|---|---|
 | Already signed out at upgrade (so `viewer` is gone), then a different user signs in | Rare, once | About 15 lines and a question to the user | They claim the old cache and its unsent actions, as today |
 | Two accounts share clones of one repo | Some users | Reference counts on removal | The repo is cloned twice |
-| `gh` too old for `--user` | Rare | A second lookup path | That user signs in through the dialog |
