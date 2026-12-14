@@ -6,7 +6,7 @@ icons (bench tables, per-step notes, older open decisions) is in
 
 ## Done
 
-All on `main`, except G5 step 6 (its PR is not merged yet).
+All on `main`.
 
 - G0-G4 (last: PR #25, G4 step 5, frame-rate gap inconclusive).
 - G5 step 1, shared time text, empty states, `Load<T>`, fading hovers (PR #26).
@@ -41,7 +41,7 @@ All on `main`, except G5 step 6 (its PR is not merged yet).
   and a rate limit between two pages. One change: a capped REST list no
   longer requests one more page and drops it. Not benched: the bench does not
   sync. Also plan 010 part C.
-- G5 step 6 (branch `g5-step6-fl-ui`), the last G5 step: new crate `fl-ui`
+- G5 step 6 (PR #34), the last G5 step: new crate `fl-ui`
   with the transitions, `SmoothWheel`, `Toast`, `avatar`, the type scale and
   the colour maths. It depends on gpui-kit only, and a test draws the widgets
   in a plain gpui-kit window. Its theme boundary is the gpui-component theme,
@@ -55,8 +55,9 @@ All on `main`, except G5 step 6 (its PR is not merged yet).
 
 ## Next
 
-1. G5 step 6: merge its PR. G5 is then done.
-2. The multi-account phase. Plan it before code (schema change).
+The multi-account phase: `docs/design/multi-account-plan.md` (agreed
+2026-12-14). Build its step 1 first; it also fixes two sign-in bugs that exist
+today. It needs no SQL migration.
 
 ## Open decisions
 
@@ -116,7 +117,7 @@ the row that took its place (the last row if none did).
 ## Read first
 
 - `AGENTS.md` (Checks)
-- `docs/design/g5-reuse-plan.md`
+- `docs/design/multi-account-plan.md`
 - `docs/adr/0001-gpui.md`
 - `crates/fl-db/migrations/`, `crates/fl-app/src/signin.rs`,
   `crates/fl-app/src/store.rs`, `crates/fl-sync/src/sync.rs` (multi-account)
