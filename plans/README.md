@@ -18,7 +18,7 @@ starting, honor its STOP conditions, and update your row when done.
 | 006 | [Repositories and Explore share repo row parts](006-shared-repo-row-parts.md) | P3 | S | 001 | TODO |
 | 007 | [Flat lists share one header bar](007-shared-list-header.md) | P3 | S | 006 | TODO |
 | 009 | [Overlays share a backdrop base and dialog surface](009-shared-overlay-and-dialog-surface.md) | P3 | S | 008 | TODO |
-| 010 | [Small backend de-dups (fake clock, fl-db tests, REST paging)](010-backend-small-dedups.md) | P3 | S | 008 | TODO (step B done in G5 step 2, `68343e7`; run A and C only) |
+| 010 | [Small backend de-dups (fake clock, fl-db tests, REST paging)](010-backend-small-dedups.md) | P3 | S | 008 | TODO (step B done in G5 step 2, `68343e7`; step C in G5 step 5, 2026-12-14; run A only) |
 | 011 | [Links to GitHub, panes that fit, readable small text](011-ui-links-narrow-window-contrast.md) | P1 | M | PRs #23, #26, #27 | DONE (PR #30, merged 2026-12-13; benched 2026-12-13: 11 of 12 rounds within budget, the other in the 30 fps slow mode that also hit the base) |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
