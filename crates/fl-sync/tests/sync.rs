@@ -1,5 +1,6 @@
 mod common;
 
+use fl_sync::sync::{FIRST_SYNC_PAGES, MAX_EXTRA_PAGES, SEARCH_MAX_HITS};
 use fl_types::{Action, AuthPoll, Scope};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path};
@@ -588,7 +589,7 @@ async fn comments_beyond_one_page_are_fetched_with_node_queries() {
     Mock::given(method("POST"))
         .and(path("/graphql"))
         .and(body_string_contains("node(id:$id)"))
-        .and(body_string_contains("\"c\":\"cur1\""))
+        .and(body_string_contains("\"after\":\"cur1\""))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "node": { "comments": {
             "pageInfo": { "hasPreviousPage": false, "startCursor": "cur0" }, "nodes": [comment(30), comment(31)]
         }}}})))
@@ -600,6 +601,91 @@ async fn comments_beyond_one_page_are_fetched_with_node_queries() {
     assert_eq!(env.engine.status().await.unwrap().error, None);
     assert_eq!(env.q::<i64>("SELECT count(*) FROM comments WHERE issue_id = 3"), 3);
     assert_eq!(env.q::<String>("SELECT group_concat(id) FROM (SELECT id FROM comments WHERE issue_id = 3 ORDER BY id)"), "30,31,32");
+}
+
+/// Every list and connection says there is more: each one stops at its own cap.
+#[tokio::test(flavor = "multi_thread")]
+async fn endless_lists_stop_at_their_page_caps() {
+    let env = deep_env(ResponseTemplate::new(204)).await;
+    env.db.write(|c| c.execute_batch("DELETE FROM sync_state WHERE key = 'notifications'")).unwrap();
+    let next = format!("<{}/notifications?page=2>; rel=\"next\"", env.server.uri());
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(200).insert_header("link", next.as_str()).set_body_json(json!([])))
+        .expect(3)
+        .mount(&env.server)
+        .await;
+    let mut node = issue_node(3, 3, "2024-02-01T00:00:00Z");
+    node["comments"] = json!({ "totalCount": 5000, "pageInfo": { "hasPreviousPage": true, "startCursor": "c" }, "nodes": [comment(32)] });
+    node["timelineItems"] = json!({ "pageInfo": { "hasNextPage": true, "endCursor": "t" }, "nodes": [] });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("issues(first"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "repository": { "issues": {
+            "pageInfo": { "hasNextPage": true, "endCursor": "i" }, "nodes": [node]
+        }}}})))
+        .expect(FIRST_SYNC_PAGES as u64)
+        .mount(&env.server)
+        .await;
+    // The same issue is on every page, so its connections are paged each time.
+    let per_connection = (FIRST_SYNC_PAGES * MAX_EXTRA_PAGES) as u64;
+    for (query, field, info) in [
+        ("comments(last:100,before", "comments", json!({ "hasPreviousPage": true, "startCursor": "c" })),
+        ("timelineItems(first:100", "timelineItems", json!({ "hasNextPage": true, "endCursor": "t" })),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(body_string_contains("node(id:$id)"))
+            .and(body_string_contains(query))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "node": { field: { "pageInfo": info, "nodes": [] } } } })))
+            .expect(per_connection)
+            .mount(&env.server)
+            .await;
+    }
+
+    env.engine.sync_once().await;
+    assert_eq!(env.engine.status().await.unwrap().error, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limit_between_pages_pauses_and_keeps_the_cursor() {
+    let env = deep_env(ResponseTemplate::new(204)).await;
+    let mut node = issue_node(3, 3, "2024-02-01T00:00:00Z");
+    node["comments"] = json!({ "totalCount": 300, "pageInfo": { "hasPreviousPage": true, "startCursor": "c" }, "nodes": [comment(32)] });
+    mount_issues(&env, node).await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("node(id:$id)"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "errors": [{ "type": "RATE_LIMITED", "message": "limit" }] })))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+
+    env.engine.sync_once().await;
+    assert!(env.engine.status().await.unwrap().paused);
+    // Half an issue is not written, and the next run starts at the same place.
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM issues WHERE id = 3"), 0);
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM sync_state WHERE key = 'repo:1:issues'"), 0);
+    env.engine.sync_once().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_reads_at_most_its_hit_limit() {
+    let env = search_env().await;
+    let hits: Vec<Value> = (0..100).map(|i| json!({ "id": format!("I_{i}"), "databaseId": 1, "updatedAt": "1970-01-01T00:00:00Z" })).collect();
+    // Issue 1 is cached and current, so no hit is fetched in full.
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("assignee:@me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "search": {
+            "pageInfo": { "hasNextPage": true, "endCursor": "s" }, "nodes": hits
+        }}})))
+        .expect(SEARCH_MAX_HITS as u64 / 100)
+        .mount(&env.server)
+        .await;
+
+    env.engine.sync_once().await;
+    assert_eq!(env.engine.status().await.unwrap().error, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -623,7 +709,7 @@ async fn timeline_events_are_written_and_replaced() {
     Mock::given(method("POST"))
         .and(path("/graphql"))
         .and(body_string_contains("node(id:$id)"))
-        .and(body_string_contains("\"c\":\"t1\""))
+        .and(body_string_contains("\"after\":\"t1\""))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "node": { "timelineItems": {
             "pageInfo": { "hasNextPage": false, "endCursor": "t2" }, "nodes": [
                 { "__typename": "CrossReferencedEvent", "createdAt": at, "actor": null,

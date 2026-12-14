@@ -1,4 +1,4 @@
-# Handoff: G5 code reuse (2026-12-13)
+# Handoff: G5 code reuse (2026-12-14)
 
 Current state only. The full log of Phases 0-1, G0-G4, G5 step 1 and the own
 icons (bench tables, per-step notes, older open decisions) is in
@@ -6,7 +6,7 @@ icons (bench tables, per-step notes, older open decisions) is in
 
 ## Done
 
-All on `main`, except G5 step 4 (its PR is not merged yet).
+All on `main`, except G5 step 5 (its PR is not merged yet).
 
 - G0-G4 (last: PR #25, G4 step 5, frame-rate gap inconclusive).
 - G5 step 1, shared time text, empty states, `Load<T>`, fading hovers (PR #26).
@@ -23,7 +23,7 @@ All on `main`, except G5 step 4 (its PR is not merged yet).
   helper, `store::on_change`, at all 12 sites. No behaviour change. Benched
   2026-12-13 against `08de34e`, 6 alternated rounds, app in the foreground:
   no budget missed, median `diff_scroll_fps` 240 on both.
-- G5 step 4 (branch `g5-step4-rows`): the Queue (Home, Inbox, PRs, Issues,
+- G5 step 4 (PR #32): the Queue (Home, Inbox, PRs, Issues,
   Reviews) pages, reloads and filters through the shared `Rows`. Any view
   with a `Rows` implements `HasRows`; flat lists also `FlatList`. The Queue's
   drawing code is in `views/queue/render.rs`. Also plans 001 (one set of UI
@@ -34,11 +34,18 @@ All on `main`, except G5 step 4 (its PR is not merged yet).
   (see "Not investigated"), on both builds. Read a first frame's rows and
   totals on one connection (`Rows::load_now_with`): two `db.read` calls use
   two readers, and startup was 6-10 ms slower.
+- G5 step 5 (branch `g5-step5-sync-paging`): every paged GitHub read goes
+  through `Github::rest_all` (Link header) or `Github::graphql_pages`
+  (cursor), both in `github.rs`. `sync.rs` is split by area into `sync/`;
+  what callers use is re-exported from `sync`. New tests hold each page cap
+  and a rate limit between two pages. One change: a capped REST list no
+  longer requests one more page and drops it. Not benched: the bench does not
+  sync. Also plan 010 part C.
 
 ## Next
 
-1. G5 step 4: merge its PR.
-2. G5 steps 5-6 (fl-sync paging, `fl-ui` crate), one branch and PR per step.
+1. G5 step 5: merge its PR.
+2. G5 step 6 (`fl-ui` crate), own branch and PR.
 3. After G5: the multi-account phase. Plan it before code (schema change).
 
 ## Open decisions
@@ -101,4 +108,5 @@ the row that took its place (the last row if none did).
 - `AGENTS.md` (Checks)
 - `docs/design/g5-reuse-plan.md`
 - `docs/adr/0001-gpui.md`
-- `crates/fl-sync/src/sync.rs` and `github.rs` (step 5)
+- `crates/fl-app/src/motion.rs`, `smooth_scroll.rs`, `toast.rs`, `theme.rs`,
+  `rail.rs` (step 6)

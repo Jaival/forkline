@@ -116,6 +116,28 @@ impl Github {
         Ok(r.body["data"].take())
     }
 
+    /// The items of `resp` and of the pages its `Link` header leads to, at most
+    /// `max` pages in all. Empty for a 304.
+    pub async fn rest_all(&self, token: &str, mut resp: Resp, max: usize) -> Result<Vec<Value>> {
+        let mut items = Vec::new();
+        if resp.status == 304 {
+            return Ok(items);
+        }
+        items.append(&mut take_array(&mut resp.body));
+        for _ in 1..max {
+            let Some(next) = resp.next_link() else { break };
+            resp = self.rest(token, Method::GET, &next, None, &[]).await?;
+            items.append(&mut take_array(&mut resp.body));
+        }
+        Ok(items)
+    }
+
+    /// Page the GraphQL connection at `path` in the answer, at most `max`
+    /// pages. The query takes its cursor from `$after`.
+    pub fn graphql_pages<'a>(&'a self, token: &'a str, query: &'a str, vars: Value, path: &'a [&'a str], max: usize) -> Pages<'a> {
+        Pages { gh: self, token, query, vars, path, left: max }
+    }
+
     /// OAuth endpoints on the web host (form body, JSON answer, no token).
     pub async fn oauth(&self, path: &str, form: &[(&str, &str)]) -> Result<Value> {
         let resp = self
@@ -168,6 +190,48 @@ impl Github {
         }
         Err(Error::Api { status: code, message })
     }
+}
+
+/// Pages of one GraphQL connection; see `Github::graphql_pages`.
+pub struct Pages<'a> {
+    gh: &'a Github,
+    token: &'a str,
+    query: &'a str,
+    vars: Value,
+    path: &'a [&'a str],
+    /// Pages that may still be read; 0 after the last one.
+    left: usize,
+}
+
+impl Pages<'_> {
+    /// Go on after a page read elsewhere, given its `pageInfo`. A connection
+    /// that asks for `hasPreviousPage startCursor` pages backwards.
+    pub fn resume(&mut self, info: &Value) {
+        let more = info["hasNextPage"].as_bool().or(info["hasPreviousPage"].as_bool());
+        match info["endCursor"].as_str().or(info["startCursor"].as_str()) {
+            Some(cursor) if more == Some(true) => self.vars["after"] = cursor.into(),
+            _ => self.left = 0,
+        }
+    }
+
+    /// The nodes of the next page; `None` after the last page or `max` pages.
+    pub async fn next(&mut self) -> Result<Option<Vec<Value>>> {
+        if self.left == 0 {
+            return Ok(None);
+        }
+        self.left -= 1;
+        let mut data = self.gh.graphql(self.token, self.query, self.vars.clone()).await?;
+        let page = self.path.iter().fold(&mut data, |v, key| &mut v[*key]);
+        let nodes = take_array(&mut page["nodes"]);
+        let info = page["pageInfo"].take();
+        self.resume(&info);
+        Ok(Some(nodes))
+    }
+}
+
+/// The items of a JSON array; empty for anything else.
+fn take_array(v: &mut Value) -> Vec<Value> {
+    v.as_array_mut().map(std::mem::take).unwrap_or_default()
 }
 
 /// Network error text without the URL (it may carry query parameters).
