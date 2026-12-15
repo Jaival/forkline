@@ -72,11 +72,12 @@ None.
 
 ## Not investigated
 
-- UI tests that wait for the engine (`test_support::wait_for`, 2 s limit) can
+- UI tests that wait for the engine (`test_support::wait_for`) can
   time out when the machine is slow: on 2026-12-13, a different test each
   time, only in fl-app runs of 19 s or more (normal: 7-10 s). Again on
   2026-12-14: runs of 20-27 s on the base and the new build in alternation,
-  up to 3 timeouts in a run on both.
+  up to 3 timeouts in a run on both. On 2026-12-15 the limit went from 2 s
+  to 10 s. The cause is still not known.
 - Slow launch in the G5 step 1 bench (2026-12-07): 1.17-1.69 s on both the
   base and the new build; earlier notes had 243-292 ms.
 - The bench's slow mode (30 fps, sometimes search p95 about 65 ms). Likely

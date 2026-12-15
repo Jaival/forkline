@@ -71,7 +71,7 @@ pub fn wait_for(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppC
         if done(cx) {
             return;
         }
-        assert!(start.elapsed() < std::time::Duration::from_secs(2), "timed out waiting for: {what}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "timed out waiting for: {what}");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }

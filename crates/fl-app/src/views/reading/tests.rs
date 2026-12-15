@@ -960,7 +960,7 @@ fn the_merge_button_offers_the_method_last_sent_in_the_repo(cx: &mut TestAppCont
     reading.update(cx, |pane, cx| pane.pick_merge(fl_types::MergeMethod::Squash, cx));
     click_now(cx, handle, "action-merge-confirm");
     wait_for(cx, "method saved", |cx| saved_method(cx, 2).as_deref() == Some("squash"));
-    assert!(actions(cx).into_iter().any(|(k, p)| k == "merge" && p.contains("squash")));
+    wait_for(cx, "merge queued", |cx| actions(cx).into_iter().any(|(k, p)| k == "merge" && p.contains("squash")));
 
     // The next PR in that repo offers squash; a PR in another repo does not.
     let next = open_pr_in(cx, handle, &ws, 7);
