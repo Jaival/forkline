@@ -179,20 +179,31 @@ fn ids_json(ids: &[i64]) -> String {
 
 // ---- viewer ------------------------------------------------------------------
 
-/// Read `/user`, store the user row and the `viewer` setting. Returns the login.
-pub async fn viewer(gh: &Github, token: &str, db: &Arc<Db>) -> Result<String> {
+/// The GitHub user a database belongs to (the `viewer` setting).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Viewer {
+    pub id: i64,
+    pub login: String,
+}
+
+/// The user this database belongs to, once a token claimed it.
+pub fn viewer(conn: &Connection) -> rusqlite::Result<Option<Viewer>> {
+    let json = fl_db::queries::layout::setting(conn, "viewer")?;
+    Ok(json.and_then(|v| serde_json::from_str(&v).ok()))
+}
+
+/// Ask GitHub whose `token` this is: the user, and the raw `/user` response.
+pub async fn whoami(gh: &Github, token: &str) -> Result<(Viewer, Value)> {
     let me = gh.rest(token, Method::GET, "/user", None, &[]).await?.body;
     let (Some(id), Some(login)) = (me["id"].as_i64(), me["login"].as_str().map(str::to_owned)) else {
         return Err(crate::Error::Api { status: 200, message: "unexpected /user response".into() });
     };
-    let l = login.clone();
-    write(db, move |c| {
-        let tx = c.transaction()?;
-        user(&tx, &me)?;
-        fl_db::queries::layout::set_setting(&tx, "viewer", &json!({ "id": id, "login": l }).to_string())?;
-        tx.commit()?;
-        Ok(())
-    })
-    .await?;
-    Ok(login)
+    Ok((Viewer { id, login }, me))
+}
+
+/// Store the user row and the `viewer` setting from a `/user` response.
+pub fn save_viewer(tx: &Transaction<'_>, viewer: &Viewer, me: &Value) -> rusqlite::Result<()> {
+    user(tx, me)?;
+    let json = json!({ "id": viewer.id, "login": viewer.login });
+    fl_db::queries::layout::set_setting(tx, "viewer", &json.to_string())
 }

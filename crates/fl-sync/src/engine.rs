@@ -10,9 +10,10 @@ use fl_types::{Action, ActionId, AuthPoll, AuthState, DeviceCode, FailedAction, 
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use crate::auth::{self, Device};
+use crate::auth::{self, Device, Source, Tokens};
 use crate::github::{Github, LOW_REMAINING};
 use crate::queue::{self, Request};
+use crate::sync::Viewer;
 use crate::{Error, Result, now, read, sync, write};
 
 /// Loop tick: picks up newly pinned repos and due work.
@@ -21,13 +22,15 @@ const ACTION_TICK: Duration = Duration::from_secs(5);
 const REPOS_EVERY: i64 = 30 * 60;
 const DEEP_EVERY: i64 = 5 * 60;
 const NOTIFICATIONS_MIN: i64 = 60;
+/// Settings key: the user signed out, so no stored or `gh` token may be used
+/// until the next sign-in.
+const SIGNED_OUT: &str = "signed_out";
 
 pub struct Config {
     pub api: String,
     pub web: String,
     pub client_id: Option<String>,
-    /// Real app: OS credential store (+ env override). Tests: memory only.
-    pub use_keyring: bool,
+    pub tokens: Arc<dyn Tokens>,
 }
 
 impl Config {
@@ -36,14 +39,30 @@ impl Config {
             api: "https://api.github.com".into(),
             web: "https://github.com".into(),
             client_id: auth::CLIENT_ID.filter(|c| !c.is_empty()).map(Into::into),
-            use_keyring: true,
+            tokens: Arc::new(auth::System::default()),
         }
     }
 
-    /// Local mock server for tests; token kept in memory.
+    /// Local mock server for tests; tokens kept in memory.
     pub fn test(base: &str) -> Self {
-        Self { api: base.into(), web: base.into(), client_id: Some("test-client".into()), use_keyring: false }
+        let tokens = Arc::new(auth::Memory::default());
+        Self { api: base.into(), web: base.into(), client_id: Some("test-client".into()), tokens }
     }
+}
+
+/// Why no token may be used until the user signs in.
+enum Blocked {
+    /// GitHub answered 401.
+    Rejected,
+    /// The token is valid, but not for the user of this database.
+    WrongUser(String),
+}
+
+fn wrong_user(token: &Viewer, owner: &Viewer) -> String {
+    format!(
+        "This GitHub token belongs to {}, but the data here belongs to {}. Sign in as {}.",
+        token.login, owner.login, owner.login
+    )
 }
 
 #[derive(Default)]
@@ -54,10 +73,10 @@ struct Runtime {
     note: Option<String>,
     /// Notes already shown this launch: each shows once.
     noted: std::collections::HashSet<String>,
-    /// GitHub answered 401 for the current token.
-    token_rejected: bool,
+    /// The token GitHub said belongs to the database's user.
+    token: Option<String>,
+    blocked: Option<Blocked>,
     device: Option<Device>,
-    mem_token: Option<String>,
 }
 
 type Emitter = Box<dyn Fn(Scope) + Send + Sync>;
@@ -69,6 +88,8 @@ pub struct Engine {
     wake_sync: Notify,
     wake_actions: Notify,
     rt: Mutex<Runtime>,
+    /// Held while the token is checked or replaced.
+    identity: tokio::sync::Mutex<()>,
     emit: OnceLock<Emitter>,
 }
 
@@ -81,6 +102,7 @@ impl Engine {
             wake_sync: Notify::new(),
             wake_actions: Notify::new(),
             rt: Mutex::new(Runtime::default()),
+            identity: tokio::sync::Mutex::new(()),
             emit: OnceLock::new(),
         })
     }
@@ -100,20 +122,76 @@ impl Engine {
         self.rt.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Current token, unless GitHub rejected it. Never log the result.
+    /// The token, if [`Self::verified_token`] has found it already. Never log
+    /// the result.
     pub fn token(&self) -> Option<String> {
-        let rt = self.rt();
-        if rt.token_rejected {
-            return None;
-        }
-        if self.cfg.use_keyring { auth::token() } else { rt.mem_token.clone() }
+        self.rt().token.clone()
     }
 
-    /// Tests: sign in without the device flow.
+    /// The token of the user this database belongs to. The first call of a
+    /// launch asks GitHub who the token belongs to; every request for this
+    /// database must use the result, so that cached data and queued actions
+    /// never go out as someone else. A database with no user yet gets the
+    /// token's. `None`: the user must sign in. Never log the result.
+    pub async fn verified_token(&self) -> Result<Option<String>> {
+        let _identity = self.identity.lock().await;
+        {
+            let rt = self.rt();
+            if rt.token.is_some() || rt.blocked.is_some() {
+                return Ok(rt.token.clone());
+            }
+        }
+        let (owner, sources) = self.sources().await?;
+        let mut blocked = None;
+        for source in sources {
+            let place = source.clone();
+            let Some(token) = self.tokens(move |t| auth::lookup(t, &place)).await? else { continue };
+            let (viewer, me) = match sync::whoami(&self.gh, &token).await {
+                Ok(found) => found,
+                Err(Error::Unauthorized) => {
+                    blocked = blocked.or(Some(Blocked::Rejected));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if let Some(owner) = owner.as_ref().filter(|o| o.id != viewer.id) {
+                blocked = Some(Blocked::WrongUser(wrong_user(&viewer, owner)));
+                continue;
+            }
+            if source == Source::Stored(auth::SHARED_ENTRY.into()) {
+                // Its user is known now: move it to that user's own entry.
+                let (entry, token) = (auth::user_entry(viewer.id), token.clone());
+                self.tokens(move |t| {
+                    t.store(&entry, &token)?;
+                    t.delete(auth::SHARED_ENTRY)
+                })
+                .await??;
+            }
+            self.accept(viewer, me, token.clone()).await?;
+            return Ok(Some(token));
+        }
+        let changed = blocked.is_some();
+        self.rt().blocked = blocked;
+        if changed {
+            // The footer re-reads auth state and asks the user to sign in.
+            self.emit(Scope::SYNC);
+        }
+        Ok(None)
+    }
+
+    /// Tests: sign in without the device flow or an identity check.
     pub fn set_test_token(&self, token: Option<&str>) {
         let mut rt = self.rt();
-        rt.mem_token = token.map(str::to_owned);
-        rt.token_rejected = false;
+        rt.token = token.map(str::to_owned);
+        rt.blocked = None;
+    }
+
+    /// Run `f` on the token store, off the async runtime.
+    async fn tokens<T: Send + 'static>(&self, f: impl FnOnce(&dyn Tokens) -> T + Send + 'static) -> Result<T> {
+        let tokens = self.cfg.tokens.clone();
+        tokio::task::spawn_blocking(move || f(&*tokens))
+            .await
+            .map_err(|e| Error::Invalid(format!("token lookup failed: {e}")))
     }
 
     /// Run sync soon (e.g. after pinning a repo).
@@ -135,10 +213,12 @@ impl Engine {
             s.paused = true;
             let mins = (until - now + 59) / 60;
             s.error = Some(format!("GitHub rate limit. Sync resumes in about {mins} min."));
-        } else if rt.token_rejected {
-            s.error = Some("GitHub rejected the token. Sign in again.".into());
         } else {
-            s.error.clone_from(&rt.error);
+            s.error = match &rt.blocked {
+                Some(Blocked::Rejected) => Some("GitHub rejected the token. Sign in again.".into()),
+                Some(Blocked::WrongUser(why)) => Some(why.clone()),
+                None => rt.error.clone(),
+            };
         }
         s.note.clone_from(&rt.note);
         Ok(s)
@@ -190,10 +270,10 @@ impl Engine {
     /// Fetch the cached issues and PRs `ids` from GitHub now (e.g. before a
     /// batch merge, so its rules see fresh checks and mergeability).
     pub async fn refresh(&self, ids: Vec<i64>) -> Result<()> {
-        let token = self.token().ok_or(Error::Unauthorized)?;
+        let token = self.verified_token().await?.ok_or(Error::Unauthorized)?;
         let result = sync::refresh(&self.gh, &token, &self.db, &ids).await;
         if let Err(e) = &result {
-            self.note_github_error(e);
+            self.note_github_error(Some(&token), e);
         }
         self.emit(Scope::ISSUES | Scope::PR);
         result
@@ -241,9 +321,18 @@ impl Engine {
     /// Send every due action, oldest first. Stops early when offline,
     /// rate limited or signed out. Returns how many were handled.
     pub async fn process_actions(&self) -> Result<usize> {
-        let Some(token) = self.token() else { return Ok(0) };
         let mut handled = 0;
-        while !self.paused() {
+        while !self.paused() && read(&self.db, |c| Ok(queue::is_due(c, now())?)).await? {
+            // Asked for each action: the user may sign out during a pass.
+            let token = match self.verified_token().await {
+                Ok(Some(token)) => token,
+                Ok(None) => break,
+                Err(e) => {
+                    // Nothing was claimed. Sync shows a network error.
+                    self.note_github_error(None, &e);
+                    break;
+                }
+            };
             let Some((id, action)) = write(&self.db, |c| queue::claim(c, now())).await? else { break };
             let a = action.clone();
             let sent = match read(&self.db, move |c| queue::plan(c, &a)).await {
@@ -259,7 +348,7 @@ impl Engine {
                 }
                 Err(e) => {
                     let stop = matches!(e, Error::Network(_) | Error::Unauthorized | Error::RateLimited { .. });
-                    self.note_github_error(&e);
+                    self.note_github_error(Some(&token), &e);
                     write(&self.db, move |c| queue::fail(c, id, &e, now())).await?;
                     stop
                 }
@@ -279,13 +368,15 @@ impl Engine {
         }
     }
 
-    /// Pause on rate limits; forget a rejected token.
-    fn note_github_error(&self, e: &Error) {
+    /// Pause on rate limits; forget a rejected token. `used` is the token the
+    /// request was sent with: a late 401 must not undo a newer sign-in.
+    fn note_github_error(&self, used: Option<&str>, e: &Error) {
         let mut rt = self.rt();
         match e {
             Error::RateLimited { until } => rt.paused_until = Some(*until),
-            Error::Unauthorized => {
-                rt.token_rejected = true;
+            Error::Unauthorized if used.is_some() && rt.token.as_deref() == used => {
+                rt.token = None;
+                rt.blocked = Some(Blocked::Rejected);
                 drop(rt);
                 // The footer re-reads auth state and asks the user to sign in.
                 self.emit(Scope::SYNC);
@@ -315,7 +406,8 @@ impl Engine {
             Ok(()) => rt.error = None,
             Err(e @ (Error::RateLimited { .. } | Error::Unauthorized)) => {
                 drop(rt);
-                self.note_github_error(&e);
+                // `try_sync` has noted a 401 with the token it used.
+                self.note_github_error(None, &e);
                 rt = self.rt();
             }
             Err(e) => rt.error = Some(e.to_string()),
@@ -336,15 +428,25 @@ impl Engine {
     }
 
     async fn try_sync(&self) -> Result<()> {
-        let Some(token) = self.token() else { return Ok(()) };
         if self.paused() {
             return Ok(());
         }
         self.check_budget()?;
+        let Some(token) = self.verified_token().await? else { return Ok(()) };
+        let result = self.sync_due(&token).await;
+        if let Err(e) = &result {
+            self.note_github_error(Some(&token), e);
+        }
+        result
+    }
+
+    /// Sync whatever is due with `token`. Stops between stages when the user
+    /// signs out or in again; that sign-in wakes a new pass.
+    async fn sync_due(&self, token: &str) -> Result<()> {
+        let replaced = || self.rt().token.as_deref() != Some(token);
         let now = now();
         let emit = |s: Scope| self.emit(s);
-        let (has_viewer, repos, searches, notes, due) = read(&self.db, move |c| {
-            let has_viewer = fl_db::queries::layout::setting(c, "viewer")?.is_some();
+        let (repos, searches, notes, due) = read(&self.db, move |c| {
             let repos = sync::state(c, "repos")?.last_synced_at.unwrap_or(0);
             let searches = sync::state(c, "search")?.last_synced_at.unwrap_or(0);
             let n = sync::state(c, "notifications")?;
@@ -357,29 +459,32 @@ impl Engine {
                 )?
                 .query_map([DEEP_EVERY, now], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
-            Ok((has_viewer, repos, searches, notes, due))
+            Ok((repos, searches, notes, due))
         })
         .await?;
 
-        if !has_viewer {
-            sync::viewer(&self.gh, &token, &self.db).await?;
-        }
         let repos_due = repos + REPOS_EVERY <= now;
         if repos_due {
-            sync::repos(&self.gh, &token, &self.db, now, &emit).await?;
+            sync::repos(&self.gh, token, &self.db, now, &emit).await?;
             if write(&self.db, move |c| Ok(sync::auto_pin(c, now)?)).await? > 0 {
                 emit(Scope::REPOS);
                 // The new pins are due on the next pass.
                 self.wake();
             }
         }
+        if replaced() {
+            return Ok(());
+        }
         if notes <= now {
-            sync::notifications(&self.gh, &token, &self.db, now, &emit).await?;
+            sync::notifications(&self.gh, token, &self.db, now, &emit).await?;
         }
         let mut repo_error = None;
         for (repo_id, full_name) in due {
+            if replaced() {
+                return Ok(());
+            }
             self.check_budget()?;
-            match sync::deep(&self.gh, &token, &self.db, repo_id, now, &emit).await {
+            match sync::deep(&self.gh, token, &self.db, repo_id, now, &emit).await {
                 Ok(()) => {}
                 Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
                 Err(e) => {
@@ -393,9 +498,12 @@ impl Engine {
                 }
             }
         }
+        if replaced() {
+            return Ok(());
+        }
         if searches + DEEP_EVERY <= now {
             self.check_budget()?;
-            match sync::searches(&self.gh, &token, &self.db, now, &emit).await {
+            match sync::searches(&self.gh, token, &self.db, now, &emit).await {
                 Ok(()) => {}
                 Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
                 Err(e) => {
@@ -407,10 +515,13 @@ impl Engine {
                 }
             }
         }
+        if replaced() {
+            return Ok(());
+        }
         // Explore goes last on the repo tick: it is the first thing to skip
         // when the budget is low.
         if repos_due && !self.gh.rate().is_some_and(|(remaining, _)| remaining < LOW_REMAINING) {
-            match sync::explore(&self.gh, &token, &self.db, now, &emit).await {
+            match sync::explore(&self.gh, token, &self.db, now, &emit).await {
                 Ok(()) => self.rt().note = None,
                 Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
                 // Explore is optional (an org may block OAuth Apps): a
@@ -431,16 +542,21 @@ impl Engine {
     // ---- auth ------------------------------------------------------------------
 
     pub async fn auth_state(&self) -> Result<AuthState> {
-        let viewer = read(&self.db, |c| Ok(fl_db::queries::layout::setting(c, "viewer")?)).await?;
-        let login = viewer
-            .and_then(|v| serde_json::from_str::<Value>(&v).ok())
-            .and_then(|v| v["login"].as_str().map(str::to_owned));
-        let signed_in = self.token().is_some();
+        let (owner, sources) = self.sources().await?;
+        let known = {
+            let rt = self.rt();
+            if rt.blocked.is_some() { Some(false) } else { rt.token.is_some().then_some(true) }
+        };
+        // Before the first check (or offline), a token that exists counts.
+        let signed_in = match known {
+            Some(known) => known,
+            None => self.tokens(move |t| sources.iter().any(|s| auth::lookup(t, s).is_some())).await?,
+        };
         Ok(AuthState {
             signed_in,
-            login: login.filter(|_| signed_in),
+            login: owner.map(|o| o.login).filter(|_| signed_in),
             client_id_configured: self.cfg.client_id.is_some(),
-            env_override: self.cfg.use_keyring && auth::env_token().is_some(),
+            env_override: self.cfg.tokens.env().is_some(),
         })
     }
 
@@ -483,39 +599,81 @@ impl Engine {
         self.finish_sign_in(token.to_owned()).await
     }
 
-    /// Read the viewer with `token`, store the token, and wake sync.
+    /// Ask GitHub whose `token` this is, store it, and wake sync. The token of
+    /// another user than the database's is refused.
     async fn finish_sign_in(&self, token: String) -> Result<String> {
-        let login = sync::viewer(&self.gh, &token, &self.db).await?;
-        if self.cfg.use_keyring {
-            auth::store_token(&token)?;
+        let (viewer, me) = sync::whoami(&self.gh, &token).await?;
+        let _identity = self.identity.lock().await;
+        let owner = read(&self.db, |c| Ok(sync::viewer(c)?)).await?;
+        if let Some(owner) = owner.filter(|o| o.id != viewer.id) {
+            return Err(Error::Invalid(wrong_user(&viewer, &owner)));
         }
-        {
-            let mut rt = self.rt();
-            if !self.cfg.use_keyring {
-                rt.mem_token = Some(token);
-            }
-            rt.device = None;
-            rt.token_rejected = false;
-            rt.error = None;
-        }
+        let (entry, saved, login) = (auth::user_entry(viewer.id), token.clone(), viewer.login.clone());
+        self.tokens(move |t| t.store(&entry, &saved)).await??;
+        write(&self.db, |c| Ok(fl_db::queries::layout::delete_setting(c, SIGNED_OUT)?)).await?;
+        self.accept(viewer, me, token).await?;
         self.wake();
         self.wake_actions.notify_one();
-        self.emit(Scope::SYNC);
         Ok(login)
     }
 
-    /// Delete the stored token. Cached data stays.
-    pub async fn sign_out(&self) -> Result<()> {
-        if self.cfg.use_keyring {
-            auth::delete_token()?;
-        }
+    /// Use `token` from now on: GitHub said it belongs to `viewer`, who is (or
+    /// now becomes) the database's user. The caller holds `identity`.
+    async fn accept(&self, viewer: Viewer, me: Value, token: String) -> Result<()> {
+        write(&self.db, move |c| {
+            let tx = c.transaction()?;
+            sync::save_viewer(&tx, &viewer, &me)?;
+            Ok(tx.commit()?)
+        })
+        .await?;
         {
             let mut rt = self.rt();
-            rt.mem_token = None;
+            rt.token = Some(token);
+            rt.blocked = None;
             rt.device = None;
+            rt.error = None;
         }
-        write(&self.db, |c| Ok(c.execute("DELETE FROM settings WHERE key = 'viewer'", []).map(|_| ())?)).await?;
         self.emit(Scope::SYNC);
         Ok(())
+    }
+
+    /// The database's user, and where its token may be.
+    async fn sources(&self) -> Result<(Option<Viewer>, Vec<Source>)> {
+        let (owner, signed_out) = read(&self.db, |c| {
+            Ok((sync::viewer(c)?, fl_db::queries::layout::setting(c, SIGNED_OUT)?.is_some()))
+        })
+        .await?;
+        let sources = auth::sources(&*self.cfg.tokens, owner.as_ref(), signed_out);
+        Ok((owner, sources))
+    }
+
+    /// Delete the stored token and use no other one until the next sign-in.
+    /// Cached data and unsent actions stay, for the same user.
+    pub async fn sign_out(&self) -> Result<()> {
+        let _identity = self.identity.lock().await;
+        let (owner, sources) = self.sources().await?;
+        // A check moves the shared entry if it is this user's, so one still
+        // there after a check, passed or failed, is not (or GitHub rejected it).
+        // Once signed out, it is no source: a second sign-out leaves it too.
+        let unchecked = {
+            let rt = self.rt();
+            let shared = Source::Stored(auth::SHARED_ENTRY.into());
+            rt.token.is_none() && rt.blocked.is_none() && sources.contains(&shared)
+        };
+        write(&self.db, |c| Ok(fl_db::queries::layout::set_setting(c, SIGNED_OUT, "true")?)).await?;
+        {
+            let mut rt = self.rt();
+            rt.token = None;
+            rt.blocked = None;
+            rt.device = None;
+        }
+        self.emit(Scope::SYNC);
+        self.tokens(move |t| {
+            if let Some(owner) = owner {
+                t.delete(&auth::user_entry(owner.id))?;
+            }
+            if unchecked { t.delete(auth::SHARED_ENTRY) } else { Ok(()) }
+        })
+        .await?
     }
 }

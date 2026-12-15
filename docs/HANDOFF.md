@@ -6,7 +6,7 @@ icons (bench tables, per-step notes, older open decisions) is in
 
 ## Done
 
-All on `main`, except G5 step 6 (its PR is not merged yet).
+All on `main`.
 
 - G0-G4 (last: PR #25, G4 step 5, frame-rate gap inconclusive).
 - G5 step 1, shared time text, empty states, `Load<T>`, fading hovers (PR #26).
@@ -41,7 +41,7 @@ All on `main`, except G5 step 6 (its PR is not merged yet).
   and a rate limit between two pages. One change: a capped REST list no
   longer requests one more page and drops it. Not benched: the bench does not
   sync. Also plan 010 part C.
-- G5 step 6 (branch `g5-step6-fl-ui`), the last G5 step: new crate `fl-ui`
+- G5 step 6 (PR #34), the last G5 step: new crate `fl-ui`
   with the transitions, `SmoothWheel`, `Toast`, `avatar`, the type scale and
   the colour maths. It depends on gpui-kit only, and a test draws the widgets
   in a plain gpui-kit window. Its theme boundary is the gpui-component theme,
@@ -55,8 +55,16 @@ All on `main`, except G5 step 6 (its PR is not merged yet).
 
 ## Next
 
-1. G5 step 6: merge its PR. G5 is then done.
-2. The multi-account phase. Plan it before code (schema change).
+The multi-account phase: `docs/design/multi-account-plan.md` (agreed
+2026-12-14). It needs no SQL migration.
+
+1. Step 1, a token bound to its user: branch `multi-step1-token-identity`,
+   not merged. `Engine::verified_token` asks GitHub once per launch whose
+   token it is; nothing syncs or sends before it matches `viewer`. It fixes
+   two bugs: queued actions could go out as another user, and sign-out did
+   not hold when `gh` had a token. Not tried against real GitHub yet, and not
+   benched (the bench is offline).
+2. Step 2, one `Store` per account.
 
 ## Open decisions
 
@@ -64,9 +72,12 @@ None.
 
 ## Not investigated
 
-- UI tests that wait for the engine (`test_support::wait_for`, 2 s limit) can
+- UI tests that wait for the engine (`test_support::wait_for`) can
   time out when the machine is slow: on 2026-12-13, a different test each
-  time, only in fl-app runs of 19 s or more (normal: 7-10 s).
+  time, only in fl-app runs of 19 s or more (normal: 7-10 s). Again on
+  2026-12-14: runs of 20-27 s on the base and the new build in alternation,
+  up to 3 timeouts in a run on both. On 2026-12-15 the limit went from 2 s
+  to 10 s. The cause is still not known.
 - Slow launch in the G5 step 1 bench (2026-12-07): 1.17-1.69 s on both the
   base and the new build; earlier notes had 243-292 ms.
 - The bench's slow mode (30 fps, sometimes search p95 about 65 ms). Likely
@@ -116,7 +127,7 @@ the row that took its place (the last row if none did).
 ## Read first
 
 - `AGENTS.md` (Checks)
-- `docs/design/g5-reuse-plan.md`
+- `docs/design/multi-account-plan.md`
 - `docs/adr/0001-gpui.md`
 - `crates/fl-db/migrations/`, `crates/fl-app/src/signin.rs`,
   `crates/fl-app/src/store.rs`, `crates/fl-sync/src/sync.rs` (multi-account)

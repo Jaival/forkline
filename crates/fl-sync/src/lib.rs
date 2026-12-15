@@ -1,9 +1,9 @@
 //! GitHub auth, GraphQL/REST client, sync engine, action queue, rate limits. Owner: Phase 1 agent 1.
 //!
-//! Contract for other agents: `auth::token()` is the only API they call
-//! (agent 4 / 5 need it to fetch private repos). Signature is fixed.
+//! A token is used only for the user the database belongs to: ask
+//! `Engine::verified_token`, never `auth`.
 //!
-//! - `auth`: token lookup, credential store, device flow.
+//! - `auth`: token sources, credential store, device flow.
 //! - `github`: HTTP client, error classification, rate-limit headers.
 //! - `queue`: optimistic write actions (`pending_fields`), send, rollback.
 //! - `sync`: repo metadata, deep sync of pinned repos, notifications.

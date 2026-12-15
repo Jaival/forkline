@@ -197,6 +197,11 @@ pub fn reset_in_flight(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Is there an action to send now?
+pub fn is_due(conn: &Connection, now: i64) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT 1 FROM action_queue WHERE state = 'pending' AND next_attempt_at <= ?1")?.exists([now])
+}
+
 /// Mark the next due action as in flight and return it.
 pub fn claim(conn: &Connection, now: i64) -> Result<Option<(ActionId, Action)>> {
     let Some(id) = conn
@@ -628,12 +633,8 @@ fn local_id(tx: &Connection, table: &str) -> rusqlite::Result<i64> {
 }
 
 fn viewer_id(tx: &Connection) -> rusqlite::Result<Option<i64>> {
-    let v: Option<String> = tx
-        .query_row("SELECT value_json FROM settings WHERE key = 'viewer'", [], |r| r.get(0))
-        .optional()?;
-    let id = v.and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["id"].as_i64());
     // Only use it when the user row exists (foreign key).
-    match id {
+    match crate::sync::viewer(tx)?.map(|v| v.id) {
         Some(id) if tx.prepare_cached("SELECT 1 FROM users WHERE id = ?1")?.exists([id])? => Ok(Some(id)),
         _ => Ok(None),
     }
