@@ -180,12 +180,22 @@ One branch and PR per step. Each ends with
    - Check: after sign-out with a `gh` token available, the app stays signed
      out, also after a restart.
    - Check: the old `github` entry moves on a match and stays on a mismatch.
-2. **One `Store` per account, no visible change** (D7). New `accounts.rs` in
+2. **One `Store` per account, no visible change** (D7). Done 2026-12-15.
+   New `accounts.rs` in
    fl-app: an `Accounts` global that owns the runtime and the stores. Views
    keep their store; `Drafts` moves into it. Fix the table above.
    - Check: existing tests pass (only `test_support.rs` setup changes). New
      tests with two stores: a merge report and a rejected review stay with
      store 1 after store 2 becomes active.
+   - As built: `Store::global` and `Drafts::global` are gone.
+     `Accounts::active` is read only where a workspace is built or its tabs
+     restored, by the app-level bench and in tests. Each view, `Rows` and
+     dialog keeps its `Entity<Store>`; `on_change`, `Store::emit_changed` and
+     `Store::notice` take it. The colour menu reads the workspace's store when
+     it opens, not while the workspace draws.
+   - For step 3: a `Notice` (merge report, "Done all", failed approve) goes
+     to the store it was made in, so after a switch no footer shows it. Show
+     notices of every account in the active footer, naming the account.
 3. **Second account and switch** (D2). `accounts.json`. Sign-in's network part
    returns `(id, login, token)` and stores nothing; only a live dialog commits
    it, so Cancel cancels. Signing in as a second user opens `accounts/<id>/`

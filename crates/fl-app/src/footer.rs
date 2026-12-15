@@ -15,7 +15,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     deferred, div, px,
 };
@@ -42,6 +42,7 @@ enum Popover {
 }
 
 pub struct Footer {
+    store: Entity<Store>,
     status: Option<SyncStatus>,
     /// `None` until read, and always in a bench run (no sign-in there).
     auth: Option<AuthState>,
@@ -59,9 +60,9 @@ pub struct Footer {
 }
 
 impl Footer {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let subscription = store::on_change(cx, Scope::SYNC, |this, cx| this.refetch(cx));
-        let notices = cx.subscribe(&Store::global(cx), |this, _, ev: &Notice, cx| {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let subscription = store::on_change(cx, &store, Scope::SYNC, |this: &mut Self, cx| this.refetch(cx));
+        let notices = cx.subscribe(&store, |this, _, ev: &Notice, cx| {
             this.notice = Some(ev.0.clone());
             this.toast = true;
             this.popover = None;
@@ -84,6 +85,7 @@ impl Footer {
             }
         });
         let mut this = Self {
+            store,
             status: None,
             auth: None,
             failed: Vec::new(),
@@ -104,7 +106,7 @@ impl Footer {
     }
 
     fn refetch(&mut self, cx: &mut Context<Self>) {
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let sync = store.sync().clone();
         // A bench run never signs in, and `auth_state` may start `gh`.
         let with_auth = !store.read_only();
@@ -160,7 +162,7 @@ impl Footer {
     /// failure shows in the footer.
     fn run(&mut self, op: Op, cx: &mut Context<Self>) {
         self.notice = None;
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let engine = store.sync().clone();
         let task = store.run(cx, async move {
             match op {

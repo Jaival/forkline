@@ -46,6 +46,7 @@ pub enum SignInEvent {
 impl EventEmitter<SignInEvent> for SignIn {}
 
 pub struct SignIn {
+    store: Entity<Store>,
     auth: AuthState,
     /// The device flow's code while the dialog waits for approval.
     code: Option<DeviceCode>,
@@ -59,7 +60,7 @@ pub struct SignIn {
 }
 
 impl SignIn {
-    pub fn new(auth: AuthState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, auth: AuthState, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("ghp_… or github_pat_…"));
         let subscription = cx.subscribe_in(&token, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
@@ -74,7 +75,7 @@ impl SignIn {
         } else {
             token.update(cx, |token, cx| token.focus(window, cx));
         }
-        Self { auth, code: None, token, busy: false, message: None, focus, _poll: None, _subscription: subscription }
+        Self { store, auth, code: None, token, busy: false, message: None, focus, _poll: None, _subscription: subscription }
     }
 
     fn close(&mut self, _: &CloseSignIn, _: &mut Window, cx: &mut Context<Self>) {
@@ -93,7 +94,7 @@ impl SignIn {
         }
         self.busy = true;
         self.message = None;
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let engine = store.sync().clone();
         let task = store.run(cx, async move { engine.auth_start().await });
         cx.spawn(async move |this, cx| {
@@ -120,8 +121,8 @@ impl SignIn {
             let mut wait = interval;
             loop {
                 cx.background_executor().timer(Duration::from_secs(u64::from(wait.max(1)))).await;
-                let Ok(task) = this.update(cx, |_, cx| {
-                    let store = Store::global(cx).read(cx);
+                let Ok(task) = this.update(cx, |this, cx| {
+                    let store = this.store.read(cx);
                     let engine = store.sync().clone();
                     store.run(cx, async move { engine.auth_poll().await })
                 }) else {
@@ -160,7 +161,7 @@ impl SignIn {
         }
         self.busy = true;
         self.message = None;
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let engine = store.sync().clone();
         let task = store.run(cx, async move { engine.sign_in_with_token(&token).await });
         cx.spawn(async move |this, cx| {

@@ -23,12 +23,13 @@ use gpui_kit::{
 
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::merge_batch::{MergeBatch, MergeBatchEvent};
-use crate::drafts::{self, Drafts};
+use crate::drafts;
 use crate::footer::{Footer, FooterEvent};
 use crate::palette::{Palette, PaletteEvent, Run};
 use crate::panel::ViewPanel;
 use crate::{motion, rail, sidebar};
 use crate::signin::{SignIn, SignInEvent};
+use crate::accounts::Accounts;
 use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, RAIL_WIDTH, SIDEBAR_WIDTH};
 use crate::view_ref::ViewRef;
@@ -109,6 +110,8 @@ pub fn init(cx: &mut App) {
 }
 
 pub struct Workspace {
+    /// The account this window shows. Every read and write goes here.
+    store: Entity<Store>,
     dock: Entity<DockArea>,
     footer: Entity<Footer>,
     pinned: Vec<RepoSummary>,
@@ -150,12 +153,17 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The account this window shows.
+    pub fn store(&self) -> &Entity<Store> {
+        &self.store
+    }
+
     pub fn new(save_layout: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::bench::mark("workspace_new", cx);
         let (dock, skin) = DockSkin::dock_area("main", Some(LAYOUT_VERSION), window, cx);
         // An X on every closable tab. The kit has no hover-only mode.
         skin.set_close_button_visible(true, cx);
-        let store = Store::global(cx);
+        let store = Accounts::active(cx);
 
         // Read synchronously: one small row, and it decides the first frame.
         // A bench run starts from the default layout.
@@ -169,12 +177,13 @@ impl Workspace {
             .filter(|state| state.version == Some(LAYOUT_VERSION))
             .is_some_and(|state| dock.update(cx, |dock, cx| dock.load(state, window, cx).is_ok()));
         if !restored {
-            let home = panel_handle(ViewPanel::new(ViewRef::Inbox, window, cx));
+            let home = panel_handle(ViewPanel::new(&store, ViewRef::Inbox, window, cx));
             let center = DockLayout::v_split().child(DockLayout::tabs().panel_view(home, cx), None);
             dock.update(cx, |dock, cx| dock.set_center(center, window, cx));
         }
 
-        let footer = cx.new(Footer::new);
+        let footer = cx.new(|cx| Footer::new(store.clone(), cx));
+        let drafts = store.read(cx).drafts().clone();
         let subscriptions = vec![
             cx.subscribe_in(&footer, window, |this, _, ev: &FooterEvent, window, cx| match ev {
                 FooterEvent::SignIn => this.open_sign_in(window, cx),
@@ -197,12 +206,13 @@ impl Workspace {
                 }
             }),
             // A PR tab with drafts draws its own close button: redraw the tab bars.
-            cx.observe(&Drafts::global(cx), |this, _, cx| this.dock.update(cx, |_, cx| cx.notify())),
-            store::on_change(cx, Scope::REPOS | Scope::ISSUES, Self::load_pinned),
-            store::on_change(cx, Scope::INBOX, Self::load_inbox_unread),
+            cx.observe(&drafts, |this, _, cx| this.dock.update(cx, |_, cx| cx.notify())),
+            store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES, Self::load_pinned),
+            store::on_change(cx, &store, Scope::INBOX, Self::load_inbox_unread),
         ];
 
         let mut this = Self {
+            store,
             dock,
             footer,
             pinned: Vec::new(),
@@ -237,7 +247,7 @@ impl Workspace {
         crate::bench::mark("workspace_built", cx);
         // Launch on Home ("what needs me now"), unless the user turned it
         // off. A bench run keeps its default layout.
-        let open_home = save_layout && crate::views::settings::open_home(cx);
+        let open_home = save_layout && crate::views::settings::open_home(&this.store, cx);
         // Keys need a focused element; start on the active tab.
         cx.defer_in(window, move |this, window, cx| {
             if open_home {
@@ -250,8 +260,8 @@ impl Workspace {
     }
 
     fn on_toggle_open_home(&mut self, _: &ToggleOpenHome, _: &mut Window, cx: &mut Context<Self>) {
-        let on = !crate::views::settings::open_home(cx);
-        crate::views::settings::set_open_home(on, cx);
+        let on = !crate::views::settings::open_home(&self.store, cx);
+        crate::views::settings::set_open_home(&self.store, on, cx);
     }
 
     /// Show `view_ref`: select its tab if one is open, else open it in the
@@ -263,7 +273,7 @@ impl Workspace {
             return;
         }
         let target = self.focused_group(window, cx);
-        let panel = panel_handle(ViewPanel::new(view_ref, window, cx));
+        let panel = panel_handle(ViewPanel::new(&self.store, view_ref, window, cx));
         let id = panel.panel_id(cx);
         self.dock.update(cx, |dock, cx| {
             dock.add_panel_view(panel, DockPlacement::Center, None, window, cx);
@@ -322,7 +332,7 @@ impl Workspace {
     }
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = panel_handle(ViewPanel::new(ViewRef::Inbox, window, cx));
+        let panel = panel_handle(ViewPanel::new(&self.store, ViewRef::Inbox, window, cx));
         let id = panel.panel_id(cx);
         let target = self.focused_group(window, cx);
         self.dock.update(cx, |dock, cx| {
@@ -338,7 +348,7 @@ impl Workspace {
     fn on_split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
         let Some((node, active)) = self.focused_group(window, cx) else { return };
         let Some(view_ref) = self.view_ref_of(active, cx) else { return };
-        let panel = panel_handle(ViewPanel::new(view_ref, window, cx));
+        let panel = panel_handle(ViewPanel::new(&self.store, view_ref, window, cx));
         let id = panel.panel_id(cx);
         self.dock.update(cx, |dock, cx| {
             dock.add_panel_view(panel, DockPlacement::Center, None, window, cx);
@@ -374,7 +384,7 @@ impl Workspace {
         }
         self.palette_return = window.focused(cx);
         let auth = self.footer.read(cx).auth().cloned();
-        let palette = cx.new(|cx| Palette::new(&self.pinned, auth.as_ref(), window, cx));
+        let palette = cx.new(|cx| Palette::new(self.store.clone(), &self.pinned, auth.as_ref(), window, cx));
         self._palette_subscription = Some(cx.subscribe_in(&palette, window, Self::on_palette_event));
         self.palette = Some(palette);
         cx.notify();
@@ -394,7 +404,7 @@ impl Workspace {
             self.close_palette(window, cx);
         }
         self.sign_in_return = window.focused(cx);
-        let dialog = cx.new(|cx| SignIn::new(auth, window, cx));
+        let dialog = cx.new(|cx| SignIn::new(self.store.clone(), auth, window, cx));
         self._sign_in_subscription = Some(cx.subscribe_in(&dialog, window, |this, _, _: &SignInEvent, window, cx| {
             this.close_sign_in(window, cx);
         }));
@@ -441,7 +451,7 @@ impl Workspace {
             self.close_palette(window, cx);
         }
         self.appearance_return = window.focused(cx);
-        let dialog = cx.new(|cx| Appearance::new(window, cx));
+        let dialog = cx.new(|cx| Appearance::new(self.store.clone(), window, cx));
         self._appearance_subscription =
             Some(cx.subscribe_in(&dialog, window, |this, _, _: &AppearanceEvent, window, cx| {
                 this.appearance = None;
@@ -477,7 +487,7 @@ impl Workspace {
         cx.set_global(fonts);
         gpui_kit::component::Theme::update(cx, |t| crate::fonts::write_kit(&fonts, t));
         window.refresh();
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         let value = size.to_string();
         cx.background_spawn(async move {
             let _ = db.write(|c| layout::set_setting(c, "font_size", &value));
@@ -503,7 +513,7 @@ impl Workspace {
             self.close_palette(window, cx);
         }
         self.merge_batch_return = window.focused(cx);
-        let dialog = cx.new(|cx| MergeBatch::new(ids, window, cx));
+        let dialog = cx.new(|cx| MergeBatch::new(self.store.clone(), ids, window, cx));
         self._merge_batch_subscription =
             Some(cx.subscribe_in(&dialog, window, |this, _, _: &MergeBatchEvent, window, cx| {
                 this.merge_batch = None;
@@ -580,11 +590,12 @@ impl Workspace {
                 }
             }
             Run::DeleteView(id) => {
-                let (id, db) = (*id, Store::global(cx).read(cx).db().clone());
+                let (id, store) = (*id, self.store.clone());
+                let db = store.read(cx).db().clone();
                 let task = cx.background_spawn(async move { db.write(|c| views::delete(c, id)) });
                 cx.spawn(async move |_, cx| {
                     if task.await.is_ok() {
-                        cx.update(|cx| Store::emit_changed(Scope::VIEWS, cx));
+                        cx.update(|cx| Store::emit_changed(&store, Scope::VIEWS, cx));
                     }
                 })
                 .detach();
@@ -609,7 +620,7 @@ impl Workspace {
         crate::theme::apply(mode, Some(window), cx);
         window.refresh();
         let value = choices.settings().into_iter().find(|(key, _)| *key == "theme").and_then(|(_, v)| v);
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         cx.background_spawn(async move {
             let _ = db.write(|c| match &value {
                 Some(v) => layout::set_setting(c, "theme", v),
@@ -646,7 +657,7 @@ impl Workspace {
             return;
         }
         let open = self.sidebar_open;
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         cx.background_spawn(async move {
             let _ = db.write(|c| {
                 if open { layout::delete_setting(c, SIDEBAR_KEY) } else { layout::set_setting(c, SIDEBAR_KEY, "\"closed\"") }
@@ -792,7 +803,7 @@ impl Workspace {
     }
 
     fn load_pinned(&mut self, cx: &mut Context<Self>) {
-        let task = Store::global(cx).read(cx).read(cx, repo::pinned);
+        let task = self.store.read(cx).read(cx, repo::pinned);
         cx.spawn(async move |this, cx| {
             if let Ok(pinned) = task.await {
                 let _ = this.update(cx, |this, cx| {
@@ -805,7 +816,7 @@ impl Workspace {
     }
 
     fn load_inbox_unread(&mut self, cx: &mut Context<Self>) {
-        let task = Store::global(cx).read(cx).read(cx, inbox::unread_count);
+        let task = self.store.read(cx).read(cx, inbox::unread_count);
         cx.spawn(async move |this, cx| {
             if let Ok(count) = task.await {
                 let _ = this.update(cx, |this, cx| {
@@ -822,14 +833,13 @@ impl Workspace {
         if !self.save_layout {
             return;
         }
-        let dock = self.dock.clone();
+        let (dock, db) = (self.dock.clone(), self.store.read(cx).db().clone());
         self._save_task = Some(cx.spawn_in(window, async move |_, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             let Ok(json) = cx.update(|_, cx| serde_json::to_string(&dock.read(cx).dump(cx))) else {
                 return;
             };
             let Ok(json) = json else { return };
-            let Ok(db) = cx.update(|_, cx| Store::global(cx).read(cx).db().clone()) else { return };
             cx.background_executor()
                 .spawn(async move {
                     let _ = db.write(|c| layout::set_setting(c, LAYOUT_KEY, &json));
@@ -845,7 +855,7 @@ fn warn_on_quit(window: &mut Window, cx: &App) {
     let prompting = Rc::new(Cell::new(false));
     let confirmed = Rc::new(Cell::new(false));
     window.on_window_should_close(cx, move |window, cx| {
-        let (prs, n) = Drafts::global(cx).read(cx).totals();
+        let (prs, n) = Accounts::draft_totals(cx);
         if n == 0 || confirmed.get() {
             return true;
         }
@@ -1223,7 +1233,7 @@ mod tests {
             })
             .unwrap();
         cx.update(|cx| {
-            let db = Store::global(cx).read(cx).db().clone();
+            let db = Accounts::active(cx).read(cx).db().clone();
             db.write(|c| layout::set_setting(c, LAYOUT_KEY, &json)).unwrap();
             let options = WindowOptions::default();
             let (_, ws2) =
@@ -1253,7 +1263,7 @@ mod tests {
             .unwrap();
         assert!(json.contains(r#""kind":"inbox","flat":true"#), "{json}");
         cx.update(|cx| {
-            let db = Store::global(cx).read(cx).db().clone();
+            let db = Accounts::active(cx).read(cx).db().clone();
             db.write(|c| layout::set_setting(c, LAYOUT_KEY, &json)).unwrap();
             let options = WindowOptions::default();
             let (handle2, ws2) =
@@ -1343,7 +1353,7 @@ mod tests {
         resize(cx, 900.);
         assert_eq!(nav(cx), px(RAIL_WIDTH), "the next resize ends it");
         cx.run_until_parked();
-        let saved = cx.read(|cx| Store::global(cx).read(cx).db().read(|c| layout::setting(c, SIDEBAR_KEY)).unwrap());
+        let saved = cx.read(|cx| Accounts::active(cx).read(cx).db().read(|c| layout::setting(c, SIDEBAR_KEY)).unwrap());
         assert_eq!(saved, None, "Ctrl+B in a narrow window saves nothing");
         resize(cx, 1000.);
         assert_eq!(nav(cx), px(SIDEBAR_WIDTH));

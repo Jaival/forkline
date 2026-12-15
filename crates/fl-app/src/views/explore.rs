@@ -11,7 +11,7 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 
@@ -20,13 +20,14 @@ use super::{Built, TogglePin};
 use super::rows::{self, FlatList, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
-use crate::store;
+use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
 use crate::theme::{TextScale as _, scaled};
 
 const ROW_HEIGHT: f32 = 62.;
 
 pub struct ExploreView {
+    store: Entity<Store>,
     rows: Rows<ExploreRow>,
     focus: FocusHandle,
     _store: Subscription,
@@ -43,12 +44,12 @@ fn starred_by(row: &ExploreRow) -> String {
 }
 
 impl ExploreView {
-    pub fn build(_: &mut Window, cx: &mut App) -> Built {
+    pub fn build(store: Entity<Store>, _: &mut Window, cx: &mut App) -> Built {
         let view = cx.new(|cx| {
-            let mut rows = Rows::new(Arc::new(explore::feed), PAGE_MAX, |a: &ExploreRow, b| a.repo_id == b.repo_id);
+            let mut rows = Rows::new(store.clone(), Arc::new(explore::feed), PAGE_MAX, |a: &ExploreRow, b| a.repo_id == b.repo_id);
             rows.load_now(cx);
-            let _store = store::on_change(cx, Scope::REPOS, |this: &mut Self, cx| this.rows.reload(cx));
-            Self { rows, focus: cx.focus_handle(), _store }
+            let _store = store::on_change(cx, &store, Scope::REPOS, |this: &mut Self, cx| this.rows.reload(cx));
+            Self { store, rows, focus: cx.focus_handle(), _store }
         });
         let focus = view.read(cx).focus.clone();
         Built { view: view.into(), focus }
@@ -56,11 +57,12 @@ impl ExploreView {
 
     fn toggle_pin(&mut self, _: &TogglePin, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.selected_row() {
-            set_pinned(row.repo_id, !row.pinned, cx);
+            set_pinned(&self.store, row.repo_id, !row.pinned, cx);
         }
     }
 
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.clone();
         let theme = *cx.palette();
         let r = &self.rows.items[ix];
         let (id, pinned) = (r.repo_id, r.pinned);
@@ -121,7 +123,7 @@ impl ExploreView {
                     .xsmall()
                     .w(px(52.))
                     .label(if pinned { "Unpin" } else { "Pin" })
-                    .on_click(move |_, _, cx| set_pinned(id, !pinned, cx)),
+                    .on_click(move |_, _, cx| set_pinned(&store, id, !pinned, cx)),
             )
             .into_any_element()
     }

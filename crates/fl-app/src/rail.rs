@@ -213,18 +213,23 @@ pub fn repos_menu(
             );
         }
         let repos = entries.iter().map(|(name, _, id)| (name.clone(), *id)).collect();
-        menu.separator().submenu("Colour", window, cx, colour_menu(repos))
+        menu.separator().submenu("Colour", window, cx, colour_menu(ws_for_menu.clone(), repos))
     }
 }
 
 /// The pinned menu's "Colour" submenu: one submenu of colours per repo
 /// (`owner/name`, id).
-pub fn colour_menu(repos: Vec<(String, i64)>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+pub fn colour_menu(
+    ws: Entity<Workspace>,
+    repos: Vec<(String, i64)>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    // Read when the menu opens: the workspace may be drawing when it is built.
     move |mut menu, window, cx| {
+        let store = ws.read(cx).store().clone();
         for (name, repo_id) in &repos {
-            let (name, repo_id) = (name.clone(), *repo_id);
+            let (name, repo_id, store) = (name.clone(), *repo_id, store.clone());
             menu = menu.submenu(name.clone(), window, cx, move |menu, _, cx| {
-                crate::repo_color::menu_items(menu, repo_id, &name, cx)
+                crate::repo_color::menu_items(menu, &store, repo_id, &name, cx)
             });
         }
         menu

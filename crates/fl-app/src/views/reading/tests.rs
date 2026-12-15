@@ -61,7 +61,7 @@ pub(super) fn select(cx: &mut TestAppContext, handle: AnyWindowHandle, queue: &E
 pub(super) use crate::test_support::wait_for;
 
 pub(super) fn read_db<T>(cx: &mut TestAppContext, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> T {
-    cx.update(|cx| Store::global(cx).read(cx).db().read(f).unwrap())
+    cx.update(|cx| crate::accounts::Accounts::active(cx).read(cx).db().read(f).unwrap())
 }
 
 fn viewed(cx: &mut TestAppContext, id: i64) -> Option<i64> {
@@ -296,11 +296,11 @@ fn changed_issues_reload_the_pane(cx: &mut TestAppContext) {
     wait_for(cx, "issue read after viewing", |cx| {
         cx.read(|cx| reading.read(cx).detail.as_ref().is_some_and(|d| !d.row().unread))
     });
-    cx.update(|cx| Store::global(cx).read(cx).db().write(|c| {
+    cx.update(|cx| crate::accounts::Accounts::active(cx).read(cx).db().write(|c| {
         c.execute("INSERT INTO comments(id,issue_id,author_id,body_md,created_at,updated_at) VALUES (3,1,2,'new',2,2)", [])
     }))
     .unwrap();
-    cx.update(|cx| Store::emit_changed(Scope::ISSUES, cx));
+    cx.update(|cx| Store::emit_changed(&crate::accounts::Accounts::active(cx), Scope::ISSUES, cx));
     wait_for(cx, "second comment", |cx| comment_count(cx, &reading) == Some(2));
     cx.read(|cx| assert_eq!(reading.read(cx).tab, PaneTab::Conversation));
 }

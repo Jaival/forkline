@@ -1,12 +1,16 @@
-//! App-wide handles: the database, the sync engine, and the
-//! `DataChanged` events views subscribe to.
+//! One account's handles: its database, sync engine, git clones and unsent
+//! drafts, and the `DataChanged` events views subscribe to.
+//!
+//! Each view keeps the `Entity<Store>` it was built with and uses it for every
+//! read and write, so work that ends after a switch to another account still
+//! goes to its own (see `accounts.rs`).
 //!
 //! Views read SQLite through [`Store::read`] (background thread) and call the
 //! engine through [`Store::run`] (it needs the tokio runtime). Use [`on_change`]
 //! to refresh when sync or an action changed a scope:
 //!
 //! ```ignore
-//! store::on_change(cx, Scope::ISSUES | Scope::PR, |this, cx| this.reload(cx))
+//! store::on_change(cx, &store, Scope::ISSUES | Scope::PR, |this, cx| this.reload(cx))
 //! ```
 
 use std::future::Future;
@@ -17,17 +21,21 @@ use fl_db::queries::pr;
 use fl_git::GitStore;
 use fl_sync::Engine;
 use fl_types::{DataChanged, DiffSummary, IssueId, Scope};
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use rusqlite::Connection;
+
+use crate::drafts::Drafts;
 
 pub struct Store {
     db: Arc<Db>,
     sync: Arc<Engine>,
     git: Arc<GitStore>,
+    drafts: Entity<Drafts>,
     /// No sync engine and no network: git reads use local clones only.
     offline: bool,
     read_only: bool,
-    runtime: tokio::runtime::Runtime,
+    /// The app's tokio runtime (`Accounts` owns it).
+    runtime: tokio::runtime::Handle,
 }
 
 impl EventEmitter<DataChanged> for Store {}
@@ -39,18 +47,15 @@ pub struct Notice(pub gpui_kit::SharedString);
 
 impl EventEmitter<Notice> for Store {}
 
-struct GlobalStore(Entity<Store>);
-
-impl Global for GlobalStore {}
-
 /// Call `f` after each change that touches one of `scopes`, until the
 /// subscription drops.
 pub fn on_change<V: 'static>(
     cx: &mut Context<V>,
+    store: &Entity<Store>,
     scopes: Scope,
     mut f: impl FnMut(&mut V, &mut Context<V>) + 'static,
 ) -> Subscription {
-    cx.subscribe(&Store::global(cx), move |this, _, ev: &DataChanged, cx| {
+    cx.subscribe(store, move |this, _, ev: &DataChanged, cx| {
         if ev.scopes.intersects(scopes) {
             f(this, cx);
         }
@@ -58,57 +63,43 @@ pub fn on_change<V: 'static>(
 }
 
 impl Store {
-    /// Open the database in `data_dir`, set the store as a global, and (unless
-    /// `offline`) start the sync engine and action worker. `read_only` (a
-    /// bench run): views skip the writes that opening an item makes.
-    pub fn init(
-        data_dir: std::path::PathBuf,
+    /// Open the database in `data_dir` and (unless `offline`) start its sync
+    /// engine and action worker on `runtime`. `read_only` (a bench run): views
+    /// skip the writes that opening an item makes.
+    pub(crate) fn open(
+        data_dir: &std::path::Path,
         sync_config: fl_sync::Config,
         offline: bool,
         read_only: bool,
+        runtime: tokio::runtime::Handle,
         cx: &mut App,
-    ) -> anyhow::Result<()> {
-        std::fs::create_dir_all(&data_dir)?;
-        let db = Arc::new(Db::open(&fl_db::db_path(&data_dir))?);
+    ) -> anyhow::Result<Entity<Self>> {
+        std::fs::create_dir_all(data_dir)?;
+        let db = Arc::new(Db::open(&fl_db::db_path(data_dir))?);
         let sync = Engine::new(db.clone(), sync_config);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("fl-sync")
-            .enable_all()
-            .build()?;
-        let git = Arc::new(GitStore::new(&data_dir));
-        let store = cx.new(|_| Self {
-            db,
-            sync: sync.clone(),
-            git,
-            offline,
-            read_only,
-            runtime,
-        });
-        cx.set_global(GlobalStore(store.clone()));
+        let git = Arc::new(GitStore::new(data_dir));
+        let drafts = cx.new(|_| Drafts::default());
+        let store = cx.new(|_| Self { db, sync: sync.clone(), git, drafts, offline, read_only, runtime: runtime.clone() });
 
         // Offline too: a queued action still changes local rows.
         let (tx, rx) = async_channel::unbounded::<Scope>();
         sync.set_emitter(move |scopes| {
             let _ = tx.try_send(scopes);
         });
+        let weak = store.downgrade();
         cx.spawn(async move |cx| {
             while let Ok(scopes) = rx.recv().await {
-                store.update(cx, |_, cx| cx.emit(DataChanged { scopes }));
+                if weak.update(cx, |_, cx| cx.emit(DataChanged { scopes })).is_err() {
+                    break;
+                }
             }
         })
         .detach();
-        if offline {
-            return Ok(());
+        if !offline {
+            runtime.spawn(sync.clone().run_sync());
+            runtime.spawn(sync.run_actions());
         }
-        let store = Self::global(cx).read(cx);
-        store.runtime.spawn(sync.clone().run_sync());
-        store.runtime.spawn(sync.run_actions());
-        Ok(())
-    }
-
-    pub fn global(cx: &App) -> Entity<Store> {
-        cx.global::<GlobalStore>().0.clone()
+        Ok(store)
     }
 
     pub fn db(&self) -> &Arc<Db> {
@@ -119,20 +110,25 @@ impl Store {
         &self.sync
     }
 
+    /// Inline review comments not sent yet, of this account's pull requests.
+    pub fn drafts(&self) -> &Entity<Drafts> {
+        &self.drafts
+    }
+
     pub fn read_only(&self) -> bool {
         self.read_only
     }
 
     /// Tell the views that local rows of `scopes` changed (a write the sync
     /// engine did not make, e.g. `last_viewed_at`).
-    pub fn emit_changed(scopes: Scope, cx: &mut App) {
-        Self::global(cx).update(cx, |_, cx| cx.emit(DataChanged { scopes }));
+    pub fn emit_changed(store: &Entity<Self>, scopes: Scope, cx: &mut App) {
+        store.update(cx, |_, cx| cx.emit(DataChanged { scopes }));
     }
 
     /// Show `text` in the footer toast.
-    pub fn notice(text: impl Into<gpui_kit::SharedString>, cx: &mut App) {
+    pub fn notice(store: &Entity<Self>, text: impl Into<gpui_kit::SharedString>, cx: &mut App) {
         let notice = Notice(text.into());
-        Self::global(cx).update(cx, |_, cx| cx.emit(notice));
+        store.update(cx, |_, cx| cx.emit(notice));
     }
 
     /// Changed files and the whole unified patch of a PR (input of
@@ -153,7 +149,7 @@ impl Store {
     /// only computed.
     fn resolve_clone(&self, pr_id: IssueId) -> impl FnOnce() -> Result<(std::path::PathBuf, pr::DiffTarget), String> + Send + 'static {
         let (db, git, sync, offline) = (self.db.clone(), self.git.clone(), self.sync.clone(), self.offline);
-        let runtime = self.runtime.handle().clone();
+        let runtime = self.runtime.clone();
         move || {
             let target = db
                 .read(|c| pr::diff_target(c, pr_id))

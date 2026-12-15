@@ -1,4 +1,6 @@
 //! Inline review comments not sent yet, per pull request, for the session.
+//! Each account's `Store` has its own: issue ids are GitHub's, so two
+//! accounts can cache the same pull request.
 //!
 //! Memory only (no database): they outlive an item switch and a closed tab,
 //! not the app. The Files tab writes them, the `R` / `A` review takes them,
@@ -8,28 +10,14 @@
 use std::collections::HashMap;
 
 use fl_types::{DraftReviewComment, IssueId};
-use gpui_kit::{App, AppContext as _, Context, Entity, Global};
+use gpui_kit::Context;
 
 #[derive(Default)]
 pub struct Drafts {
     by_pr: HashMap<IssueId, Vec<DraftReviewComment>>,
 }
 
-struct GlobalDrafts(Entity<Drafts>);
-
-impl Global for GlobalDrafts {}
-
 impl Drafts {
-    /// Call once at startup, before any view is built.
-    pub fn init(cx: &mut App) {
-        let drafts = cx.new(|_| Self::default());
-        cx.set_global(GlobalDrafts(drafts));
-    }
-
-    pub fn global(cx: &App) -> Entity<Self> {
-        cx.global::<GlobalDrafts>().0.clone()
-    }
-
     /// The drafts of `pr`, in the order written.
     pub fn of(&self, pr: IssueId) -> &[DraftReviewComment] {
         self.by_pr.get(&pr).map_or(&[], Vec::as_slice)

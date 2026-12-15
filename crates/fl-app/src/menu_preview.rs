@@ -10,7 +10,6 @@ use fl_db::queries::repo;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{App, Entity, WeakEntity, Window};
 
-use crate::store::Store;
 use crate::workspace::Workspace;
 
 /// The names `--open-menu` takes.
@@ -20,7 +19,8 @@ pub const NAMES: [&str; 6] = ["theme", "pinned", "pinned-colour", "repo-colour",
 /// pinned menu with its "Colour" submenu and the first repo's colours open
 /// beside it.
 pub fn build(name: &str, ws: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> Vec<Entity<PopupMenu>> {
-    let pinned = Store::global(cx).read(cx).db().read(repo::pinned).unwrap_or_default();
+    let store = ws.read(cx).store().clone();
+    let pinned = store.read(cx).db().read(repo::pinned).unwrap_or_default();
     let first = pinned.first().map(|r| (r.id, format!("{}/{}", r.owner, r.name)));
     let entries: Vec<(String, i64)> = pinned.iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect();
     let mut menus = Vec::new();
@@ -32,10 +32,10 @@ pub fn build(name: &str, ws: &Entity<Workspace>, window: &mut Window, cx: &mut A
         menus.push(PopupMenu::build(window, cx, crate::rail::repos_menu(ws, &pinned)));
     }
     if all || name == "pinned-colour" {
-        menus.push(PopupMenu::build(window, cx, crate::rail::colour_menu(entries.clone())));
+        menus.push(PopupMenu::build(window, cx, crate::rail::colour_menu(ws.clone(), entries.clone())));
     }
     if let Some((id, full_name)) = first.filter(|_| all || name == "pinned-colour" || name == "repo-colour") {
-        menus.push(PopupMenu::build(window, cx, move |menu, _, cx| crate::repo_color::menu_items(menu, id, &full_name, cx)));
+        menus.push(PopupMenu::build(window, cx, move |menu, _, cx| crate::repo_color::menu_items(menu, &store, id, &full_name, cx)));
     }
     if all || name == "repo-filter" {
         let builder = crate::views::queue::repo_filter_menu(Rc::new(entries), WeakEntity::new_invalid());

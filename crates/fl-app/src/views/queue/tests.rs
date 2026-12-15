@@ -410,7 +410,7 @@ fn reload_keeps_the_selection_by_key(cx: &mut TestAppContext) {
     press_now(cx, handle, "j");
     assert_eq!(selected(cx, &queue).as_deref(), Some("men1"));
     cx.update(|cx| {
-        Store::global(cx)
+        crate::accounts::Accounts::active(cx)
             .read(cx)
             .db()
             .write(|c| {
@@ -464,7 +464,7 @@ fn picking_a_repo_names_the_tab(cx: &mut TestAppContext) {
 /// Index the seeded issues, so the `/` filter finds their words.
 fn index(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        Store::global(cx)
+        crate::accounts::Accounts::active(cx)
             .read(cx)
             .db()
             .write(|c| {
@@ -592,7 +592,7 @@ fn save_view_writes_a_row_and_the_queue_lists_it(cx: &mut TestAppContext) {
     type_text(cx, handle, "issue");
     cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(SaveView), cx)).unwrap();
     cx.run_until_parked();
-    let saved = cx.update(|cx| Store::global(cx).read(cx).db().read(views::list).unwrap());
+    let saved = cx.update(|cx| crate::accounts::Accounts::active(cx).read(cx).db().read(views::list).unwrap());
     assert_eq!(saved.len(), 1);
     assert_eq!((saved[0].name.as_str(), saved[0].query.as_str(), saved[0].kind), ("issue", "issue", QueueKind::Inbox));
     cx.read(|cx| assert_eq!(queue.read(cx).view_queries(), ["issue"]));
@@ -627,7 +627,7 @@ fn a_data_change_reload_keeps_the_filter(cx: &mut TestAppContext) {
     let view: gpui_kit::AnyView = active::<ListView>(cx, handle, &ws).into();
     cx.update_window(handle, |_, window, cx| crate::views::set_filter(&view, "issue", window, cx)).unwrap();
     cx.run_until_parked();
-    cx.update(|cx| Store::emit_changed(Scope::INBOX, cx));
+    cx.update(|cx| Store::emit_changed(&crate::accounts::Accounts::active(cx), Scope::INBOX, cx));
     cx.run_until_parked();
     cx.read(|cx| {
         assert_eq!(queue.read(cx).filter(), "issue");

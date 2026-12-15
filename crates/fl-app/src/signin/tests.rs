@@ -8,7 +8,6 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::SignIn;
-use crate::store::Store;
 use crate::test_support::{NO_GITHUB, open_seeded, open_with, press, type_text, wait_for};
 use crate::workspace::{OpenSignIn, Workspace};
 
@@ -139,7 +138,7 @@ fn a_rejected_token_reopens_the_dialog(cx: &mut TestAppContext) {
     wait_for(cx, "signed in", |cx| signed_in_as(cx, &ws).is_some());
     assert!(dialog(cx, &ws).is_none());
     // What the engine does on a 401: drop the token and emit `sync`.
-    cx.update(|cx| Store::global(cx).read(cx).sync().set_test_token(None));
+    cx.update(|cx| crate::accounts::Accounts::active(cx).read(cx).sync().set_test_token(None));
     crate::test_support::write(cx, "", Scope::SYNC);
     wait_for(cx, "the dialog reopens", |cx| dialog(cx, &ws).is_some());
 }

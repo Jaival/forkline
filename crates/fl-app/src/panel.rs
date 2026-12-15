@@ -16,7 +16,7 @@ use gpui_kit::{
     PromptLevel, TestSupportExt as _, Window, div, px,
 };
 
-use crate::drafts::{self, Drafts};
+use crate::drafts;
 use crate::icons::{ListIcons, Mark};
 use crate::store::{self, Store};
 use crate::theme::ActivePalette as _;
@@ -30,6 +30,7 @@ pub const PANEL_NAME: &str = "forkline.view";
 const FLAT_KEY: &str = "flat";
 
 pub struct ViewPanel {
+    store: Entity<Store>,
     view_ref: ViewRef,
     /// `owner/name` of the tab's repo, if it has one and the cache knows it.
     /// The `ViewRef` holds only the id, so the title looks the name up.
@@ -47,31 +48,32 @@ pub struct ViewPanel {
 }
 
 impl ViewPanel {
-    pub fn new(view_ref: ViewRef, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        Self::build(view_ref, false, window, cx)
+    pub fn new(store: &Entity<Store>, view_ref: ViewRef, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        Self::build(store, view_ref, false, window, cx)
     }
 
     /// `flat`: a queue tab saved as flat (see [`views::flat_of`]).
-    fn build(view_ref: ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let built = views::build(&view_ref, flat, window, cx);
+    fn build(store: &Entity<Store>, view_ref: ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let built = views::build(store, &view_ref, flat, window, cx);
         cx.new(|cx| {
             let subscriptions = [
-                store::on_change(cx, Scope::REPOS, |this: &mut Self, cx| {
+                store::on_change(cx, store, Scope::REPOS, |this: &mut Self, cx| {
                     if this.view_ref.repo_id().is_some() {
                         this.load_repo_name(cx);
                         cx.notify();
                     }
                 }),
-                store::on_change(cx, Scope::ISSUES | Scope::PR, |this, cx| {
+                store::on_change(cx, store, Scope::ISSUES | Scope::PR, |this, cx| {
                     if matches!(this.view_ref, ViewRef::Pr { .. } | ViewRef::Issue { .. }) {
                         this.load_repo_name(cx);
                         cx.notify();
                     }
                 }),
             ];
-            let drafts = matches!(view_ref, ViewRef::Pr { .. })
-                .then(|| cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()));
+            let drafts = store.read(cx).drafts().clone();
+            let drafts = matches!(view_ref, ViewRef::Pr { .. }).then(|| cx.observe(&drafts, |_, _, cx| cx.notify()));
             let mut this = Self {
+                store: store.clone(),
                 content: built.view,
                 view_ref,
                 repo_name: None,
@@ -89,7 +91,7 @@ impl ViewPanel {
     /// Read synchronously: one row by key, and the tab title shows it on the
     /// first frame.
     fn load_repo_name(&mut self, cx: &App) {
-        let db = Store::global(cx).read(cx).db();
+        let db = self.store.read(cx).db();
         self.repo_name = self.view_ref.repo_id().and_then(|id| db.read(|c| repo::full_name(c, id)).ok().flatten());
         self.item = match self.view_ref {
             ViewRef::Pr { id } | ViewRef::Issue { id } => db.read(|c| issue::tab_label(c, id)).ok().flatten(),
@@ -118,7 +120,7 @@ impl ViewPanel {
     /// first. The drafts stay in memory either way.
     fn unsent_drafts(&self, cx: &App) -> usize {
         match self.view_ref {
-            ViewRef::Pr { id } => Drafts::global(cx).read(cx).count(id),
+            ViewRef::Pr { id } => self.store.read(cx).drafts().read(cx).count(id),
             _ => 0,
         }
     }
@@ -159,7 +161,9 @@ pub fn init(cx: &mut App) {
             ),
             _ => (ViewRef::Home, false),
         };
-        panel_handle(ViewPanel::build(view_ref, flat, window, cx))
+        // Tabs are restored while a workspace is built, for the active account.
+        let store = crate::accounts::Accounts::active(cx);
+        panel_handle(ViewPanel::build(&store, view_ref, flat, window, cx))
     });
 }
 

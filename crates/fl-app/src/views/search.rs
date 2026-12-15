@@ -23,7 +23,7 @@ use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::github::github_url;
 use crate::icons::{ListIcons, Mark};
-use crate::store;
+use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
 use crate::workspace::SetViewRef;
 use crate::theme::{TextScale as _, scaled};
@@ -79,22 +79,22 @@ pub struct SearchView {
 }
 
 impl SearchView {
-    pub fn build(q: &str, window: &mut Window, cx: &mut App) -> Built {
-        let view = cx.new(|cx| Self::new(q.trim().to_owned(), window, cx));
+    pub fn build(store: Entity<Store>, q: &str, window: &mut Window, cx: &mut App) -> Built {
+        let view = cx.new(|cx| Self::new(store, q.trim().to_owned(), window, cx));
         let this = view.read(cx);
         // An empty search starts in the bar, so typing goes there.
         let focus = if this.q.is_empty() { this.input.focus_handle(cx) } else { this.focus.clone() };
         Built { view: view.into(), focus }
     }
 
-    fn new(q: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(store: Entity<Store>, q: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search issues and pull requests. Try is:pr author:name label:bug repo:owner/name -is:closed")
                 .default_value(q.clone())
         });
         let subscriptions = vec![
-            store::on_change(cx, Scope::ISSUES | Scope::SEARCH, |this: &mut Self, cx| {
+            store::on_change(cx, &store, Scope::ISSUES | Scope::SEARCH, |this: &mut Self, cx| {
                 if !this.q.is_empty() {
                     this.rows.reload(cx);
                 }
@@ -106,7 +106,7 @@ impl SearchView {
                 }
             }),
         ];
-        let mut rows = Rows::new(fetch(q.clone()), PAGE, |a: &SearchHit, b| a.row.id == b.row.id);
+        let mut rows = Rows::new(store, fetch(q.clone()), PAGE, |a: &SearchHit, b| a.row.id == b.row.id);
         if !q.is_empty() {
             rows.reset(fetch(q.clone()), cx);
         }
