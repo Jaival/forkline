@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod appearance;
 mod assets;
 mod bench;
@@ -34,7 +35,6 @@ use std::path::PathBuf;
 use fl_db::queries::layout;
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
-use crate::store::Store;
 use crate::workspace::Workspace;
 
 #[derive(Default)]
@@ -148,18 +148,18 @@ fn main() {
         signin::init(cx);
         appearance::init(cx);
         merge_batch::init(cx);
-        drafts::Drafts::init(cx);
         if let Some(out) = bench_out.clone() {
             bench::init(out, &[("main", main_ms), ("app_created", app_ms), ("run_callback", run_ms), ("kit_init", kit_ms)], cx);
         }
-        if let Err(e) = Store::init(data_dir, fl_sync::Config::github(), offline, bench, cx) {
+        if let Err(e) = accounts::Accounts::init(&data_dir, fl_sync::Config::github(), offline, bench, cx) {
             eprintln!("forkline: cannot open the database: {e:#}");
             cx.quit();
             return;
         }
         bench::mark("store_ready", cx);
 
-        let [mode, dark, light, accent, ui_font, mono_font, mask, font_size, list_icons] = Store::global(cx)
+        let store = accounts::Accounts::active(cx);
+        let [mode, dark, light, accent, ui_font, mono_font, mask, font_size, list_icons] = store
             .read(cx)
             .db()
             .read(|c| {
@@ -171,7 +171,7 @@ fn main() {
         cx.set_global(theme::Choices { mode, ..theme::Choices::from_settings(dark.as_deref(), light.as_deref(), accent.as_deref()) });
         cx.set_global(fonts::Fonts::from_settings(ui_font.as_deref(), mono_font.as_deref(), mask.as_deref(), font_size.as_deref()));
         cx.set_global(icons::ListIcons::from_setting(list_icons.as_deref()));
-        let picked = Store::global(cx).read(cx).db().read(fl_db::queries::repo::colors).unwrap_or_default();
+        let picked = store.read(cx).db().read(fl_db::queries::repo::colors).unwrap_or_default();
         cx.set_global(theme::RepoColors::new(picked));
         theme::apply(mode, None, cx);
         fonts::prewarm(cx.global::<fonts::Fonts>(), cx);

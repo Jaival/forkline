@@ -2,7 +2,6 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
 use super::*;
-use crate::store::Store;
 use crate::test_support::{active, open_seeded, press, tabs, type_text};
 use crate::workspace::Workspace;
 
@@ -20,7 +19,7 @@ const SEED: &str = "
 fn start(cx: &mut TestAppContext, dir: &std::path::Path, q: &str) -> (AnyWindowHandle, Entity<Workspace>, Entity<SearchView>) {
     let (handle, ws) = open_seeded(cx, dir, SEED);
     cx.update(|cx| {
-        Store::global(cx)
+        crate::accounts::Accounts::active(cx)
             .read(cx)
             .db()
             .write(|c| (1..=3).try_for_each(|id| fl_search::index_issue(c, id)))

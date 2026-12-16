@@ -18,7 +18,6 @@ use gpui_kit::{
 use super::{Detail, ReadingPane};
 use crate::motion::hover_bg;
 use crate::theme::ActivePalette as _;
-use crate::store::Store;
 use crate::theme::{RADIUS, TextScale as _, scaled};
 
 actions!(reading, [EditLabels, EditAssignees, ClosePicker]);
@@ -97,7 +96,7 @@ impl ReadingPane {
         }
         search.update(cx, |search, cx| search.focus(window, cx));
 
-        let task = Store::global(cx).read(cx).read(cx, move |c| issue::edit_options(c, repo_id));
+        let task = self.store.read(cx).read(cx, move |c| issue::edit_options(c, repo_id));
         cx.spawn(async move |this, cx| {
             let Ok(EditOptions { labels, users }) = task.await else { return };
             let _ = this.update(cx, |this, cx| {

@@ -46,7 +46,6 @@ use crate::motion::hover_bg;
 use crate::views::{Load, empty_state};
 use crate::theme::ActivePalette as _;
 use crate::bench;
-use crate::drafts::Drafts;
 use crate::store::{self, Store};
 use crate::theme::{RADIUS, TextScale as _, scaled};
 
@@ -56,6 +55,7 @@ const FILE_LIST_WIDTH: f32 = 220.;
 const RAIL_WIDTH: f32 = 240.;
 
 pub struct FilesTab {
+    store: Entity<Store>,
     pr_id: IssueId,
     pub(super) load: Load<()>,
     /// Parsed files in patch order; the file list and the diff share it.
@@ -91,14 +91,16 @@ struct Loaded {
 }
 
 impl FilesTab {
-    pub fn new(pr_id: IssueId, checks: Vec<PrCheck>, cx: &mut Context<Self>) -> Self {
-        let store = store::on_change(cx, Scope::PR, |this: &mut Self, cx| {
+    pub fn new(store: Entity<Store>, pr_id: IssueId, checks: Vec<PrCheck>, cx: &mut Context<Self>) -> Self {
+        let subscription = store::on_change(cx, &store, Scope::PR, |this: &mut Self, cx| {
             if matches!(this.load, Load::Ready(())) {
                 this.reload_threads(cx);
             }
         });
-        let drafts = cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify());
+        let drafts = store.read(cx).drafts().clone();
+        let drafts = cx.observe(&drafts, |_, _, cx| cx.notify());
         let this = Self {
+            store,
             pr_id,
             load: Load::Loading,
             files: Vec::new(),
@@ -114,7 +116,7 @@ impl FilesTab {
             composer: None,
             _composer_subscription: None,
             notice: None,
-            _store: store,
+            _store: subscription,
             _diff_events: None,
             _drafts: drafts,
         };
@@ -124,7 +126,7 @@ impl FilesTab {
 
     fn start_load(&self, cx: &mut Context<Self>) {
         let pr_id = self.pr_id;
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let patch = store.diff_patch(cx, pr_id);
         let local = store.read(cx, move |c| {
             let threads = pr::threads(c, pr_id, PageReq { offset: 0, limit: THREAD_LIMIT })?;
@@ -181,7 +183,7 @@ impl FilesTab {
     /// keep their place; new threads go last.
     fn reload_threads(&mut self, cx: &mut Context<Self>) {
         let pr_id = self.pr_id;
-        let task = Store::global(cx)
+        let task = self.store
             .read(cx)
             .read(cx, move |c| pr::threads(c, pr_id, PageReq { offset: 0, limit: THREAD_LIMIT }));
         cx.spawn(async move |this, cx| {
@@ -293,7 +295,7 @@ impl FilesTab {
             return;
         }
         let (pr, draft) = (self.pr_id, draft_for(range, body_md));
-        Drafts::global(cx).update(cx, |d, cx| d.push(pr, draft, cx));
+        self.store.read(cx).drafts().clone().update(cx, |d, cx| d.push(pr, draft, cx));
         self.close_composer(window, cx);
     }
 
@@ -308,12 +310,12 @@ impl FilesTab {
 
     pub(super) fn remove_draft(&mut self, ix: usize, cx: &mut Context<Self>) {
         let pr = self.pr_id;
-        Drafts::global(cx).update(cx, |d, cx| d.remove(pr, ix, cx));
+        self.store.read(cx).drafts().clone().update(cx, |d, cx| d.remove(pr, ix, cx));
     }
 
     /// The drafts of this PR, in the order written.
     pub(super) fn drafts<'a>(&self, cx: &'a App) -> &'a [DraftReviewComment] {
-        Drafts::global(cx).read(cx).of(self.pr_id)
+        self.store.read(cx).drafts().clone().read(cx).of(self.pr_id)
     }
 
     /// Draft cards and the open box, under their lines.
@@ -342,7 +344,7 @@ impl FilesTab {
     /// Queue `action`; a rejected action shows its error in the rail.
     fn enqueue(&mut self, action: Action, cx: &mut Context<Self>) {
         self.notice = None;
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let engine = store.sync().clone();
         let task = store.run(cx, async move { engine.enqueue(action).await });
         cx.spawn(async move |this, cx| {
@@ -416,7 +418,7 @@ impl FilesTab {
             diff.update(cx, |diff, cx| diff.set_file_collapsed(&path, viewed, cx));
         }
         cx.notify();
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         // A bench run leaves its database as it found it.
         if store.read_only() {
             return;

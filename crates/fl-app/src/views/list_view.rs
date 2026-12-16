@@ -47,6 +47,7 @@ fn list_width(pane: f32, wanted: f32, dragged: Option<f32>) -> f32 {
 }
 
 pub struct ListView {
+    store: Entity<Store>,
     pub(super) queue: Entity<Queue>,
     pub(super) reading: Entity<ReadingPane>,
     /// Home: how many repos the first sync pinned, until the note is closed.
@@ -70,14 +71,14 @@ pub struct ListView {
 }
 
 impl ListView {
-    pub fn build(query: QueueQuery, title: SharedString, window: &mut Window, cx: &mut App) -> Built {
+    pub fn build(store: Entity<Store>, query: QueueQuery, title: SharedString, window: &mut Window, cx: &mut App) -> Built {
         let inbox = query.kind == QueueKind::Inbox;
         let kind = query.kind;
-        let queue = cx.new(|cx| Queue::new(query, title, window, cx));
+        let queue = cx.new(|cx| Queue::new(store.clone(), query, title, window, cx));
         let focus = queue.read(cx).focus.clone();
-        let reading = cx.new(|cx| ReadingPane::new(inbox, cx));
+        let reading = cx.new(|cx| ReadingPane::new(store.clone(), inbox, cx));
         let pin_note = if kind == QueueKind::Home {
-            Store::global(cx).read(cx).db().read(home::read_auto_pin_note).ok().flatten()
+            store.read(cx).db().read(home::read_auto_pin_note).ok().flatten()
         } else {
             None
         };
@@ -90,16 +91,16 @@ impl ListView {
                     && row.unread
                 {
                     let row = row.clone();
-                    this._read_timer = Some(cx.spawn(async move |_, cx| {
+                    this._read_timer = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(READ_AFTER).await;
-                        cx.update(|cx| mark_read(&row, cx));
+                        let _ = this.update(cx, |this, cx| mark_read(&this.store.clone(), &row, cx));
                     }));
                 }
                 this.reading.update(cx, |reading, cx| reading.set_item(row.clone(), cx));
             });
             let _store = (kind == QueueKind::Home).then(|| {
-                store::on_change(cx, Scope::REPOS, |this: &mut Self, cx| {
-                    this.pin_note = Store::global(cx).read(cx).db().read(home::read_auto_pin_note).ok().flatten();
+                store::on_change(cx, &store, Scope::REPOS, |this: &mut Self, cx| {
+                    this.pin_note = this.store.read(cx).db().read(home::read_auto_pin_note).ok().flatten();
                     cx.notify();
                 })
             });
@@ -107,6 +108,7 @@ impl ListView {
             // list more room.
             let wanted = if kind == QueueKind::Home { 520. } else { 380. };
             Self {
+                store,
                 queue,
                 reading,
                 pin_note,
@@ -127,8 +129,8 @@ impl ListView {
 
 /// Reading a notification marks it read, on GitHub too (through the action
 /// queue). A bench run leaves its database alone.
-fn mark_read(row: &QueueRow, cx: &mut App) {
-    let store = Store::global(cx).read(cx);
+fn mark_read(store: &Entity<Store>, row: &QueueRow, cx: &mut App) {
+    let store = store.read(cx);
     if store.read_only() {
         return;
     }
@@ -141,7 +143,7 @@ impl ListView {
     /// Close the auto-pin note for good.
     fn close_pin_note(&mut self, cx: &mut Context<Self>) {
         self.pin_note = None;
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         cx.background_spawn(async move { db.write(|c| fl_db::queries::layout::delete_setting(c, home::AUTO_PIN_NOTE)) })
             .detach();
         cx.notify();

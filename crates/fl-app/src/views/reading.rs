@@ -34,7 +34,6 @@ use self::conversation::Conversation;
 use self::files::FilesTab;
 use super::Built;
 use crate::bench;
-use crate::drafts::Drafts;
 use crate::github::github_url;
 use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, TextScale as _};
@@ -120,6 +119,7 @@ actions!(
 );
 
 pub struct ReadingPane {
+    store: Entity<Store>,
     /// The selected queue row: the header until the details arrive, and all
     /// there is for a row without a cached issue or PR (a release).
     pub(super) item: Option<QueueRow>,
@@ -168,9 +168,11 @@ pub struct ReadingPane {
 
 impl ReadingPane {
     /// `inbox`: the pane sits beside the Inbox queue.
-    pub fn new(inbox: bool, cx: &mut Context<Self>) -> Self {
-        let subscription = store::on_change(cx, Scope::ISSUES | Scope::PR, Self::load);
+    pub fn new(store: Entity<Store>, inbox: bool, cx: &mut Context<Self>) -> Self {
+        let subscription = store::on_change(cx, &store, Scope::ISSUES | Scope::PR, Self::load);
+        let drafts = store.read(cx).drafts().clone();
         Self {
+            store,
             item: None,
             target: None,
             detail: None,
@@ -192,7 +194,7 @@ impl ReadingPane {
             merge_method: MergeMethod::Merge,
             focus: cx.focus_handle(),
             _store: subscription,
-            _drafts: cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()),
+            _drafts: cx.observe(&drafts, |_, _, cx| cx.notify()),
             _close: [
                 cx.on_release(|this, cx| this.send_approval_now(cx)),
                 cx.on_app_quit(|this, cx| {
@@ -204,9 +206,9 @@ impl ReadingPane {
     }
 
     /// The view of a `ViewRef::Issue` / `ViewRef::Pr` tab.
-    pub fn build(id: IssueId, is_pr: bool, cx: &mut App) -> Built {
+    pub fn build(store: Entity<Store>, id: IssueId, is_pr: bool, cx: &mut App) -> Built {
         let view = cx.new(|cx| {
-            let mut this = Self::new(false, cx);
+            let mut this = Self::new(store, false, cx);
             this.show(Some((id, is_pr)), cx);
             this
         });
@@ -252,7 +254,7 @@ impl ReadingPane {
         let Some((id, is_pr)) = self.target else { return };
         self.generation += 1;
         let generation = self.generation;
-        let task = Store::global(cx).read(cx).read(cx, move |c| read_detail(c, id, is_pr));
+        let task = self.store.read(cx).read(cx, move |c| read_detail(c, id, is_pr));
         cx.spawn(async move |this, cx| {
             let detail = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -289,12 +291,13 @@ impl ReadingPane {
 
     /// Clear the unread mark (local only), then tell the lists.
     fn mark_viewed(&self, id: IssueId, is_pr: bool, cx: &mut Context<Self>) {
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         // A bench run leaves its database as it found it.
         if store.read_only() {
             return;
         }
         let db = store.db().clone();
+        let store = self.store.clone();
         let write = cx.background_spawn(async move {
             db.write(|c| {
                 if is_pr { pr::mark_viewed(c, id, fl_sync::now()) } else { issue::mark_viewed(c, id, fl_sync::now()) }
@@ -302,7 +305,7 @@ impl ReadingPane {
         });
         cx.spawn(async move |_, cx| {
             if write.await.is_ok() {
-                cx.update(|cx| Store::emit_changed(Scope::ISSUES, cx));
+                cx.update(|cx| Store::emit_changed(&store, Scope::ISSUES, cx));
             }
         })
         .detach();
@@ -315,7 +318,7 @@ impl ReadingPane {
             && let Some(pr) = self.detail.as_ref().and_then(Detail::pr)
         {
             let (id, checks) = (pr.row.id, pr.checks.clone());
-            self.files = Some(cx.new(|cx| FilesTab::new(id, checks, cx)));
+            self.files = Some(cx.new(|cx| FilesTab::new(self.store.clone(), id, checks, cx)));
         }
         cx.notify();
     }

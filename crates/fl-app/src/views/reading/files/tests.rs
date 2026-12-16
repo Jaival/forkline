@@ -429,7 +429,7 @@ fn add_draft(cx: &mut TestAppContext, handle: AnyWindowHandle, tab: &Entity<File
 }
 
 fn store_count(cx: &mut TestAppContext, pr: i64) -> usize {
-    cx.read(|cx| crate::drafts::Drafts::global(cx).read(cx).count(pr))
+    cx.read(|cx| crate::accounts::Accounts::active(cx).read(cx).drafts().clone().read(cx).count(pr))
 }
 
 #[gpui_kit::test]
@@ -620,4 +620,32 @@ fn rows_tabs_and_diff_lines_keep_their_heights_with_every_font() {
             .unwrap();
         }
     });
+}
+
+/// A review the queue rejects goes back to the drafts of the account it was
+/// written in, also after a switch to another account closed its pane.
+#[gpui_kit::test]
+fn a_rejected_review_keeps_its_drafts_after_a_switch(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    add_draft(cx, handle, &tab, "nit");
+    let pr = cx.read(|cx| tab.read(cx).pr_id);
+    let first = cx.read(crate::accounts::Accounts::active);
+    let second = cx.update(|cx| {
+        // Too long: the queue refuses it, on another thread.
+        let body = "x".repeat(70_000);
+        reading.update(cx, |pane, cx| pane.submit_review(pr, fl_types::ReviewEvent::Comment, body, cx));
+        assert_eq!(first.read(cx).drafts().read(cx).count(pr), 0, "the review took the draft");
+        let second = crate::accounts::Accounts::open(other.path(), cx);
+        crate::accounts::Accounts::set_active(second.clone(), cx);
+        second
+    });
+    // Nothing else holds the pane: it is gone before the queue answers.
+    drop((ws, reading, tab));
+    cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    wait_for(cx, "the draft is back", |cx| cx.read(|cx| first.read(cx).drafts().read(cx).count(pr) == 1));
+    assert_eq!(cx.read(|cx| second.read(cx).drafts().read(cx).count(pr)), 0);
 }

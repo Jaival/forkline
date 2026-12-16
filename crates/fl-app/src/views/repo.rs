@@ -13,7 +13,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, canvas, div, point, px, rgb,
 };
@@ -29,6 +29,7 @@ use crate::workspace::OpenView;
 use crate::theme::{RADIUS, TextScale as _, scaled};
 
 pub struct RepoView {
+    store: Entity<Store>,
     repo_id: i64,
     /// `Ready(None)`: the repository is not in the local cache.
     load: Load<Option<Box<RepoOverview>>>,
@@ -74,10 +75,11 @@ fn date(secs: i64) -> String {
 }
 
 impl RepoView {
-    pub fn build(repo_id: i64, _: &mut Window, cx: &mut App) -> Built {
+    pub fn build(store: Entity<Store>, repo_id: i64, _: &mut Window, cx: &mut App) -> Built {
         let view = cx.new(|cx| {
-            let _store = store::on_change(cx, Scope::REPOS | Scope::ISSUES, Self::read);
+            let _store = store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES, Self::read);
             let mut this = Self {
+                store,
                 repo_id,
                 load: Load::Loading,
                 generation: 0,
@@ -96,7 +98,7 @@ impl RepoView {
     fn read(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let (generation, id) = (self.generation, self.repo_id);
-        let task = Store::global(cx).read(cx).read(cx, move |c| repo::overview(c, id));
+        let task = self.store.read(cx).read(cx, move |c| repo::overview(c, id));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -115,7 +117,7 @@ impl RepoView {
 
     fn toggle_pin(&mut self, _: &TogglePin, _: &mut Window, cx: &mut Context<Self>) {
         if let Load::Ready(Some(o)) = &self.load {
-            set_pinned(o.id, !o.pinned, cx);
+            set_pinned(&self.store, o.id, !o.pinned, cx);
         }
     }
 
@@ -291,6 +293,7 @@ fn contributors(o: &RepoOverview, cx: &App) -> AnyElement {
 
 impl RepoView {
     fn overview_element(&self, o: &RepoOverview, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.clone();
         let theme = *cx.palette();
         let (id, pinned) = (o.id, o.pinned);
         let full_name = format!("{}/{}", o.owner, o.name);
@@ -330,7 +333,10 @@ impl RepoView {
                                     .child(crate::repo_color::dot(&full_name, cx))
                                     .child("Colour"),
                             )
-                            .dropdown_menu(move |menu, _, cx| crate::repo_color::menu_items(menu, id, &full_name, cx))
+                            .dropdown_menu({
+                                let store = store.clone();
+                                move |menu, _, cx| crate::repo_color::menu_items(menu, &store, id, &full_name, cx)
+                            })
                     })
                     .when(pinned, |h| {
                         let mine = o.sync_mine;
@@ -340,18 +346,21 @@ impl RepoView {
                                 .outline()
                                 .dropdown_caret(true)
                                 .label(if mine { "Sync: items that involve me" } else { "Sync: all items" })
-                                .dropdown_menu(move |menu, _, _| {
+                                .dropdown_menu({
+                                let store = store.clone();
+                                move |menu, _, _| {
+                                    let (all, mine_only) = (store.clone(), store.clone());
                                     menu.item(
                                         PopupMenuItem::new("All issues and pull requests")
                                             .checked(!mine)
-                                            .on_click(move |_, _, cx| set_sync_mine(id, false, cx)),
+                                            .on_click(move |_, _, cx| set_sync_mine(&all, id, false, cx)),
                                     )
                                     .item(
                                         PopupMenuItem::new("Only items that involve me")
                                             .checked(mine)
-                                            .on_click(move |_, _, cx| set_sync_mine(id, true, cx)),
+                                            .on_click(move |_, _, cx| set_sync_mine(&mine_only, id, true, cx)),
                                     )
-                                }),
+                                }}),
                         )
                     })
                     .child(
@@ -360,7 +369,10 @@ impl RepoView {
                             .when(!pinned, |b| b.primary())
                             .icon(IconName::Pin)
                             .label(if pinned { "Unpin" } else { "Pin" })
-                            .on_click(move |_, _, cx| set_pinned(id, !pinned, cx)),
+                            .on_click({
+                                let store = store.clone();
+                                move |_, _, cx| set_pinned(&store, id, !pinned, cx)
+                            }),
                     )
                     .child({
                         let url = github_url(&full_name, None, false);

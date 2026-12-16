@@ -19,7 +19,6 @@ use gpui_kit::{
 use rusqlite::Connection;
 
 use super::rows::{Fetch, HasRows, Rows};
-use crate::drafts::Drafts;
 use crate::store::{self, Store};
 use crate::theme::{GROUP_HEADER, ROW_HEIGHT};
 use crate::view_ref::ViewRef;
@@ -104,6 +103,7 @@ fn fetch(query: QueueQuery, filter: String) -> Fetch<QueueRow> {
 }
 
 pub struct Queue {
+    store: Entity<Store>,
     query: QueueQuery,
     title: SharedString,
     /// Its `scroll` is for flat lists: this one scrolls with `Queue::scroll`.
@@ -159,20 +159,20 @@ impl HasRows for Queue {
 }
 
 impl Queue {
-    pub fn new(query: QueueQuery, title: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, query: QueueQuery, title: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Read synchronously: the first frame must have rows.
-        let mut rows = Rows::new(fetch(query, String::new()), PAGE_MAX, |a: &QueueRow, b| a.key == b.key);
+        let mut rows = Rows::new(store.clone(), fetch(query, String::new()), PAGE_MAX, |a: &QueueRow, b| a.key == b.key);
         let first_totals = rows.load_now_with(cx, |c| totals(c, &query, ""));
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = store.read(cx).db().clone();
         let repos = db
             .read(repo::pinned)
             .map(|pinned| pinned.into_iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect())
             .unwrap_or_default();
         let saved = db.read(views::list).unwrap_or_default();
-        let store = [
-            store::on_change(cx, Scope::INBOX | Scope::ISSUES | Scope::PR, Self::reload),
-            store::on_change(cx, Scope::VIEWS, |this, cx| {
-                this.views = Store::global(cx).read(cx).db().read(views::list).unwrap_or_default();
+        let subscriptions = [
+            store::on_change(cx, &store, Scope::INBOX | Scope::ISSUES | Scope::PR, Self::reload),
+            store::on_change(cx, &store, Scope::VIEWS, |this, cx| {
+                this.views = this.store.read(cx).db().read(views::list).unwrap_or_default();
                 cx.notify();
             }),
         ];
@@ -211,9 +211,10 @@ impl Queue {
             green: Vec::new(),
             pending_done: Vec::new(),
             _done_timer: None,
-            _store: store,
+            _store: subscriptions,
             _input: input_subscription,
-            _drafts: cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()),
+            _drafts: cx.observe(&store.read(cx).drafts().clone(), |_, _, cx| cx.notify()),
+            store,
         };
         this.set_totals(first_totals);
         this.rebuild();
@@ -270,7 +271,7 @@ impl Queue {
         self.flush_done(cx);
         let query = self.query;
         let filter = self.filter.clone();
-        let keys = Store::global(cx).read(cx).db().read(|c| {
+        let keys = self.store.read(cx).db().read(|c| {
             let cond = fl_search::queue_filter(c, &filter, query.kind)?;
             queue::inbox_keys(c, &query, cond.as_ref(), group, closed_only)
         });
@@ -320,7 +321,8 @@ impl Queue {
         if ids.is_empty() {
             return;
         }
-        let store = Store::global(cx).read(cx);
+        let owner = self.store.clone();
+        let store = self.store.read(cx);
         if store.read_only() {
             return;
         }
@@ -335,7 +337,7 @@ impl Queue {
                 Ok(Err(e)) => done_failed_text(0, total, &e.to_string()),
                 Err(e) => done_failed_text(0, total, &e.to_string()),
             };
-            cx.update(|cx| Store::notice(text, cx));
+            cx.update(|cx| Store::notice(&owner, text, cx));
             let _ = this.update(cx, |this, cx| this.reload(cx));
         })
         .detach();
@@ -467,7 +469,7 @@ impl Queue {
         let generation = self.rows.generation();
         let query = self.query;
         let text = self.filter.clone();
-        let task = Store::global(cx).read(cx).read(cx, move |c| {
+        let task = self.store.read(cx).read(cx, move |c| {
             let cond = fl_search::queue_filter(c, &text, query.kind)?;
             queue::counts(c, &query, cond.as_ref())
         });
@@ -506,11 +508,12 @@ impl Queue {
             return;
         }
         let kind = self.query.kind;
-        let db = Store::global(cx).read(cx).db().clone();
+        let store = self.store.clone();
+        let db = store.read(cx).db().clone();
         let task = cx.background_spawn(async move { db.write(|c| views::save(c, kind, &text, &text, fl_sync::now())) });
         cx.spawn(async move |_, cx| {
             if task.await.is_ok() {
-                cx.update(|cx| Store::emit_changed(Scope::VIEWS, cx));
+                cx.update(|cx| Store::emit_changed(&store, Scope::VIEWS, cx));
             }
         })
         .detach();

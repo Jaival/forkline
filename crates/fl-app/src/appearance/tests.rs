@@ -33,7 +33,7 @@ fn palette_name(cx: &mut TestAppContext) -> &'static str {
 
 fn setting(cx: &mut TestAppContext, key: &str) -> Option<String> {
     cx.read(|cx| {
-        crate::store::Store::global(cx).read(cx).db().read(|c| fl_db::queries::layout::setting(c, key)).unwrap()
+        crate::accounts::Accounts::active(cx).read(cx).db().read(|c| fl_db::queries::layout::setting(c, key)).unwrap()
     })
 }
 

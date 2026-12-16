@@ -18,8 +18,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AsyncApp, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, actions, div, px,
+    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    actions, div, px,
 };
 
 use crate::store::Store;
@@ -51,6 +52,7 @@ pub enum MergeBatchEvent {
 impl EventEmitter<MergeBatchEvent> for MergeBatch {}
 
 pub struct MergeBatch {
+    store: Entity<Store>,
     ids: Vec<IssueId>,
     rows: Vec<BatchPr>,
     method: MergeMethod,
@@ -71,10 +73,9 @@ pub fn result_text(total: usize, failed: usize, error: Option<&str>) -> String {
 }
 
 impl MergeBatch {
-    pub fn new(ids: Vec<IssueId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store = Store::global(cx).read(cx);
-        let db = store.db().clone();
-        let read_only = store.read_only();
+    pub fn new(store: Entity<Store>, ids: Vec<IssueId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let db = store.read(cx).db().clone();
+        let read_only = store.read(cx).read_only();
         let read_ids = ids.clone();
         let (rows, method) = db
             .read(|c| {
@@ -85,7 +86,7 @@ impl MergeBatch {
             .unwrap_or((Vec::new(), MergeMethod::Merge));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let mut this = Self { ids, rows, method, refreshing: false, message: None, focus };
+        let mut this = Self { store, ids, rows, method, refreshing: false, message: None, focus };
         if !read_only {
             this.refresh(cx);
         }
@@ -95,7 +96,7 @@ impl MergeBatch {
     /// Fetch the PRs from GitHub, then read the rules again.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.refreshing = true;
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let engine = store.sync().clone();
         let ids = self.ids.clone();
         let task = store.run(cx, async move { engine.refresh(ids).await });
@@ -116,7 +117,7 @@ impl MergeBatch {
 
     fn reread(&mut self, cx: &mut Context<Self>) {
         let ids = self.ids.clone();
-        let task = Store::global(cx).read(cx).read(cx, move |c| queue::merge_batch(c, &ids));
+        let task = self.store.read(cx).read(cx, move |c| queue::merge_batch(c, &ids));
         cx.spawn(async move |this, cx| {
             if let Ok(rows) = task.await {
                 let _ = this.update(cx, |this, cx| {
@@ -175,28 +176,32 @@ impl MergeBatch {
         repos.dedup();
         let actions: Vec<Action> = green.iter().map(|r| Action::Merge { pr_id: r.issue_id, method }).collect();
         let total = actions.len();
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let db = store.db().clone();
         let engine = store.sync().clone();
         let task = store.run(cx, async move {
             let _ = db.write(|c| repos.iter().try_for_each(|&id| repo::set_merge_method(c, id, method)));
             engine.enqueue_all(actions).await
         });
-        cx.spawn(async move |_, cx| report(task.await, total, cx).await).detach();
+        // The store it was queued on, also after a switch to another account.
+        // Weak: a removed account must not stay open for its report.
+        let store = self.store.downgrade();
+        cx.spawn(async move |_, cx| report(&store, task.await, total, cx).await).detach();
         cx.emit(MergeBatchEvent::Close);
     }
 }
 
 /// Wait until every queued merge is done or failed, then show one toast.
 async fn report(
+    store: &WeakEntity<Store>,
     queued: Result<fl_sync::Result<fl_sync::queue::Batch>, tokio::task::JoinError>,
     total: usize,
     cx: &mut AsyncApp,
 ) {
     let batch = match queued {
         Ok(Ok(batch)) => batch,
-        Ok(Err(e)) => return notice(result_text(total, total, Some(&e.to_string())), cx),
-        Err(e) => return notice(result_text(total, total, Some(&e.to_string())), cx),
+        Ok(Err(e)) => return notice(store, result_text(total, total, Some(&e.to_string())), cx),
+        Err(e) => return notice(store, result_text(total, total, Some(&e.to_string())), cx),
     };
     let (mut failed, mut error) = (batch.failed, batch.first_error);
     if !batch.ids.is_empty() {
@@ -204,10 +209,13 @@ async fn report(
             cx.background_executor().timer(PROGRESS_EVERY).await;
             let ids = batch.ids.clone();
             let task = cx.update(|cx| {
-                let store = Store::global(cx).read(cx);
+                let store = store.upgrade()?;
+                let store = store.read(cx);
                 let engine = store.sync().clone();
-                store.run(cx, async move { engine.progress(ids).await })
+                Some(store.run(cx, async move { engine.progress(ids).await }))
             });
+            // The account was removed: no toast.
+            let Some(task) = task else { return };
             match task.await {
                 Ok(Ok(p)) if p.pending == 0 => {
                     failed += p.failed;
@@ -220,11 +228,13 @@ async fn report(
             }
         }
     }
-    notice(result_text(total, failed, error.as_deref()), cx);
+    notice(store, result_text(total, failed, error.as_deref()), cx);
 }
 
-fn notice(text: String, cx: &mut AsyncApp) {
-    cx.update(|cx| Store::notice(text, cx));
+fn notice(store: &WeakEntity<Store>, text: String, cx: &mut AsyncApp) {
+    if let Some(store) = store.upgrade() {
+        cx.update(|cx| Store::notice(&store, text, cx));
+    }
 }
 
 impl Render for MergeBatch {

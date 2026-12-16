@@ -5,7 +5,7 @@
 use fl_db::queries::repo;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{App, AppContext as _, Div, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{App, AppContext as _, Div, Entity, ParentElement as _, Styled as _, div, px};
 
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, REPO_HUES, RepoColors, repo_color};
@@ -17,12 +17,12 @@ pub fn dot(full_name: &str, cx: &App) -> Div {
 
 /// Pick colour `index` (`None`: back to the one from the name) for a repo:
 /// saved in the background, shown at once in every window.
-pub fn set(repo_id: i64, full_name: &str, index: Option<u8>, cx: &mut App) {
+pub fn set(store: &Entity<Store>, repo_id: i64, full_name: &str, index: Option<u8>, cx: &mut App) {
     if !cx.has_global::<RepoColors>() {
         cx.set_global(RepoColors::default());
     }
     cx.global_mut::<RepoColors>().set(full_name, index);
-    let db = Store::global(cx).read(cx).db().clone();
+    let db = store.read(cx).db().clone();
     cx.background_spawn(async move {
         let _ = db.write(|c| repo::set_color(c, repo_id, index));
     })
@@ -31,17 +31,19 @@ pub fn set(repo_id: i64, full_name: &str, index: Option<u8>, cx: &mut App) {
 }
 
 /// "Automatic" plus the ten colours, the repo's current pick checked.
-pub fn menu_items(mut menu: PopupMenu, repo_id: i64, full_name: &str, cx: &App) -> PopupMenu {
+pub fn menu_items(mut menu: PopupMenu, store: &Entity<Store>, repo_id: i64, full_name: &str, cx: &App) -> PopupMenu {
     let picked = cx.try_global::<RepoColors>().and_then(|c| c.picked(full_name));
     let auto_name = full_name.to_owned();
+    let auto_store = store.clone();
     menu = menu.item(
         PopupMenuItem::new("Automatic")
             .checked(picked.is_none())
-            .on_click(move |_, _, cx| set(repo_id, &auto_name, None, cx)),
+            .on_click(move |_, _, cx| set(&auto_store, repo_id, &auto_name, None, cx)),
     );
     for (i, (_, name)) in REPO_HUES.iter().enumerate() {
         let i = i as u8;
         let full_name = full_name.to_owned();
+        let store = store.clone();
         let label = *name;
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
@@ -53,7 +55,7 @@ pub fn menu_items(mut menu: PopupMenu, repo_id: i64, full_name: &str, cx: &App) 
                     .child(label)
             })
             .checked(picked == Some(i))
-            .on_click(move |_, _, cx| set(repo_id, &full_name, Some(i), cx)),
+            .on_click(move |_, _, cx| set(&store, repo_id, &full_name, Some(i), cx)),
         );
     }
     menu

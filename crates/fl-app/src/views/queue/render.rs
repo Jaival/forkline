@@ -18,7 +18,6 @@ use gpui_kit::{
 
 use super::{Item, OpenSelected, Queue, SaveView, ToggleGrouped, UNREAD, has_term};
 use crate::bench;
-use crate::drafts::Drafts;
 use crate::icons::{self, ListIcons, Mark};
 use crate::motion::{DropdownMenu as _, hover_bg};
 use crate::theme::{ActivePalette as _, TextScale as _, GROUP_HEADER, PANE_HEADER, RADIUS, RADIUS_SM, ROW_HEIGHT, scaled};
@@ -225,7 +224,7 @@ impl Queue {
         let style = ListIcons::get(cx);
         let queue = cx.weak_entity();
 
-        let drafts = row.issue_id.filter(|_| row.is_pr).is_some_and(|id| Drafts::global(cx).read(cx).count(id) > 0);
+        let drafts = row.issue_id.filter(|_| row.is_pr).is_some_and(|id| self.store.read(cx).drafts().read(cx).count(id) > 0);
         let check = row.checks.map(|state| match state {
             CheckState::Success => (IconName::Check, p.open.fg),
             CheckState::Failure => (IconName::X, p.closed.fg),
