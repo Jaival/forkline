@@ -65,10 +65,11 @@ The multi-account phase: `docs/design/multi-account-plan.md` (agreed
 2. Step 2, one `Store` per account: merged (PR #36).
 3. Step 3, second account and switch: merged (PR #37). No menu yet (step 5):
    a sign-in as another user is the only way to add or switch.
-4. Step 4, background accounts: branch `multi-step4-background`. Bench in
-   the plan's "As built" note.
-5. Step 5, the account menu and palette commands: next. Sign-out does not
-   switch to another signed-in account yet (D6); do it with the menu.
+4. Step 4, background accounts: merged (PR #39). Bench in the plan's "As
+   built" note.
+5. Step 5, the account menu, palette commands and sign-out switch (D6): branch
+   `multi-step5-ui`.
+6. Step 6, remove account (D6) and ADR 0002: next.
 
 ## Open decisions
 

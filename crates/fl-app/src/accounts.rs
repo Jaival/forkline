@@ -88,6 +88,17 @@ impl File {
     }
 }
 
+/// One account for the account menu and command palette.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountItem {
+    pub id: i64,
+    pub login: String,
+    pub active: bool,
+    pub signed_out: bool,
+    /// Unread inbox notifications when the account is signed in and open.
+    pub unread: Option<u32>,
+}
+
 /// The entry of the account whose database is `db` in `dir`; `None` while
 /// no token has claimed it.
 fn entry_in(db: &fl_db::Db, dir: &str) -> anyhow::Result<Option<Entry>> {
@@ -306,6 +317,99 @@ impl Accounts {
     /// How many accounts `accounts.json` lists.
     pub fn known(cx: &App) -> usize {
         cx.global::<Self>().file.accounts.len()
+    }
+
+    /// Login of `store`'s account if `accounts.json` knows it. In-memory only
+    /// (safe to call while drawing).
+    pub fn login_of(store: &Entity<Store>, cx: &App) -> Option<String> {
+        let this = cx.global::<Self>();
+        let dir = this.open.iter().find(|(_, s)| s == store).map(|(d, _)| d.as_str())?;
+        this.file.accounts.iter().find(|a| a.dir == dir).map(|a| a.login.clone())
+    }
+
+    /// All known accounts, in order, with whether each is `active`'s and its
+    /// unread inbox count (when signed in and open). Call on menu/palette open,
+    /// not while drawing.
+    pub fn list(active: &Entity<Store>, cx: &App) -> Vec<AccountItem> {
+        let this = cx.global::<Self>();
+        let active_dir = this.open.iter().find(|(_, s)| s == active).map(|(d, _)| d.as_str());
+        let mut entries = this.file.accounts.clone();
+        // A token (`gh`, old credential entry) may have claimed the active
+        // database after launch before `accounts.json` was written.
+        if let Some(dir) = active_dir
+            && !entries.iter().any(|a| a.dir == dir)
+            && let Ok(Some(entry)) = entry_in(active.read(cx).db(), dir)
+        {
+            entries.push(entry);
+        }
+        entries
+            .into_iter()
+            .map(|entry| {
+                let is_active = active_dir == Some(entry.dir.as_str());
+                let unread = if entry.signed_out {
+                    None
+                } else {
+                    this.open
+                        .iter()
+                        .find(|(d, _)| *d == entry.dir)
+                        .and_then(|(_, s)| s.read(cx).db().read(fl_db::queries::inbox::unread_count).ok())
+                };
+                AccountItem {
+                    id: entry.id,
+                    login: entry.login,
+                    active: is_active,
+                    signed_out: entry.signed_out,
+                    unread,
+                }
+            })
+            .collect()
+    }
+
+    /// Open `id` if it is not open yet and return its store.
+    pub fn open_account(id: i64, cx: &mut App) -> anyhow::Result<Entity<Store>> {
+        let dir = {
+            let this = cx.global::<Self>();
+            let Some(entry) = this.file.entry(id) else {
+                anyhow::bail!("unknown account {id}");
+            };
+            if let Some((_, store)) = this.open.iter().find(|(d, _)| *d == entry.dir) {
+                return Ok(store.clone());
+            }
+            entry.dir.clone()
+        };
+        Self::open_dir(&dir, None, cx)
+    }
+
+    /// The first other signed-in account (opened if needed), to switch to
+    /// after signing out of `except` (D6).
+    pub fn next_signed_in(except: &Entity<Store>, cx: &mut App) -> anyhow::Result<Option<Entity<Store>>> {
+        let next_id = {
+            let this = cx.global::<Self>();
+            let except_dir = this.open.iter().find(|(_, s)| s == except).map(|(d, _)| d.as_str());
+            this.file
+                .accounts
+                .iter()
+                .find(|a| !a.signed_out && Some(a.dir.as_str()) != except_dir)
+                .map(|a| a.id)
+        };
+        next_id.map(|id| Self::open_account(id, cx)).transpose()
+    }
+
+    /// Open every closed signed-in account now (`--open-menu account`, so the
+    /// preview shows every account's unread count).
+    pub fn open_signed_in_now(cx: &mut App) {
+        let ids: Vec<i64> = {
+            let this = cx.global::<Self>();
+            this.file
+                .accounts
+                .iter()
+                .filter(|a| !a.signed_out && !this.open.iter().any(|(d, _)| *d == a.dir))
+                .map(|a| a.id)
+                .collect()
+        };
+        for id in ids {
+            let _ = Self::open_account(id, cx);
+        }
     }
 
     /// The signed-in accounts open other than `store`'s, with their logins.

@@ -366,7 +366,13 @@ impl Render for SignIn {
             .text_color(theme.text)
             .text_body()
             .shadow_lg()
-            .child(div().text_size(crate::theme::scaled(16.)).line_height(crate::theme::scaled(22.)).font_weight(FontWeight::SEMIBOLD).child("Sign in to GitHub"))
+            .child(
+                div()
+                    .text_size(crate::theme::scaled(16.))
+                    .line_height(crate::theme::scaled(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if self.auth.signed_in { "Add account" } else { "Sign in to GitHub" }),
+            )
             .child(body)
             .when_some(self.message.clone(), |d, m| d.child(div().id("signin-message").text_color(theme.closed.fg).child(m)))
             .child(
@@ -374,7 +380,7 @@ impl Render for SignIn {
                     Button::new("signin-close")
                         .small()
                         .ghost()
-                        .label(if self.code.is_some() { "Cancel" } else { "Not now" })
+                        .label(if self.auth.signed_in || self.code.is_some() { "Cancel" } else { "Not now" })
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SignInEvent::Close))),
                 ),
             )

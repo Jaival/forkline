@@ -15,19 +15,20 @@ use gpui_kit::{
     Styled as _, Window, div, px,
 };
 
-use crate::theme::{ActivePalette as _, Choices, RADIUS, RAIL_BUTTON, RAIL_WIDTH};
+use crate::accounts::{AccountItem, Accounts};
+use crate::theme::{ActivePalette as _, Choices, RADIUS, RAIL_BUTTON, RAIL_WIDTH, TextScale as _};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
-/// `active`: the focused tab's view; its button is highlighted. `login`: the
-/// signed-in account, shown as an avatar at the bottom.
+/// `active`: the focused tab's view; its button is highlighted. `account`: the
+/// active account `(login, signed_in)`, shown as an avatar at the bottom.
 pub fn render(
     ws: &Entity<Workspace>,
     active: Option<&ViewRef>,
     inbox_unread: u32,
     pinned: &[RepoSummary],
     draft_prs: &[(IssueId, usize)],
-    login: Option<&str>,
+    account: Option<(&str, bool)>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let p = cx.palette();
@@ -114,16 +115,17 @@ pub fn render(
     let theme_icon = if p.dark { IconName::Moon } else { IconName::Sun };
     let theme_button = button("nav-theme", theme_icon, "Theme".into()).dropdown_menu(theme_menu(ws));
 
-    let account = login.map(|login| {
+    let account = account.map(|(login, signed_in)| {
         let style = ButtonCustomVariant::new(cx).color(p.surface.opacity(0.)).foreground(p.text).hover(p.raised).active(p.raised);
+        let tip = if signed_in { format!("Signed in as {login}") } else { format!("{login} (signed out)") };
         Button::new("nav-account")
             .custom(style)
             .with_size(px(RAIL_BUTTON))
             .rounded(RADIUS)
             .mt(px(4.))
             .child(avatar(login, 26., p.avatar(login)))
-            .tooltip(format!("Signed in as {login}"))
-            .dropdown_menu(account_menu(ws, login))
+            .tooltip(tip)
+            .dropdown_menu(account_menu(ws))
     });
 
     let pulls = ViewRef::Pulls { repo_id: None };
@@ -173,22 +175,95 @@ pub fn render(
         .children(account)
 }
 
-/// The account menu (sidebar and rail): who is signed in, and Sign out. A
-/// kit menu, so it closes on an outside click and on Esc.
+/// The account menu (sidebar and rail): every known account with its unread
+/// count (the active one checked), then "Add account…" and "Sign out". A kit
+/// menu, so it closes on an outside click and on Esc.
 pub fn account_menu(
     ws: &Entity<Workspace>,
-    login: &str,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let ws = ws.clone();
-    let title = format!("Signed in as {login}");
-    move |menu, _, cx| {
-        let menu = menu.label(title.clone());
-        if ws.read(cx).auth(cx).is_some_and(|a| a.env_override) {
-            return menu.label("Set by FORKLINE_GITHUB_TOKEN. Unset it to sign out.");
+    move |mut menu, _, cx| {
+        let (store, auth) = {
+            let w = ws.read(cx);
+            (w.store().clone(), w.auth(cx).cloned())
+        };
+        let mut accounts = Accounts::list(&store, cx);
+        // Unclaimed database signed in with a token (e.g. a test seed): still
+        // show the current row.
+        if accounts.is_empty()
+            && let Some(a) = auth.as_ref().filter(|a| a.signed_in)
+        {
+            let unread = store.read(cx).db().read(fl_db::queries::inbox::unread_count).ok();
+            accounts.push(AccountItem {
+                id: 0,
+                login: a.login.clone().unwrap_or_else(|| "?".to_owned()),
+                active: true,
+                signed_out: false,
+                unread,
+            });
         }
-        let ws = ws.clone();
-        menu.separator()
-            .item(PopupMenuItem::new("Sign out").on_click(move |_, _, cx| ws.update(cx, |ws, cx| ws.sign_out(cx))))
+        menu = menu.min_w(px(210.));
+        let active_signed_in = accounts.iter().find(|a| a.active).is_some_and(|a| !a.signed_out);
+        let signed_in = auth.as_ref().map_or(active_signed_in, |a| a.signed_in);
+        for acct in accounts {
+            let login = acct.login;
+            let unread = acct.unread;
+            let row_signed_out = acct.signed_out || (acct.active && !signed_in);
+            let active = acct.active;
+            let account_id = acct.id;
+            let ws = ws.clone();
+            let mut item = PopupMenuItem::element(move |_, cx| {
+                let p = cx.palette();
+                let right = if row_signed_out {
+                    Some(div().text_small().text_color(p.text_faint).child("Signed out"))
+                } else {
+                    unread.filter(|&n| n > 0).map(|n| {
+                        div()
+                            .text_small()
+                            .text_color(if active { p.accent_text } else { p.text_muted })
+                            .child(crate::text::count(n))
+                    })
+                };
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(avatar(&login, 20., p.avatar(&login)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(row_signed_out, |d| d.text_color(p.text_muted))
+                            .child(login.clone()),
+                    )
+                    .children(right)
+            })
+            .checked(active);
+            if !active {
+                item = item.on_click(move |_, window, cx| {
+                    ws.update(cx, |ws, cx| ws.switch_to_account(account_id, window, cx));
+                });
+            }
+            menu = menu.item(item);
+        }
+        if auth.as_ref().is_some_and(|a| a.env_override) {
+            return menu.separator().label("Set by FORKLINE_GITHUB_TOKEN. Unset it to sign out.");
+        }
+        let ws_add = ws.clone();
+        menu = menu.separator().item(
+            PopupMenuItem::new("Add account…")
+                .on_click(move |_, window, cx| ws_add.update(cx, |ws, cx| ws.open_add_account(window, cx))),
+        );
+        if signed_in {
+            let ws_out = ws.clone();
+            menu = menu.item(
+                PopupMenuItem::new("Sign out")
+                    .on_click(move |_, _, cx| ws_out.update(cx, |ws, cx| ws.sign_out(cx))),
+            );
+        }
+        menu
     }
 }
 

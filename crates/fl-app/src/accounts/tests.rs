@@ -1,5 +1,6 @@
 use fl_db::queries::layout;
 use fl_sync::Identity;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
 use super::*;
@@ -317,4 +318,273 @@ fn an_inactive_accounts_queued_action_is_sent_at_launch(cx: &mut TestAppContext)
     };
     wait_for(cx, "bob's action is sent", |_| !sent(&rt).is_empty());
     assert_eq!(sent(&rt), ["Bearer bob-token"]);
+}
+
+// ---- account menu, palette and sign-out switch (step 5) ----------------------
+
+fn shown_store(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Entity<Store> {
+    let ws = shown_workspace(cx, handle);
+    cx.read(|cx| ws.read(cx).store().clone())
+}
+
+fn open_bob_signed_in(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) -> Entity<Store> {
+    let bob = open_bob(cx);
+    cx.update(|cx| {
+        bob.read(cx).sync().set_test_token(Some("bob-token"));
+        Store::emit_changed(&bob, fl_types::Scope::SYNC, cx);
+    });
+    wait_for(cx, "auth and background ready", |cx| {
+        cx.read(|cx| {
+            let f = ws.read(cx).footer().read(cx);
+            f.auth().is_some() && f.errors_for_test().is_empty()
+        })
+    });
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    bob
+}
+
+fn unread_sql(ids: &[&str]) -> String {
+    let mut sql = String::from("INSERT INTO repos(id, node_id, owner, name, updated_at) VALUES (1,'R','o','a',0);");
+    for id in ids {
+        sql.push_str(&format!(
+            "INSERT INTO notifications(id,repo_id,subject_type,title,reason,unread,done,updated_at) \
+             VALUES ('{id}',1,'Issue','t','mention',1,0,1);"
+        ));
+    }
+    sql
+}
+
+#[gpui_kit::test]
+fn account_list_reports_active_unread_and_signed_out(cx: &mut TestAppContext) {
+    let dir = two_accounts(&unread_sql(&["1", "2"]), &unread_sql(&["3"]));
+    let (_, ws) = open_seeded(cx, dir.path(), "");
+    let bob = open_bob(cx);
+    let me = cx.read(|cx| ws.read(cx).store().clone());
+
+    let items = cx.read(|cx| Accounts::list(&me, cx));
+    assert_eq!(
+        items,
+        [
+            AccountItem { id: 10, login: "me".into(), active: true, signed_out: false, unread: Some(2) },
+            AccountItem { id: 20, login: "bob".into(), active: false, signed_out: false, unread: Some(1) },
+        ]
+    );
+
+    cx.update(|cx| Accounts::set_signed_out(&bob, true, cx)).unwrap();
+    let items = cx.read(|cx| Accounts::list(&me, cx));
+    assert!(items[1].signed_out);
+    assert_eq!(items[1].unread, None);
+}
+
+#[gpui_kit::test]
+fn the_account_menu_in_sidebar_and_rail_switches_and_adds_accounts(cx: &mut TestAppContext) {
+    let dir = two_accounts(&unread_sql(&["1", "2"]), &unread_sql(&["3"]));
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    let me = cx.read(|cx| ws.read(cx).store().clone());
+    let bob = open_bob_signed_in(cx, handle, &ws);
+
+    // Sidebar account menu: me is checked, bob is not; Add account… and Sign out exist.
+    crate::test_support::click(cx, handle, "nav-account");
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        assert_eq!(menu.find(0usize).checked(), Some(true), "active account checked");
+        assert_eq!(menu.find(1usize).checked(), None, "inactive account unchecked");
+        assert!(menu.try_find_by_label("Add account…").is_some());
+        assert!(menu.try_find_by_label("Sign out").is_some());
+        menu.click(1usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let ws = shown_workspace(cx, handle);
+    assert_eq!(cx.read(|cx| ws.read(cx).store().clone()), bob, "switched to bob from sidebar");
+    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+
+    // Collapse to icon rail and switch back to me from the rail's account menu.
+    crate::test_support::press(cx, handle, "ctrl-b");
+    assert!(!cx.read(|cx| ws.read(cx).sidebar_open()));
+    crate::test_support::click(cx, handle, "nav-account");
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        assert_eq!(menu.find(0usize).checked(), None);
+        assert_eq!(menu.find(1usize).checked(), Some(true), "bob checked in rail menu");
+        menu.click(0usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let ws = shown_workspace(cx, handle);
+    assert_eq!(cx.read(|cx| ws.read(cx).store().clone()), me, "switched back to me from rail");
+    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+
+    // "Add account…" opens the sign-in dialog; Cancel closes it and restores focus.
+    crate::test_support::click(cx, handle, "nav-account");
+    cx.update_window(handle, |_, window, cx| {
+        window.within("popup-menu").click(3usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| ws.read(cx).sign_in().is_some()), "Add account opened dialog");
+
+    crate::test_support::click(cx, handle, "signin-close");
+    assert!(cx.read(|cx| ws.read(cx).sign_in().is_none()), "Cancel closed dialog");
+    assert_eq!(shown_store(cx, handle), me);
+    let focused = cx.update_window(handle, |_, window, cx| window.focused(cx).is_some()).unwrap();
+    assert!(focused, "focus returned to the active view after Cancel");
+}
+
+#[gpui_kit::test]
+fn add_account_cancel_while_checking_token_stores_nothing(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/user"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "id": 30, "login": "cara" }))
+                    .set_delay(Duration::from_millis(300)),
+            )
+            .mount(&server)
+            .await;
+        server
+    });
+    let dir = seeded(ME);
+    let (handle, ws) = crate::test_support::open_with(cx, dir.path(), "", &server.uri(), Some("me-token"));
+    cx.update(Accounts::persist);
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    cx.update(|cx| cx.set_reduce_motion(false));
+
+    // Open "Add account…" from the account menu (items: 0=me, 1=sep, 2=Add account…, 3=Sign out).
+    crate::test_support::click(cx, handle, "nav-account");
+    cx.update_window(handle, |_, window, cx| {
+        window.within("popup-menu").click(2usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| ws.read(cx).sign_in().is_some()));
+
+    crate::test_support::type_text(cx, handle, "ghp_cara");
+    crate::test_support::press(cx, handle, "enter");
+    crate::test_support::click(cx, handle, "signin-close");
+    assert!(cx.read(|cx| ws.read(cx).sign_in().is_none()));
+
+    let wait = std::time::Instant::now();
+    wait_for(cx, "GitHub answered", |_| wait.elapsed() > Duration::from_millis(600));
+    assert_eq!(cx.read(Accounts::known), 1, "cancelled add-account added nobody");
+    assert!(!dir.path().join("accounts/30").exists());
+}
+
+#[gpui_kit::test]
+fn signing_out_switches_to_another_signed_in_account(cx: &mut TestAppContext) {
+    let dir = two_accounts("", "");
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    cx.update(Accounts::persist);
+    let bob = open_bob_signed_in(cx, handle, &ws);
+
+    // Sign out of me via the account menu (item 4): switches to bob.
+    crate::test_support::click(cx, handle, "nav-account");
+    cx.update_window(handle, |_, window, cx| {
+        window.within("popup-menu").click(4usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for(cx, "switched to bob", |cx| shown_store(cx, handle) == bob);
+
+    let ws_bob = shown_workspace(cx, handle);
+    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).footer().read(cx).auth().is_some()));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    assert!(cx.read(|cx| ws_bob.read(cx).sign_in().is_none()), "no sign-in dialog on bob");
+    let file = File::load(dir.path()).unwrap().unwrap();
+    assert_eq!(file.active, 20);
+    assert!(file.entry(10).unwrap().signed_out);
+    assert!(!file.entry(20).unwrap().signed_out);
+
+    // Sign out of bob (last signed-in account): stays on bob and opens sign-in.
+    crate::test_support::click(cx, handle, "nav-account");
+    cx.update_window(handle, |_, window, cx| {
+        window.within("popup-menu").click(4usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for(cx, "sign-in dialog opens on bob", |cx| cx.read(|cx| ws_bob.read(cx).sign_in().is_some()));
+    assert_eq!(shown_store(cx, handle), bob);
+    let file = File::load(dir.path()).unwrap().unwrap();
+    assert!(file.entry(20).unwrap().signed_out);
+}
+
+#[gpui_kit::test]
+fn the_palette_switches_accounts_adds_and_signs_out(cx: &mut TestAppContext) {
+    let dir = two_accounts(&unread_sql(&["1"]), &unread_sql(&["2", "3"]));
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    let me = cx.read(|cx| ws.read(cx).store().clone());
+    let bob = open_bob_signed_in(cx, handle, &ws);
+
+    let palette_labels = |cx: &mut TestAppContext, ws: &Entity<Workspace>| {
+        cx.read(|cx| ws.read(cx).palette().map(|p| p.read(cx).labels(cx)).unwrap_or_default())
+    };
+    crate::test_support::press(cx, handle, "ctrl-k");
+    let l = palette_labels(cx, &ws);
+    assert!(l.iter().any(|x| x == "Switch to bob"), "{l:?}");
+    assert!(!l.iter().any(|x| x == "Switch to me"), "{l:?}");
+    assert!(l.iter().any(|x| x == "Add account…"), "{l:?}");
+    assert!(l.iter().any(|x| x == "Sign out"), "{l:?}");
+
+    crate::test_support::type_text(cx, handle, "switch to bob");
+    crate::test_support::press(cx, handle, "enter");
+    wait_for(cx, "switched to bob", |cx| shown_store(cx, handle) == bob);
+
+    let ws_bob = shown_workspace(cx, handle);
+    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).footer().read(cx).auth().is_some()));
+    crate::test_support::press(cx, handle, "ctrl-k");
+    let l = palette_labels(cx, &ws_bob);
+    assert!(l.iter().any(|x| x == "Switch to me"), "{l:?}");
+    assert!(!l.iter().any(|x| x == "Switch to bob"), "{l:?}");
+
+    // "Add account…" from palette opens dialog; Esc cancels.
+    crate::test_support::type_text(cx, handle, "add account");
+    crate::test_support::press(cx, handle, "enter");
+    assert!(cx.read(|cx| ws_bob.read(cx).sign_in().is_some()));
+    crate::test_support::press(cx, handle, "escape");
+    assert!(cx.read(|cx| ws_bob.read(cx).sign_in().is_none()));
+    assert_eq!(shown_store(cx, handle), bob);
+
+    // "Sign out" from palette switches back to me.
+    crate::test_support::press(cx, handle, "ctrl-k");
+    crate::test_support::type_text(cx, handle, "sign out");
+    crate::test_support::press(cx, handle, "enter");
+    wait_for(cx, "switched back to me", |cx| shown_store(cx, handle) == me);
+}
+
+#[gpui_kit::test]
+fn switching_to_a_signed_out_account_opens_it_and_prompts_sign_in(cx: &mut TestAppContext) {
+    let dir = two_accounts("", "INSERT INTO settings(key, value_json) VALUES ('signed_out', 'true');");
+    let mut file = File::load(dir.path()).unwrap().unwrap();
+    file.accounts[1].signed_out = true;
+    file.save(dir.path()).unwrap();
+
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    assert_eq!(open_count(cx), 1, "signed-out bob stays closed");
+
+    crate::test_support::click(cx, handle, "nav-account");
+    cx.update_window(handle, |_, window, cx| {
+        window.within("popup-menu").click(1usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let ws_bob = shown_workspace(cx, handle);
+    assert_eq!(open_count(cx), 2, "bob opened on demand");
+    assert_eq!(viewer(cx, &cx.read(|cx| ws_bob.read(cx).store().clone())), Some(20));
+    wait_for(cx, "sign-in prompt on signed-out bob", |cx| cx.read(|cx| ws_bob.read(cx).sign_in().is_some()));
 }

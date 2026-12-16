@@ -37,6 +37,8 @@ const REFETCH_EVERY: u32 = 10;
 pub enum FooterEvent {
     /// Show the sign-in dialog.
     SignIn,
+    /// Sign-out finished and another account is signed in: switch to it (D6).
+    Switch(Entity<Store>),
 }
 
 impl EventEmitter<FooterEvent> for Footer {}
@@ -62,6 +64,9 @@ pub struct Footer {
     toast_shown: Vec<SharedString>,
     /// The other open accounts.
     others: Vec<Other>,
+    /// A sign-out is running (or handing off to another account): suppress
+    /// auto-opening the sign-in dialog until we know whether we stay here.
+    signing_out: bool,
     _tick: Task<()>,
     _subscriptions: [Subscription; 3],
 }
@@ -111,6 +116,7 @@ impl Footer {
             toast: false,
             toast_shown: Vec::new(),
             others: Vec::new(),
+            signing_out: false,
             _tick: tick,
             _subscriptions: [subscription, notices, accounts],
         };
@@ -230,14 +236,19 @@ impl Footer {
 
     fn set_auth(&mut self, auth: AuthState, cx: &mut Context<Self>) {
         let was_signed_in = self.auth.as_ref().map(|a| a.signed_in);
-        if !auth.signed_in && was_signed_in != Some(false) {
+        if !auth.signed_in && was_signed_in != Some(false) && !self.signing_out {
             cx.emit(FooterEvent::SignIn);
         }
         self.auth = Some(auth);
     }
 
-    /// Forget the token. A failure shows in the footer.
+    /// Forget the token. If another account is signed in, switch to it (D6);
+    /// a failure shows in the footer.
     pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.signing_out {
+            return;
+        }
+        self.signing_out = true;
         self.run(Op::SignOut, cx);
     }
 
@@ -268,11 +279,41 @@ impl Footer {
             }
         });
         cx.spawn(async move |this, cx| {
+            if signing_out {
+                let outcome = match task.await {
+                    Ok(Ok(())) => cx.update(|cx| {
+                        Accounts::set_signed_out(&owner, true, cx)?;
+                        if Accounts::active(cx) == owner {
+                            Accounts::next_signed_in(&owner, cx)
+                        } else {
+                            Ok(None)
+                        }
+                    }),
+                    Ok(Err(e)) => Err(e.into()),
+                    Err(e) => Err(e.into()),
+                };
+                let _ = this.update(cx, |this, cx| match outcome {
+                    Ok(Some(next)) => cx.emit(FooterEvent::Switch(next)),
+                    Ok(None) => {
+                        this.signing_out = false;
+                        if Accounts::active(cx) == owner && this.auth.as_ref().is_some_and(|a| !a.signed_in) {
+                            cx.emit(FooterEvent::SignIn);
+                        }
+                    }
+                    Err(e) => {
+                        this.signing_out = false;
+                        this.notice = Some(format!("{e:#}").into());
+                        this.toast = true;
+                        this.popover = None;
+                        if Accounts::active(cx) == owner && this.auth.as_ref().is_some_and(|a| !a.signed_in) {
+                            cx.emit(FooterEvent::SignIn);
+                        }
+                        cx.notify();
+                    }
+                });
+                return;
+            }
             let error = match task.await {
-                Ok(Ok(())) if signing_out => match cx.update(|cx| crate::accounts::Accounts::set_signed_out(&owner, true, cx)) {
-                    Ok(()) => return,
-                    Err(e) => format!("{e:#}"),
-                },
                 Ok(Ok(())) => return,
                 Ok(Err(e)) => e.to_string(),
                 Err(e) => e.to_string(),
