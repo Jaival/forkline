@@ -48,7 +48,7 @@ fn ctrl_k_opens_focuses_and_toggles(cx: &mut TestAppContext) {
     assert!(before.is_some());
     press(cx, handle, "ctrl-k");
     let open = labels(cx, &ws);
-    assert!(has(&open, "Go to: Inbox") && has(&open, "New tab"));
+    assert!(has(&open, "Go to: Inbox") && has(&open, "Recent items"));
     let in_palette = focus_id(cx, handle);
     assert!(in_palette.is_some() && in_palette != before);
     // Ctrl+K again closes it and returns focus.
@@ -141,7 +141,7 @@ fn item_actions_follow_the_view_that_had_focus(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
     press(cx, handle, "ctrl-k");
     let l = labels(cx, &ws);
-    assert!(!has(&l, "Approve") && has(&l, "New tab"));
+    assert!(!has(&l, "Approve") && has(&l, "Recent items"));
     assert!(!has(&l, "Open on GitHub") && !has(&l, "Copy link"));
 }
 

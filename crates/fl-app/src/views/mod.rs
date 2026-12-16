@@ -14,7 +14,7 @@ pub(crate) mod settings;
 pub use queue::{FocusFilter, SaveView, SelectNext, ToggleGrouped};
 pub use reading::{
     Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, Reply, ShowChecks,
-    ShowCommits, ShowConversation, ShowFiles, Snooze, StartMerge, ToggleState, ToggleViewed,
+    ShowCommits, ShowConversation, ShowFiles, Snooze, StartMerge, ToggleDiff, ToggleState, ToggleViewed,
 };
 
 use fl_types::{QueueKind, QueueQuery};
@@ -76,10 +76,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("o", reading::OpenOnGitHub, Some(TRIAGE)),
         // Queue lists: grouped or flat. A plain key; never make `g` a prefix.
         KeyBinding::new("g", queue::ToggleGrouped, Some(TRIAGE)),
-        // Files tab of a PR: act only while it is on show.
+        // PR stream / diff toggle and Files shortcuts.
+        KeyBinding::new("d", reading::ToggleDiff, Some(TRIAGE)),
         KeyBinding::new("]", reading::NextFile, Some(TRIAGE)),
         KeyBinding::new("[", reading::PrevFile, Some(TRIAGE)),
         KeyBinding::new("v", reading::ToggleViewed, Some(TRIAGE)),
+        KeyBinding::new("escape", reading::LeaveReading, Some("StandaloneReading && !Input")),
         KeyBinding::new("escape", reading::CancelReply, Some("Reply")),
         KeyBinding::new("escape", reading::ClosePicker, Some("Picker")),
     ]);
@@ -109,7 +111,7 @@ pub fn flat_of(view: &AnyView, cx: &App) -> Option<bool> {
 }
 
 /// Send what `view` holds back for its Undo (an approve, a "Done all") now:
-/// the workspace is about to go (a switch to another account).
+/// the view is about to be evicted or the workspace is switching accounts.
 pub fn flush(view: &AnyView, cx: &mut App) {
     let reading = if let Ok(list) = view.clone().downcast::<list_view::ListView>() {
         let list = list.read(cx);
@@ -122,6 +124,18 @@ pub fn flush(view: &AnyView, cx: &mut App) {
         return;
     };
     reading.update(cx, |reading, cx| reading.send_approval_now(cx));
+}
+
+/// Whether `view` currently has an open reply composer whose text should not be
+/// dropped by cache eviction.
+pub fn has_open_reply(view: &AnyView, cx: &App) -> bool {
+    if let Ok(reading) = view.clone().downcast::<reading::ReadingPane>() {
+        reading.read(cx).has_reply()
+    } else if let Ok(list) = view.clone().downcast::<list_view::ListView>() {
+        list.read(cx).reading.read(cx).has_reply()
+    } else {
+        false
+    }
 }
 
 /// Build the view for one tab. `flat` applies to queue lists only.

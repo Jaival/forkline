@@ -105,7 +105,7 @@ fn launch_opens_home_unless_turned_off(cx: &mut TestAppContext) {
     // The test helper turns it off; this seed turns it back on.
     let (_handle, ws) = open_seeded(cx, dir.path(), "DELETE FROM settings WHERE key = 'open_home';");
     cx.run_until_parked();
-    assert_eq!(tabs(cx, &ws), ["Inbox", "*Home"]);
+    assert_eq!(tabs(cx, &ws), ["*Home"]);
 }
 
 #[gpui_kit::test]

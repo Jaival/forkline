@@ -17,8 +17,7 @@ use super::home;
 use super::queue::{FocusFilter, Queue, QueueEvent, SaveView, ToggleGrouped};
 use super::reading::{
     Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, ReadingPane, Reply, ShowChecks,
-    ShowCommits, ShowConversation, ShowFiles, StartMerge,
-    Snooze, ToggleState, ToggleViewed,
+    ShowCommits, ShowConversation, ShowFiles, Snooze, StartMerge, ToggleDiff, ToggleState, ToggleViewed,
 };
 use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, TextScale as _};
@@ -260,6 +259,10 @@ impl ListView {
         self.reading.update(cx, |pane, cx| pane.show_checks(a, window, cx));
     }
 
+    fn toggle_diff(&mut self, a: &ToggleDiff, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading.update(cx, |pane, cx| pane.toggle_diff(a, window, cx));
+    }
+
     fn open_on_github(&mut self, a: &OpenOnGitHub, window: &mut Window, cx: &mut Context<Self>) {
         self.reading.update(cx, |pane, cx| pane.open_on_github(a, window, cx));
     }
@@ -304,6 +307,7 @@ impl Render for ListView {
             .on_action(cx.listener(Self::show_files))
             .on_action(cx.listener(Self::show_commits))
             .on_action(cx.listener(Self::show_checks))
+            .on_action(cx.listener(Self::toggle_diff))
             .on_action(cx.listener(Self::open_on_github))
             .on_action(cx.listener(Self::copy_link))
             .on_action(cx.listener(Self::focus_filter))

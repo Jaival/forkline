@@ -1,24 +1,18 @@
-//! The main window: sidebar or rail, dock (tabs + split panes), footer.
+//! The main window: title bar, sidebar or rail, active view, footer.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use fl_db::queries::{inbox, layout, repo, views};
+use fl_db::queries::{inbox, issue, layout, repo, views};
 use fl_types::{QueueKind, RepoSummary, Scope};
-use gpui_kit::base::Placement;
-use gpui_kit::component::dock::{
-    ClosePanel, DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, DockSkin,
-    InsertTarget, NodeId, PaneRef, PanelId, panel_handle,
-};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyBinding,
-    FocusHandle, MouseButton, ParentElement as _, Pixels, PromptLevel, Render, Styled as _,
-    Subscription, Task, Window, actions,
-    TestSupportExt as _, deferred, div, px,
+    AnyView, App, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, NavigationDirection, ParentElement as _, Pixels, PromptLevel, Render, SharedString,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
 };
 
 use crate::appearance::{Appearance, AppearanceEvent};
@@ -26,8 +20,8 @@ use crate::merge_batch::{MergeBatch, MergeBatchEvent};
 use crate::drafts;
 use crate::footer::{Footer, FooterEvent};
 use crate::palette::{Palette, PaletteEvent, Run};
-use crate::panel::ViewPanel;
-use crate::{motion, rail, sidebar};
+use crate::recents::{RecentItem, Recents, RecentsEvent};
+use crate::{motion, rail, sidebar, titlebar, views as app_views};
 use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
 use crate::store::{self, Store};
@@ -35,12 +29,26 @@ use crate::theme::{ActivePalette as _, RAIL_WIDTH, SIDEBAR_WIDTH};
 use crate::view_ref::ViewRef;
 use crate::theme::TextScale as _;
 
-actions!(forkline, [NewTab, SplitRight, ToggleTheme, OpenPalette, OpenSignIn, SignOut, OpenAppearance, NextTab, PrevTab, ToggleSidebar]);
+actions!(
+    forkline,
+    [
+        ToggleTheme,
+        OpenPalette,
+        OpenSignIn,
+        SignOut,
+        OpenAppearance,
+        ToggleSidebar,
+        GoBack,
+        GoForward,
+        OpenRecents,
+        OpenRecentsPrev,
+    ]
+);
 
 // The font size (`fonts::SIZES`): Ctrl+= / Ctrl+- / Ctrl+0.
 actions!(forkline, [IncreaseFontSize, DecreaseFontSize, ResetFontSize]);
 
-// A tab's view changed state the saved layout holds (e.g. a queue went flat).
+// The active view changed state the saved nav holds (e.g. a queue went flat).
 actions!(forkline, [SaveLayout]);
 
 // Palette: flip the "Open Home on launch" setting.
@@ -51,23 +59,17 @@ actions!(forkline, [ToggleOpenHome]);
 #[action(namespace = forkline, no_json)]
 pub struct OpenView(pub ViewRef);
 
-/// Go to a kind of view: select an open tab of that kind (keeping its query
-/// or repo filter), else open `0`. The rail and the palette's "Go to" use it.
+/// Go to a kind of view: reuse a cached view of that kind (keeping its query
+/// or repo filter), else open `0`. The sidebar/rail and the palette's "Go to" use it.
 #[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
 #[action(namespace = forkline, no_json)]
 pub struct GoTo(pub ViewRef);
 
-/// The tab's view now shows `0` (e.g. the Search view ran a new query). The
-/// tab records it, so its title follows and the saved layout reopens it.
+/// The active view now shows `0` (e.g. the Search view ran a new query).
+/// Records it so titles, recents, and saved nav follow.
 #[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
 #[action(namespace = forkline, no_json)]
 pub struct SetViewRef(pub ViewRef);
-
-/// Remove the tab of this `ViewPanel` entity, past its `closable` (the PR
-/// tab sends it after its drafts warning).
-#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
-#[action(namespace = forkline, no_json)]
-pub struct RemoveTab(pub gpui_kit::EntityId);
 
 /// Show the "Merge all green" dialog for these PRs (Home's "Waiting on me"
 /// header sends it).
@@ -75,16 +77,305 @@ pub struct RemoveTab(pub gpui_kit::EntityId);
 #[action(namespace = forkline, no_json)]
 pub struct OpenMergeBatch(pub Vec<fl_types::IssueId>);
 
-/// Settings key of the saved dock layout. Not `ui_layout`: that row was the
-/// removed Tauri app's layout.
-const LAYOUT_KEY: &str = "gpui_layout";
-/// Bump when the default layout changes in a way old saved layouts break.
-const LAYOUT_VERSION: usize = 2;
+/// Settings key of the saved active view.
+const NAV_KEY: &str = "gpui_nav";
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// Settings key of the sidebar state: `"closed"` shows the icon rail.
 pub(crate) const SIDEBAR_KEY: &str = "sidebar";
 /// A window below this width (px) shows the icon rail in place of the sidebar.
 const NARROW: f32 = 1000.;
+const MAX_CACHE: usize = 16;
+const MAX_HISTORY: usize = 64;
+const MAX_RECENTS: usize = 12;
+
+/// Navigation context published by the workspace for child views (such as the
+/// standalone reading pane's back breadcrumb).
+#[derive(Clone, Default)]
+pub struct NavContext {
+    pub back_label: Option<SharedString>,
+}
+
+impl gpui_kit::Global for NavContext {}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedNav {
+    view: ViewRef,
+    #[serde(default)]
+    flat: bool,
+}
+
+/// One cached view in tab-free mode: keeps scroll, filter, and reading state
+/// across recent switches without drawing a tab strip.
+struct CachedView {
+    view_ref: ViewRef,
+    view: AnyView,
+    focus: FocusHandle,
+    repo_name: Option<String>,
+    item: Option<issue::TabLabel>,
+}
+
+impl CachedView {
+    fn title(&self) -> SharedString {
+        match &self.item {
+            Some(item) => format!("#{} {}", item.number, item.title).into(),
+            None => self.view_ref.title_with(self.repo_name.as_deref()),
+        }
+    }
+
+    fn reload_labels(&mut self, store: &Entity<Store>, cx: &App) {
+        let (repo_name, item) = resolve_labels(store, &self.view_ref, cx);
+        self.repo_name = repo_name;
+        self.item = item;
+    }
+}
+
+fn resolve_labels(store: &Entity<Store>, view_ref: &ViewRef, cx: &App) -> (Option<String>, Option<issue::TabLabel>) {
+    let db = store.read(cx).db();
+    let repo_name = view_ref.repo_id().and_then(|id| db.read(|c| repo::full_name(c, id)).ok().flatten());
+    let item = match *view_ref {
+        ViewRef::Pr { id } | ViewRef::Issue { id } => db.read(|c| issue::tab_label(c, id)).ok().flatten(),
+        _ => None,
+    };
+    (repo_name, item)
+}
+
+/// Tab-free workspace navigation: one active view, an LRU view cache, back/forward
+/// history, and an MRU list for the `Ctrl+Tab` switcher.
+struct SingleNav {
+    store: Entity<Store>,
+    cache: Vec<CachedView>,
+    active: ViewRef,
+    history: Vec<ViewRef>,
+    history_ix: usize,
+    recents: Vec<ViewRef>,
+}
+
+impl SingleNav {
+    fn new(store: Entity<Store>, initial: ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Self {
+        let built = app_views::build(&store, &initial, flat, window, cx);
+        let (repo_name, item) = resolve_labels(&store, &initial, cx);
+        let entry = CachedView {
+            view_ref: initial.clone(),
+            view: built.view,
+            focus: built.focus,
+            repo_name,
+            item,
+        };
+        Self {
+            store,
+            cache: vec![entry],
+            active: initial.clone(),
+            history: vec![initial.clone()],
+            history_ix: 0,
+            recents: vec![initial],
+        }
+    }
+
+    fn ensure(&mut self, view_ref: &ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> usize {
+        if let Some(ix) = self.cache.iter().position(|c| &c.view_ref == view_ref) {
+            return ix;
+        }
+        let built = app_views::build(&self.store, view_ref, flat, window, cx);
+        let (repo_name, item) = resolve_labels(&self.store, view_ref, cx);
+        self.cache.push(CachedView {
+            view_ref: view_ref.clone(),
+            view: built.view,
+            focus: built.focus,
+            repo_name,
+            item,
+        });
+        if self.cache.len() > MAX_CACHE {
+            // Evict the cached view farthest back (or absent) in MRU order,
+            // never evicting the newly added view, the active view, or a view
+            // with an open reply box.
+            let victim = self
+                .cache
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    &c.view_ref != view_ref
+                        && c.view_ref != self.active
+                        && !app_views::has_open_reply(&c.view, cx)
+                })
+                .max_by_key(|(_, c)| {
+                    self.recents.iter().position(|r| r == &c.view_ref).unwrap_or(usize::MAX)
+                })
+                .map(|(i, _)| i);
+            if let Some(i) = victim {
+                let evicted = self.cache.remove(i);
+                app_views::flush(&evicted.view, cx);
+            }
+        }
+        self.cache.iter().position(|c| &c.view_ref == view_ref).expect("just inserted")
+    }
+
+    fn touch_recent(&mut self, view_ref: &ViewRef) {
+        self.recents.retain(|r| r != view_ref);
+        self.recents.insert(0, view_ref.clone());
+        self.recents.truncate(MAX_RECENTS);
+    }
+
+    fn open(&mut self, view_ref: ViewRef, window: &mut Window, cx: &mut App) -> FocusHandle {
+        let ix = self.ensure(&view_ref, false, window, cx);
+        if self.history.get(self.history_ix) != Some(&view_ref) {
+            self.history.truncate(self.history_ix + 1);
+            self.history.push(view_ref.clone());
+            if self.history.len() > MAX_HISTORY {
+                self.history.remove(0);
+            }
+            self.history_ix = self.history.len() - 1;
+        }
+        self.touch_recent(&view_ref);
+        self.active = view_ref;
+        self.cache[ix].focus.clone()
+    }
+
+    fn go_to(&mut self, view_ref: ViewRef, window: &mut Window, cx: &mut App) -> (FocusHandle, AnyView) {
+        let target = self
+            .recents
+            .iter()
+            .find(|r| r.same_kind(&view_ref) && self.cache.iter().any(|c| &c.view_ref == *r))
+            .cloned()
+            .unwrap_or(view_ref);
+        let focus = self.open(target, window, cx);
+        let view = self.active_entry().view.clone();
+        (focus, view)
+    }
+
+    fn go_back(&mut self, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
+        if self.history_ix == 0 {
+            return None;
+        }
+        self.history_ix -= 1;
+        let target = self.history[self.history_ix].clone();
+        let ix = self.ensure(&target, false, window, cx);
+        self.touch_recent(&target);
+        self.active = target;
+        Some(self.cache[ix].focus.clone())
+    }
+
+    fn go_forward(&mut self, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
+        if self.history_ix + 1 >= self.history.len() {
+            return None;
+        }
+        self.history_ix += 1;
+        let target = self.history[self.history_ix].clone();
+        let ix = self.ensure(&target, false, window, cx);
+        self.touch_recent(&target);
+        self.active = target;
+        Some(self.cache[ix].focus.clone())
+    }
+
+    fn set_view_ref(&mut self, new_ref: ViewRef, cx: &mut App) {
+        let old = self.active.clone();
+        if new_ref != old {
+            // Drop any stale cached view that already had `new_ref` so the
+            // active (focused) view stays the sole entry for `new_ref`.
+            if let Some(dup_ix) = self.cache.iter().position(|c| c.view_ref == new_ref) {
+                let evicted = self.cache.remove(dup_ix);
+                app_views::flush(&evicted.view, cx);
+            }
+        }
+        if let Some(entry) = self.cache.iter_mut().find(|c| c.view_ref == old) {
+            entry.view_ref = new_ref.clone();
+            entry.reload_labels(&self.store, cx);
+        }
+        if let Some(slot) = self.history.get_mut(self.history_ix) {
+            *slot = new_ref.clone();
+        }
+        self.recents.retain(|r| r != &old && r != &new_ref);
+        self.recents.insert(0, new_ref.clone());
+        self.recents.truncate(MAX_RECENTS);
+        self.active = new_ref;
+    }
+
+    fn reload_labels(&mut self, cx: &App) {
+        for entry in &mut self.cache {
+            entry.reload_labels(&self.store, cx);
+        }
+    }
+
+    fn flush_all(&self, cx: &mut App) {
+        for entry in &self.cache {
+            app_views::flush(&entry.view, cx);
+        }
+    }
+
+    fn active_entry(&self) -> &CachedView {
+        self.cache.iter().find(|c| c.view_ref == self.active).unwrap_or(&self.cache[0])
+    }
+
+    fn can_back(&self) -> bool {
+        self.history_ix > 0
+    }
+
+    fn can_forward(&self) -> bool {
+        self.history_ix + 1 < self.history.len()
+    }
+
+    fn label_of(&self, view_ref: &ViewRef, cx: &App) -> SharedString {
+        if let Some(entry) = self.cache.iter().find(|c| &c.view_ref == view_ref) {
+            return entry.title();
+        }
+        let (repo_name, item) = resolve_labels(&self.store, view_ref, cx);
+        match item {
+            Some(item) => format!("#{} {}", item.number, item.title).into(),
+            None => view_ref.title_with(repo_name.as_deref()),
+        }
+    }
+
+    fn nav_state(&self, cx: &App) -> titlebar::NavState {
+        let back_label = self.history_ix.checked_sub(1).and_then(|i| self.history.get(i)).map(|v| self.label_of(v, cx));
+        let forward_label = self.history.get(self.history_ix + 1).map(|v| self.label_of(v, cx));
+        titlebar::NavState {
+            can_back: self.can_back(),
+            can_forward: self.can_forward(),
+            back_label,
+            forward_label,
+        }
+    }
+
+    fn recent_items(&self, cx: &App) -> Vec<RecentItem> {
+        let drafts = self.store.read(cx).drafts().read(cx);
+        let build = |view_ref: &ViewRef| -> RecentItem {
+            let (repo_name, item) = match self.cache.iter().find(|c| &c.view_ref == view_ref) {
+                Some(entry) => (entry.repo_name.clone(), entry.item.clone()),
+                None => resolve_labels(&self.store, view_ref, cx),
+            };
+            let title = match &item {
+                Some(item) => format!("#{} {}", item.number, item.title).into(),
+                None => view_ref.title_with(repo_name.as_deref()),
+            };
+            let subtitle = item.as_ref().map(|i| SharedString::from(i.repo.clone()));
+            let draft_count = match *view_ref {
+                ViewRef::Pr { id } => drafts.count(id),
+                _ => 0,
+            };
+            RecentItem {
+                view_ref: view_ref.clone(),
+                title,
+                subtitle,
+                item,
+                drafts: draft_count,
+                current: view_ref == &self.active,
+            }
+        };
+        let mut out: Vec<RecentItem> = self.recents.iter().map(build).collect();
+        // Always include PRs with unsent inline drafts so they are never lost.
+        for (pr_id, _) in drafts.prs() {
+            let view_ref = ViewRef::Pr { id: pr_id };
+            if !out.iter().any(|item| item.view_ref == view_ref) {
+                out.push(build(&view_ref));
+            }
+        }
+        out
+    }
+
+    fn dump(&self, cx: &App) -> SavedNav {
+        let flat = app_views::flat_of(&self.active_entry().view, cx).unwrap_or(false);
+        SavedNav { view: self.active.clone(), flat }
+    }
+}
 
 /// The width of the nav box as last drawn (a GPUI global), so a new list view
 /// knows its pane's width before its first layout.
@@ -95,12 +386,11 @@ impl gpui_kit::Global for NavWidth {}
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-t", NewTab, None),
-        KeyBinding::new("ctrl-w", ClosePanel, None),
-        KeyBinding::new("ctrl-\\", SplitRight, None),
         KeyBinding::new("ctrl-k", OpenPalette, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        KeyBinding::new("ctrl-tab", OpenRecents, None),
+        KeyBinding::new("ctrl-shift-tab", OpenRecentsPrev, None),
+        KeyBinding::new("alt-left", GoBack, None),
+        KeyBinding::new("alt-right", GoForward, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-=", IncreaseFontSize, None),
         KeyBinding::new("ctrl-+", IncreaseFontSize, None),
@@ -112,7 +402,7 @@ pub fn init(cx: &mut App) {
 pub struct Workspace {
     /// The account this window shows. Every read and write goes here.
     store: Entity<Store>,
-    dock: Entity<DockArea>,
+    nav: SingleNav,
     footer: Entity<Footer>,
     pinned: Vec<RepoSummary>,
     inbox_unread: u32,
@@ -129,6 +419,10 @@ pub struct Workspace {
     palette: Option<Entity<Palette>>,
     palette_return: Option<FocusHandle>,
     _palette_subscription: Option<Subscription>,
+    /// The `Ctrl+Tab` recent-item switcher, while open, and the focus it came from.
+    recents: Option<Entity<Recents>>,
+    recents_return: Option<FocusHandle>,
+    _recents_subscription: Option<Subscription>,
     /// The sign-in dialog, while open, and the focus it came from.
     sign_in: Option<Entity<SignIn>>,
     sign_in_return: Option<FocusHandle>,
@@ -145,6 +439,7 @@ pub struct Workspace {
     menu_preview: Vec<Entity<PopupMenu>>,
     /// The palette and dialogs as drawn, kept while they animate out.
     palette_exit: motion::Exiting<Palette>,
+    recents_exit: motion::Exiting<Recents>,
     sign_in_exit: motion::Exiting<SignIn>,
     appearance_exit: motion::Exiting<Appearance>,
     merge_batch_exit: motion::Exiting<MergeBatch>,
@@ -160,27 +455,21 @@ impl Workspace {
 
     pub fn new(save_layout: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::bench::mark("workspace_new", cx);
-        let (dock, skin) = DockSkin::dock_area("main", Some(LAYOUT_VERSION), window, cx);
-        // An X on every closable tab. The kit has no hover-only mode.
-        skin.set_close_button_visible(true, cx);
         let store = Accounts::active(cx);
-
-        // Read synchronously: one small row, and it decides the first frame.
-        // A bench run starts from the default layout.
-        let saved = save_layout
-            .then(|| store.read(cx).db().read(|c| layout::setting(c, LAYOUT_KEY)).ok().flatten())
-            .flatten();
+        let open_home = save_layout && crate::views::settings::open_home(&store, cx);
         let sidebar_open = !save_layout
             || store.read(cx).db().read(|c| layout::setting(c, SIDEBAR_KEY)).ok().flatten().as_deref() != Some("\"closed\"");
-        let restored = saved
-            .and_then(|json| serde_json::from_str::<DockAreaState>(&json).ok())
-            .filter(|state| state.version == Some(LAYOUT_VERSION))
-            .is_some_and(|state| dock.update(cx, |dock, cx| dock.load(state, window, cx).is_ok()));
-        if !restored {
-            let home = panel_handle(ViewPanel::new(&store, ViewRef::Inbox, window, cx));
-            let center = DockLayout::v_split().child(DockLayout::tabs().panel_view(home, cx), None);
-            dock.update(cx, |dock, cx| dock.set_center(center, window, cx));
-        }
+
+        let saved = (!open_home && save_layout)
+            .then(|| store.read(cx).db().read(|c| layout::setting(c, NAV_KEY)).ok().flatten())
+            .flatten()
+            .and_then(|json| serde_json::from_str::<SavedNav>(&json).ok());
+        let (initial, flat) = match saved {
+            _ if open_home => (ViewRef::Home, false),
+            Some(nav) => (nav.view, nav.flat),
+            None => (ViewRef::Inbox, false),
+        };
+        let nav = SingleNav::new(store.clone(), initial, flat, window, cx);
 
         let footer = cx.new(|cx| Footer::new(store.clone(), cx));
         let drafts = store.read(cx).drafts().clone();
@@ -199,21 +488,19 @@ impl Workspace {
                     }
                 }
             }),
-            cx.subscribe_in(&dock, window, |this, _, ev: &DockEvent, window, cx| {
-                if matches!(ev, DockEvent::LayoutChanged) {
-                    this.schedule_save(window, cx);
-                    cx.notify();
-                }
-            }),
-            // A PR tab with drafts draws its own close button: redraw the tab bars.
-            cx.observe(&drafts, |this, _, cx| this.dock.update(cx, |_, cx| cx.notify())),
+            // Sidebar and rail show unsent draft indicators.
+            cx.observe(&drafts, |_, _, cx| cx.notify()),
             store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES, Self::load_pinned),
             store::on_change(cx, &store, Scope::INBOX, Self::load_inbox_unread),
+            store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES | Scope::PR, |this, cx| {
+                this.nav.reload_labels(cx);
+                cx.notify();
+            }),
         ];
 
         let mut this = Self {
             store,
-            dock,
+            nav,
             footer,
             pinned: Vec::new(),
             inbox_unread: 0,
@@ -224,6 +511,9 @@ impl Workspace {
             palette: None,
             palette_return: None,
             _palette_subscription: None,
+            recents: None,
+            recents_return: None,
+            _recents_subscription: None,
             sign_in: None,
             sign_in_return: None,
             _sign_in_subscription: None,
@@ -235,6 +525,7 @@ impl Workspace {
             _merge_batch_subscription: None,
             menu_preview: Vec::new(),
             palette_exit: Default::default(),
+            recents_exit: Default::default(),
             sign_in_exit: Default::default(),
             appearance_exit: Default::default(),
             merge_batch_exit: Default::default(),
@@ -245,16 +536,9 @@ impl Workspace {
         this.load_inbox_unread(cx);
         warn_on_quit(window, cx);
         crate::bench::mark("workspace_built", cx);
-        // Launch on Home ("what needs me now"), unless the user turned it
-        // off. A bench run keeps its default layout.
-        let open_home = save_layout && crate::views::settings::open_home(&this.store, cx);
-        // Keys need a focused element; start on the active tab.
+        // Keys need a focused element; start on the active view.
         cx.defer_in(window, move |this, window, cx| {
-            if open_home {
-                this.go_to(ViewRef::Home, window, cx);
-            } else if let Some((_, id)) = this.focused_group(window, cx) {
-                this.focus_panel(id, window, cx);
-            }
+            this.focus_active(window, cx);
         });
         this
     }
@@ -264,107 +548,115 @@ impl Workspace {
         crate::views::settings::set_open_home(&self.store, on, cx);
     }
 
-    /// Show `view_ref`: select its tab if one is open, else open it in the
-    /// focused pane.
+    /// Show `view_ref`: switch the active view to it.
     pub fn open(&mut self, view_ref: ViewRef, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.find(&view_ref, cx) {
-            self.dock.update(cx, |dock, cx| dock.select_panel(id, window, cx));
-            self.focus_panel(id, window, cx);
-            return;
-        }
-        let target = self.focused_group(window, cx);
-        let panel = panel_handle(ViewPanel::new(&self.store, view_ref, window, cx));
-        let id = panel.panel_id(cx);
-        self.dock.update(cx, |dock, cx| {
-            dock.add_panel_view(panel, DockPlacement::Center, None, window, cx);
-            if let Some((node, _)) = target {
-                dock.move_panel(id, InsertTarget::Tabs { node, ix: None, activate: true }, window, cx);
-            }
-        });
-        self.focus_panel(id, window, cx);
+        let focus = self.nav.open(view_ref, window, cx);
+        window.focus(&focus, cx);
+        self.schedule_save(window, cx);
+        cx.notify();
     }
 
-    /// Select an open tab of `view_ref`'s kind, in the focused pane first,
-    /// then in layout order; else open `view_ref`. A Search tab also gets its
-    /// bar focused with the query selected, so typing replaces it.
+    /// Switch to a cached view of `view_ref`'s kind (keeping its query or
+    /// repo filter), else open `view_ref`. A Search view also gets its bar
+    /// focused with the query selected, so typing replaces it.
     pub fn go_to(&mut self, view_ref: ViewRef, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.find_kind(&view_ref, window, cx) else {
-            self.open(view_ref, window, cx);
-            return;
-        };
-        self.dock.update(cx, |dock, cx| dock.select_panel(id, window, cx));
-        self.focus_panel(id, window, cx);
-        if let Some(search) = self.content_of(id, cx).and_then(|v| v.downcast::<crate::views::search::SearchView>().ok()) {
+        let (focus, view) = self.nav.go_to(view_ref, window, cx);
+        window.focus(&focus, cx);
+        if let Ok(search) = view.downcast::<crate::views::search::SearchView>() {
             search.update(cx, |search, cx| search.select_bar(window, cx));
         }
+        self.schedule_save(window, cx);
+        cx.notify();
     }
 
     fn on_go_to(&mut self, action: &GoTo, window: &mut Window, cx: &mut Context<Self>) {
         self.go_to(action.0.clone(), window, cx);
     }
 
-    fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.cycle_tab(1, window, cx);
-    }
-
-    fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.cycle_tab(-1, window, cx);
-    }
-
-    /// Select and focus the tab `step` away in the focused pane (wraps).
-    fn cycle_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((node_id, _)) = self.focused_group(window, cx) else { return };
-        let mut next = None;
-        if let Some(layout) = self.dock.read(cx).layout(DockPlacement::Center) {
-            layout.root().walk(&mut |node| {
-                if let PaneRef::Tabs { panels, active_ix } = node.kind()
-                    && node.id() == node_id
-                    && !panels.is_empty()
-                {
-                    let ix = (active_ix as isize + step).rem_euclid(panels.len() as isize) as usize;
-                    next = Some(panels[ix]);
-                }
-            });
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.nav.go_back(window, cx) {
+            window.focus(&focus, cx);
+            self.schedule_save(window, cx);
+            cx.notify();
         }
-        let Some(id) = next else { return };
-        self.dock.update(cx, |dock, cx| dock.select_panel(id, window, cx));
-        self.focus_panel(id, window, cx);
     }
 
-    fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = panel_handle(ViewPanel::new(&self.store, ViewRef::Inbox, window, cx));
-        let id = panel.panel_id(cx);
-        let target = self.focused_group(window, cx);
-        self.dock.update(cx, |dock, cx| {
-            dock.add_panel_view(panel, DockPlacement::Center, None, window, cx);
-            if let Some((node, _)) = target {
-                dock.move_panel(id, InsertTarget::Tabs { node, ix: None, activate: true }, window, cx);
+    pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.nav.go_forward(window, cx) {
+            window.focus(&focus, cx);
+            self.schedule_save(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_back(window, cx);
+    }
+
+    fn on_go_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_forward(window, cx);
+    }
+
+    fn on_open_recents(&mut self, _: &OpenRecents, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_recents(false, window, cx);
+    }
+
+    fn on_open_recents_prev(&mut self, _: &OpenRecentsPrev, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_recents(true, window, cx);
+    }
+
+    fn open_recents(&mut self, step_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recents.is_some() {
+            self.close_recents(window, cx);
+            return;
+        }
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
+        if self.sign_in.is_some() || self.appearance.is_some() || self.merge_batch.is_some() {
+            return;
+        }
+        let items = self.nav.recent_items(cx);
+        if items.is_empty() {
+            return;
+        }
+        self.recents_return = window.focused(cx);
+        let recents = cx.new(|cx| Recents::new(items, step_back, window, cx));
+        self._recents_subscription = Some(cx.subscribe_in(&recents, window, Self::on_recents_event));
+        self.recents = Some(recents);
+        cx.notify();
+    }
+
+    fn close_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recents = None;
+        self._recents_subscription = None;
+        match self.recents_return.take() {
+            Some(focus) => window.focus(&focus, cx),
+            None => self.focus_active(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn on_recents_event(&mut self, _: &Entity<Recents>, event: &RecentsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            RecentsEvent::Dismiss => self.close_recents(window, cx),
+            RecentsEvent::Open(view_ref) => {
+                self.recents = None;
+                self._recents_subscription = None;
+                self.recents_return = None;
+                self.open(view_ref.clone(), window, cx);
             }
-        });
-        self.focus_panel(id, window, cx);
-    }
-
-    /// Open the focused tab's view again in a new pane on the right.
-    fn on_split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((node, active)) = self.focused_group(window, cx) else { return };
-        let Some(view_ref) = self.view_ref_of(active, cx) else { return };
-        let panel = panel_handle(ViewPanel::new(&self.store, view_ref, window, cx));
-        let id = panel.panel_id(cx);
-        self.dock.update(cx, |dock, cx| {
-            dock.add_panel_view(panel, DockPlacement::Center, None, window, cx);
-            dock.move_panel(id, InsertTarget::Split { node, placement: Placement::Right, size: None }, window, cx);
-        });
-        self.focus_panel(id, window, cx);
+        }
     }
 
     fn on_open_view(&mut self, action: &OpenView, window: &mut Window, cx: &mut Context<Self>) {
         self.open(action.0.clone(), window, cx);
     }
 
-    /// The panel has taken the new `ViewRef` already; save it and redraw the tabs.
-    fn on_set_view_ref(&mut self, _: &SetViewRef, window: &mut Window, cx: &mut Context<Self>) {
+    /// The view now shows a new `ViewRef`; record it, save, and redraw.
+    fn on_set_view_ref(&mut self, action: &SetViewRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav.set_view_ref(action.0.clone(), cx);
         self.schedule_save(window, cx);
-        self.dock.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -372,15 +664,13 @@ impl Workspace {
         self.schedule_save(window, cx);
     }
 
-    fn on_remove_tab(&mut self, action: &RemoveTab, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.panel(PanelId::from(action.0), cx) else { return };
-        self.dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
-    }
-
     fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             self.close_palette(window, cx);
             return;
+        }
+        if self.recents.is_some() {
+            self.close_recents(window, cx);
         }
         self.palette_return = window.focused(cx);
         let auth = self.footer.read(cx).auth().cloned();
@@ -402,6 +692,9 @@ impl Workspace {
         }
         if self.palette.is_some() {
             self.close_palette(window, cx);
+        }
+        if self.recents.is_some() {
+            self.close_recents(window, cx);
         }
         self.sign_in_return = window.focused(cx);
         let dialog = cx.new(|cx| SignIn::new(self.store.clone(), auth, window, cx));
@@ -453,6 +746,9 @@ impl Workspace {
         if self.palette.is_some() {
             self.close_palette(window, cx);
         }
+        if self.recents.is_some() {
+            self.close_recents(window, cx);
+        }
         self.appearance_return = window.focused(cx);
         let dialog = cx.new(|cx| Appearance::new(self.store.clone(), window, cx));
         self._appearance_subscription =
@@ -461,11 +757,7 @@ impl Workspace {
                 this._appearance_subscription = None;
                 match this.appearance_return.take() {
                     Some(focus) => window.focus(&focus, cx),
-                    None => {
-                        if let Some((_, id)) = this.focused_group(window, cx) {
-                            this.focus_panel(id, window, cx);
-                        }
-                    }
+                    None => this.focus_active(window, cx),
                 }
                 cx.notify();
             }));
@@ -515,6 +807,9 @@ impl Workspace {
         if self.palette.is_some() {
             self.close_palette(window, cx);
         }
+        if self.recents.is_some() {
+            self.close_recents(window, cx);
+        }
         self.merge_batch_return = window.focused(cx);
         let dialog = cx.new(|cx| MergeBatch::new(self.store.clone(), ids, window, cx));
         self._merge_batch_subscription =
@@ -523,11 +818,7 @@ impl Workspace {
                 this._merge_batch_subscription = None;
                 match this.merge_batch_return.take() {
                     Some(focus) => window.focus(&focus, cx),
-                    None => {
-                        if let Some((_, id)) = this.focused_group(window, cx) {
-                            this.focus_panel(id, window, cx);
-                        }
-                    }
+                    None => this.focus_active(window, cx),
                 }
                 cx.notify();
             }));
@@ -548,11 +839,7 @@ impl Workspace {
         self._sign_in_subscription = None;
         match self.sign_in_return.take() {
             Some(focus) => window.focus(&focus, cx),
-            None => {
-                if let Some((_, id)) = self.focused_group(window, cx) {
-                    self.focus_panel(id, window, cx);
-                }
-            }
+            None => self.focus_active(window, cx),
         }
         cx.notify();
     }
@@ -563,11 +850,7 @@ impl Workspace {
         self._palette_subscription = None;
         match self.palette_return.take() {
             Some(focus) => window.focus(&focus, cx),
-            None => {
-                if let Some((_, id)) = self.focused_group(window, cx) {
-                    self.focus_panel(id, window, cx);
-                }
-            }
+            None => self.focus_active(window, cx),
         }
         cx.notify();
     }
@@ -586,13 +869,9 @@ impl Workspace {
                     QueueKind::Reviews => ViewRef::Reviews,
                     QueueKind::Home => ViewRef::Home,
                 };
-                self.open(view_ref.clone(), window, cx);
-                // By view, not by focus: a new tab has not rendered yet, so
-                // the focus does not tell its group apart.
-                let content = self.find(&view_ref, cx).and_then(|id| self.content_of(id, cx));
-                if let Some(content) = content {
-                    crate::views::set_filter(&content, &view.query, window, cx);
-                }
+                self.open(view_ref, window, cx);
+                let content = self.nav.active_entry().view.clone();
+                crate::views::set_filter(&content, &view.query, window, cx);
             }
             Run::DeleteView(id) => {
                 let (id, store) = (*id, self.store.clone());
@@ -655,9 +934,7 @@ impl Workspace {
         }
         cx.notify();
         // A click on the sidebar's own button leaves focus nowhere; keys need it.
-        if let Some((_, id)) = self.focused_group(window, cx) {
-            self.focus_panel(id, window, cx);
-        }
+        self.focus_active(window, cx);
         if narrow || !self.save_layout {
             return;
         }
@@ -689,70 +966,15 @@ impl Workspace {
         self.footer.read(cx).auth()
     }
 
-    /// Tab group holding the focused tab (or the first group), and its active panel.
-    fn focused_group(&self, window: &Window, cx: &App) -> Option<(NodeId, PanelId)> {
-        let dock = self.dock.read(cx);
-        let mut first = None;
-        let mut focused = None;
-        dock.layout(DockPlacement::Center)?.root().walk(&mut |node| {
-            if let PaneRef::Tabs { panels, active_ix } = node.kind() {
-                let Some(&active) = panels.get(active_ix) else { return };
-                first.get_or_insert((node.id(), active));
-                let has_focus = panels.iter().any(|id| {
-                    dock.panel(*id).is_some_and(|p| p.focus_handle(cx).contains_focused(window, cx))
-                });
-                if has_focus {
-                    focused = Some((node.id(), active));
-                }
-            }
-        });
-        focused.or(first)
+    /// Focus the active view.
+    fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.nav.active_entry().focus, cx);
     }
 
-    /// Open tab showing `view_ref`, if any.
-    fn find(&self, view_ref: &ViewRef, cx: &App) -> Option<PanelId> {
-        let mut found = None;
-        self.dock.read(cx).layout(DockPlacement::Center)?.root().walk(&mut |node| {
-            if let PaneRef::Tabs { panels, .. } = node.kind() {
-                for id in panels {
-                    if found.is_none() && self.view_ref_of(*id, cx).as_ref() == Some(view_ref) {
-                        found = Some(*id);
-                    }
-                }
-            }
-        });
-        found
-    }
-
-    /// Open tab of `view_ref`'s kind: in the focused pane if it has one,
-    /// else the first in layout order.
-    fn find_kind(&self, view_ref: &ViewRef, window: &Window, cx: &App) -> Option<PanelId> {
-        let focused = self.focused_group(window, cx).map(|(node, _)| node);
-        let (mut first, mut in_focused) = (None, None);
-        self.dock.read(cx).layout(DockPlacement::Center)?.root().walk(&mut |node| {
-            if let PaneRef::Tabs { panels, .. } = node.kind() {
-                for id in panels {
-                    if self.view_ref_of(*id, cx).is_some_and(|v| v.same_kind(view_ref)) {
-                        first.get_or_insert(*id);
-                        if Some(node.id()) == focused {
-                            in_focused.get_or_insert(*id);
-                        }
-                    }
-                }
-            }
-        });
-        in_focused.or(first)
-    }
-
-    /// The content view of the focused tab.
+    /// The active content view.
     #[cfg(test)]
-    pub(crate) fn active_view(&self, window: &Window, cx: &App) -> Option<gpui_kit::AnyView> {
-        let (_, id) = self.focused_group(window, cx)?;
-        self.content_of(id, cx)
-    }
-
-    fn content_of(&self, id: PanelId, cx: &App) -> Option<gpui_kit::AnyView> {
-        Some(self.panel(id, cx)?.read(cx).content().clone())
+    pub(crate) fn active_view(&self, _window: &Window, _cx: &App) -> Option<gpui_kit::AnyView> {
+        Some(self.nav.active_entry().view.clone())
     }
 
     #[cfg(test)]
@@ -777,39 +999,25 @@ impl Workspace {
         self.palette.as_ref()
     }
 
-    /// Tab groups in the center, each as its list of views (active one marked `*`).
+    /// The open `Ctrl+Tab` recent-item switcher, if any.
     #[cfg(test)]
-    pub(crate) fn tab_groups(&self, cx: &App) -> Vec<Vec<String>> {
-        let mut out = Vec::new();
-        self.dock.read(cx).layout(DockPlacement::Center).unwrap().root().walk(&mut |node| {
-            if let PaneRef::Tabs { panels, active_ix } = node.kind() {
-                out.push(
-                    panels
-                        .iter()
-                        .enumerate()
-                        .map(|(i, id)| {
-                            let title = self.panel(*id, cx).unwrap().read(cx).title().to_string();
-                            if i == active_ix { format!("*{title}") } else { title }
-                        })
-                        .collect(),
-                );
-            }
-        });
-        out
+    pub(crate) fn recents(&self) -> Option<&Entity<Recents>> {
+        self.recents.as_ref()
     }
 
-    fn panel(&self, id: PanelId, cx: &App) -> Option<Entity<ViewPanel>> {
-        self.dock.read(cx).panel(id)?.view().downcast::<ViewPanel>().ok()
-    }
-
-    fn view_ref_of(&self, id: PanelId, cx: &App) -> Option<ViewRef> {
-        Some(self.panel(id, cx)?.read(cx).view_ref().clone())
-    }
-
-    fn focus_panel(&self, id: PanelId, window: &mut Window, cx: &mut App) {
-        if let Some(panel) = self.dock.read(cx).panel(id) {
-            window.focus(&panel.focus_handle(cx), cx);
-        }
+    /// Cached views in visit order (active one marked `*`).
+    #[cfg(test)]
+    pub(crate) fn tab_groups(&self, _cx: &App) -> Vec<Vec<String>> {
+        vec![
+            self.nav
+                .cache
+                .iter()
+                .map(|c| {
+                    let title = c.title().to_string();
+                    if c.view_ref == self.nav.active { format!("*{title}") } else { title }
+                })
+                .collect(),
+        ]
     }
 
     fn load_pinned(&mut self, cx: &mut Context<Self>) {
@@ -839,25 +1047,12 @@ impl Workspace {
     }
 
     /// Show another open account in this window: send what waits for its
-    /// Undo, save the layout, then build a new workspace for `store`.
+    /// Undo, save the active view, then build a new workspace for `store`.
     pub(crate) fn switch_to(&mut self, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) {
         if store == self.store {
             return;
         }
-        let mut ids = Vec::new();
-        if let Some(layout) = self.dock.read(cx).layout(DockPlacement::Center) {
-            layout.root().walk(&mut |node| {
-                if let PaneRef::Tabs { panels, .. } = node.kind() {
-                    ids.extend(panels.iter().copied());
-                }
-            });
-        }
-        for id in ids {
-            if let Some(panel) = self.panel(id, cx) {
-                let view = panel.read(cx).content().clone();
-                crate::views::flush(&view, cx);
-            }
-        }
+        self.nav.flush_all(cx);
         self.save_layout_now(cx);
         let (old, save_layout) = (self.store.clone(), self.save_layout);
         // Not inside this workspace's update: the new one replaces it.
@@ -878,26 +1073,26 @@ impl Workspace {
             return;
         }
         self._save_task = None;
-        if let Ok(json) = serde_json::to_string(&self.dock.read(cx).dump(cx)) {
-            let _ = self.store.read(cx).db().write(|c| layout::set_setting(c, LAYOUT_KEY, &json));
+        if let Ok(json) = serde_json::to_string(&self.nav.dump(cx)) {
+            let _ = self.store.read(cx).db().write(|c| layout::set_setting(c, NAV_KEY, &json));
         }
     }
 
-    /// Save the layout a moment after the last change (tab drags fire many).
+    /// Save the active view a moment after the last change.
     fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.save_layout {
             return;
         }
-        let (dock, db) = (self.dock.clone(), self.store.read(cx).db().clone());
-        self._save_task = Some(cx.spawn_in(window, async move |_, cx| {
+        let db = self.store.read(cx).db().clone();
+        self._save_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            let Ok(json) = cx.update(|_, cx| serde_json::to_string(&dock.read(cx).dump(cx))) else {
-                return;
-            };
-            let Ok(json) = json else { return };
+            let json = cx.update(|_, cx| {
+                this.read_with(cx, |this, cx| serde_json::to_string(&this.nav.dump(cx)).ok()).ok().flatten()
+            });
+            let Ok(Some(json)) = json else { return };
             cx.background_executor()
                 .spawn(async move {
-                    let _ = db.write(|c| layout::set_setting(c, LAYOUT_KEY, &json));
+                    let _ = db.write(|c| layout::set_setting(c, NAV_KEY, &json));
                 })
                 .await;
         }));
@@ -936,7 +1131,10 @@ fn warn_on_quit(window: &mut Window, cx: &App) {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.focused_group(window, cx).and_then(|(_, id)| self.view_ref_of(id, cx));
+        let active = self.nav.active.clone();
+        let titlebar_nav = self.nav.nav_state(cx);
+        cx.set_global(NavContext { back_label: titlebar_nav.back_label.clone() });
+        let draft_prs = self.store.read(cx).drafts().read(cx).prs();
         let login = self
             .footer
             .read(cx)
@@ -949,9 +1147,9 @@ impl Render for Workspace {
             self.narrow_open = false;
         }
         let nav = if self.shows_sidebar() {
-            sidebar::render(&ws, active.as_ref(), self.inbox_unread, pinned, login, cx).into_any_element()
+            sidebar::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login, cx).into_any_element()
         } else {
-            rail::render(&ws, active.as_ref(), self.inbox_unread, pinned, login, cx).into_any_element()
+            rail::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login, cx).into_any_element()
         };
         // The new nav shows at once in a box whose width eases to its own:
         // the sidebar is clipped while the box grows, the rail sits at the
@@ -968,51 +1166,69 @@ impl Render for Workspace {
             .overflow_hidden()
             .bg(cx.palette().surface)
             .child(nav);
+        let main_pane = {
+            let view = self.nav.active_entry().view.clone();
+            let id = ElementId::NamedInteger("view-enter".into(), view.entity_id().as_u64());
+            let content = div()
+                .size_full()
+                .border_l_1()
+                .border_color(cx.palette().border)
+                .child(view);
+            crate::motion::fade_in(id, content, crate::motion::TAB)
+        };
         // Overlays draw while they enter and, after closing, while they
         // exit (as an inert copy).
         let palette = self.palette_exit.sample("palette", self.palette.as_ref(), motion::MENU, window, cx);
+        let recents = self.recents_exit.sample("recents", self.recents.as_ref(), motion::MENU, window, cx);
         let sign_in = self.sign_in_exit.sample("sign-in", self.sign_in.as_ref(), motion::DIALOG, window, cx);
         let appearance = self.appearance_exit.sample("appearance", self.appearance.as_ref(), motion::DIALOG, window, cx);
         let merge_batch = self.merge_batch_exit.sample("merge-batch", self.merge_batch.as_ref(), motion::DIALOG, window, cx);
         v_flex()
             .id("workspace")
             .key_context("Workspace")
-            .on_action(cx.listener(Self::on_new_tab))
-            .on_action(cx.listener(Self::on_split_right))
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_open_view))
             .on_action(cx.listener(Self::on_go_to))
+            .on_action(cx.listener(Self::on_go_back))
+            .on_action(cx.listener(Self::on_go_forward))
+            .on_action(cx.listener(Self::on_open_recents))
+            .on_action(cx.listener(Self::on_open_recents_prev))
             .on_action(cx.listener(Self::on_set_view_ref))
             .on_action(cx.listener(Self::on_save_layout))
-            .on_action(cx.listener(Self::on_remove_tab))
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_open_sign_in))
             .on_action(cx.listener(Self::on_sign_out))
             .on_action(cx.listener(Self::on_toggle_open_home))
             .on_action(cx.listener(Self::on_open_appearance))
             .on_action(cx.listener(Self::on_open_merge_batch))
-            .on_action(cx.listener(Self::on_next_tab))
-            .on_action(cx.listener(Self::on_prev_tab))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(|this, _: &IncreaseFontSize, w, cx| this.step_font_size(Some(true), w, cx)))
             .on_action(cx.listener(|this, _: &DecreaseFontSize, w, cx| this.step_font_size(Some(false), w, cx)))
             .on_action(cx.listener(|this, _: &ResetFontSize, w, cx| this.step_font_size(None, w, cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| this.go_back(window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
+            )
             .size_full()
             .bg(cx.palette().bg)
             .text_color(cx.palette().text)
             .text_body()
-            .child(crate::titlebar::render(cx))
+            .child(crate::titlebar::render(titlebar_nav, cx))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_start()
                     .child(nav)
-                    .child(div().flex_1().min_w_0().h_full().child(self.dock.clone())),
+                    .child(div().flex_1().min_w_0().h_full().child(main_pane)),
             )
             .child(self.footer.clone())
             .children(palette.map(|(palette, t, live)| {
-                // Over the dock; a click outside the box closes it.
+                // Over the main pane; a click outside the box closes it.
                 deferred(
                     div()
                         .id("palette-backdrop")
@@ -1032,6 +1248,34 @@ impl Render for Workspace {
                                     .occlude()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .child(palette)
+                                    .when(!live, |d| d.child(motion::shield())),
+                                t,
+                                6.,
+                            )),
+                        ),
+                )
+                .with_priority(1)
+            }))
+            .children(recents.map(|(recents, t, live)| {
+                deferred(
+                    div()
+                        .id("recents-backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .when(live, |d| {
+                            d.occlude()
+                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_recents(window, cx)))
+                        })
+                        .child(
+                            div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
+                                div()
+                                    .id("recents-box")
+                                    .relative()
+                                    .occlude()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(recents)
                                     .when(!live, |d| d.child(motion::shield())),
                                 t,
                                 6.,
@@ -1145,7 +1389,7 @@ mod tests {
 
     use super::*;
 
-    use crate::test_support::open;
+    use crate::test_support::{open, open_seeded};
 
     fn groups(ws: &Workspace, cx: &App) -> Vec<Vec<String>> {
         ws.tab_groups(cx)
@@ -1206,62 +1450,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn keys_open_tabs_and_split_panes(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let (handle, ws) = open(cx, dir.path());
-        cx.run_until_parked();
-        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["*Inbox"]]));
-
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.press("ctrl-t", cx);
-        })
-        .unwrap();
-        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "*Inbox"]]));
-
-        cx.update_window(handle, |_, window, cx| window.press("ctrl-\\", cx)).unwrap();
-        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [vec!["Inbox", "*Inbox"], vec!["*Inbox"]]));
-    }
-
-    #[gpui_kit::test]
-    fn ctrl_tab_cycles_the_focused_pane(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let (handle, ws) = open(cx, dir.path());
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            ws.update(cx, |ws, cx| {
-                ws.open(ViewRef::Home, window, cx);
-                ws.open(ViewRef::Repos, window, cx);
-            });
-            window.render_frame(cx);
-        })
-        .unwrap();
-        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "Home", "*Repositories"]]));
-        let press = |key: &str, cx: &mut TestAppContext| {
-            cx.update_window(handle, |_, window, cx| {
-                window.press(key, cx);
-                window.render_frame(cx);
-            })
-            .unwrap();
-            cx.run_until_parked();
-        };
-        // Wraps forward, then back.
-        press("ctrl-tab", cx);
-        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["*Inbox", "Home", "Repositories"]]));
-        press("ctrl-shift-tab", cx);
-        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "Home", "*Repositories"]]));
-        press("ctrl-shift-tab", cx);
-        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "*Home", "Repositories"]]));
-        // The new tab has the focus, so the next key acts on its pane.
-        let focused = cx
-            .update_window(handle, |_, window, cx| ws.read(cx).focused_group(window, cx).map(|(_, id)| id))
-            .unwrap();
-        let home = cx.read(|cx| ws.read(cx).find(&ViewRef::Home, cx));
-        assert_eq!(focused, home);
-    }
-
-    #[gpui_kit::test]
-    fn open_selects_an_existing_tab(cx: &mut TestAppContext) {
+    fn open_selects_an_existing_view(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (handle, ws) = open(cx, dir.path());
         cx.run_until_parked();
@@ -1274,63 +1463,6 @@ mod tests {
         })
         .unwrap();
         cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "*Home"]]));
-    }
-
-    #[gpui_kit::test]
-    fn saved_layout_restores_tabs(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let (handle, ws) = open(cx, dir.path());
-        cx.run_until_parked();
-        let json = cx
-            .update_window(handle, |_, window, cx| {
-                ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id: 7 }, window, cx));
-                serde_json::to_string(&ws.read(cx).dock.read(cx).dump(cx)).unwrap()
-            })
-            .unwrap();
-        cx.update(|cx| {
-            let db = Accounts::active(cx).read(cx).db().clone();
-            db.write(|c| layout::set_setting(c, LAYOUT_KEY, &json)).unwrap();
-            let options = WindowOptions::default();
-            let (_, ws2) =
-                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(true, window, cx)))
-                    .unwrap();
-            assert_eq!(groups(ws2.read(cx), cx), [["Inbox", "*Pull request 7"]]);
-        });
-    }
-
-    #[gpui_kit::test]
-    fn a_flat_queue_tab_restores_flat(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let (handle, ws) = open(cx, dir.path());
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.press("g", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        let json = cx
-            .update_window(handle, |_, window, cx| {
-                let view = ws.read(cx).active_view(window, cx).unwrap();
-                assert_eq!(crate::views::flat_of(&view, cx), Some(true));
-                serde_json::to_string(&ws.read(cx).dock.read(cx).dump(cx)).unwrap()
-            })
-            .unwrap();
-        assert!(json.contains(r#""kind":"inbox","flat":true"#), "{json}");
-        cx.update(|cx| {
-            let db = Accounts::active(cx).read(cx).db().clone();
-            db.write(|c| layout::set_setting(c, LAYOUT_KEY, &json)).unwrap();
-            let options = WindowOptions::default();
-            let (handle2, ws2) =
-                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(true, window, cx)))
-                    .unwrap();
-            handle2
-                .update(cx, |_, window, cx| {
-                    let view = ws2.read(cx).active_view(window, cx).unwrap();
-                    assert_eq!(crate::views::flat_of(&view, cx), Some(true));
-                })
-                .unwrap();
-        });
     }
 
     #[gpui_kit::test]
@@ -1457,58 +1589,227 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            let (_, id) = ws.read(cx).focused_group(window, cx).unwrap();
-            let focus = ws.read(cx).dock.read(cx).panel(id).unwrap().focus_handle(cx);
+            let focus = ws.read(cx).nav.active_entry().focus.clone();
             assert!(focus.is_focused(window));
         })
         .unwrap();
     }
 
     #[gpui_kit::test]
-    fn go_to_keeps_a_filtered_tab_and_prefers_the_focused_pane(cx: &mut TestAppContext) {
+    fn go_to_keeps_a_filtered_view(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = open_seeded(
+            cx,
+            dir.path(),
+            "INSERT INTO repos(id, node_id, owner, name, updated_at) VALUES (1,'R','o','a',0);",
+        );
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open(ViewRef::Pulls { repo_id: Some(1) }, window, cx);
+                ws.open(ViewRef::Inbox, window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        // Clicking Pulls returns to the cached repo-filtered Pulls view.
+        cx.update_window(handle, |_, window, cx| {
+            window.click("nav-pulls", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "*o/a: Pull requests"]]));
+
+        // No Issues view cached: opens the unfiltered one.
+        cx.update_window(handle, |_, window, cx| {
+            window.click("nav-issues", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "o/a: Pull requests", "*Issues"]]));
+    }
+
+    #[gpui_kit::test]
+    fn back_forward_and_saved_nav_flat_restore(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = open(cx, dir.path());
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("nav-pulls", cx);
+            window.render_frame(cx);
+            window.click("nav-home", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "Pull requests", "*Home"]]));
+
+        // Alt+Left steps back; Alt+Right steps forward; titlebar buttons match.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("alt-left", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "*Pull requests", "Home"]]));
+
+        cx.update_window(handle, |_, window, cx| {
+            window.click("titlebar-back", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["*Inbox", "Pull requests", "Home"]]));
+
+        cx.update_window(handle, |_, window, cx| {
+            window.press("alt-right", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "*Pull requests", "Home"]]));
+
+        // Switching Pulls to flat and saving `gpui_nav` restores Pulls flat on relaunch.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("g", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let json = cx
+            .update_window(handle, |_, window, cx| {
+                let view = ws.read(cx).active_view(window, cx).unwrap();
+                assert_eq!(crate::views::flat_of(&view, cx), Some(true));
+                serde_json::to_string(&ws.read(cx).nav.dump(cx)).unwrap()
+            })
+            .unwrap();
+        cx.update(|cx| {
+            let db = Accounts::active(cx).read(cx).db().clone();
+            db.write(|c| layout::set_setting(c, NAV_KEY, &json)).unwrap();
+            let (handle2, ws2) =
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Workspace::new(true, window, cx)))
+                    .unwrap();
+            assert_eq!(groups(ws2.read(cx), cx), [["*Pull requests"]]);
+            handle2
+                .update(cx, |_, window, cx| {
+                    let view = ws2.read(cx).active_view(window, cx).unwrap();
+                    assert_eq!(crate::views::flat_of(&view, cx), Some(true));
+                })
+                .unwrap();
+        });
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_tab_recents_switches_views_and_shows_unsent_drafts(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (handle, ws) = crate::test_support::open_seeded(
             cx,
             dir.path(),
-            "INSERT INTO repos(id, node_id, owner, name, updated_at) VALUES (1,'R','o','a',0), (2,'R','o','b',0);",
+            "INSERT INTO users(id, login) VALUES (1, 'me');
+             INSERT INTO repos(id, node_id, owner, name, updated_at) VALUES (1, 'R', 'o', 'a', 0);
+             INSERT INTO issues(id, node_id, repo_id, number, is_pr, state, title, author_id, created_at, updated_at)
+               VALUES (7, 'I', 1, 42, 1, 'open', 'ship stream', 1, 0, 10);",
         );
         cx.run_until_parked();
-        let open = |view_ref: ViewRef, cx: &mut TestAppContext| {
-            cx.update_window(handle, |_, window, cx| {
-                ws.update(cx, |ws, cx| ws.open(view_ref, window, cx));
-                window.render_frame(cx);
-            })
-            .unwrap();
-        };
-        open(ViewRef::Pulls { repo_id: Some(1) }, cx);
         cx.update_window(handle, |_, window, cx| {
-            window.press("ctrl-\\", cx);
+            ws.update(cx, |ws, cx| {
+                ws.open(ViewRef::Home, window, cx);
+                ws.open(ViewRef::Pr { id: 7 }, window, cx);
+                ws.open(ViewRef::Inbox, window, cx);
+            });
+            let drafts = ws.read(cx).store().read(cx).drafts().clone();
+            drafts.update(cx, |drafts, cx| {
+                drafts.push(
+                    7,
+                    fl_types::DraftReviewComment {
+                        path: "src/lib.rs".into(),
+                        side: fl_types::DiffSide::Right,
+                        line: 10,
+                        start_line: None,
+                        body_md: "nit".into(),
+                    },
+                    cx,
+                );
+            });
             window.render_frame(cx);
         })
         .unwrap();
-        open(ViewRef::Pulls { repo_id: Some(2) }, cx);
-        cx.read(|cx| {
-            assert_eq!(
-                groups(ws.read(cx), cx),
-                [vec!["Inbox", "*o/a: Pull requests"], vec!["o/a: Pull requests", "*o/b: Pull requests"]]
-            )
-        });
+        cx.run_until_parked();
 
-        // The right pane has focus: its first Pulls tab, not the left one.
-        cx.update_window(handle, |_, window, cx| window.click("nav-pulls", cx)).unwrap();
-        cx.read(|cx| {
-            assert_eq!(
-                groups(ws.read(cx), cx),
-                [vec!["Inbox", "*o/a: Pull requests"], vec!["*o/a: Pull requests", "o/b: Pull requests"]]
-            )
-        });
-
-        // No Issues tab open: it opens the unfiltered one.
+        // Sidebar shows the unsent-drafts row.
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click("nav-issues", cx);
+            assert_eq!(window.find_all("nav-drafts").len(), 1);
+            window.press("ctrl-tab", cx);
+            window.render_frame(cx);
         })
         .unwrap();
-        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx)[1], ["o/a: Pull requests", "o/b: Pull requests", "*Issues"]));
+        cx.run_until_parked();
+
+        // Recents opens pre-selecting the previous item (PR #42), which carries its draft badge.
+        cx.read(|cx| {
+            let recents = ws.read(cx).recents().expect("recents open").read(cx);
+            assert_eq!(recents.selected_ref(), Some(&ViewRef::Pr { id: 7 }));
+            assert_eq!(recents.items()[1].drafts, 1);
+        });
+
+        // Stepping with Ctrl+Tab selects Home; Esc dismisses without switching.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("ctrl-tab", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.read(|cx| {
+            let recents = ws.read(cx).recents().expect("recents open").read(cx);
+            assert_eq!(recents.selected_ref(), Some(&ViewRef::Home));
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.read(|cx| {
+            assert!(ws.read(cx).recents().is_none());
+            assert_eq!(groups(ws.read(cx), cx), [["*Inbox", "Home", "#42 ship stream"]]);
+        });
+
+        // Ctrl+Tab then Enter bounces right back to PR #42.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("ctrl-tab", cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(ws.read(cx).recents().is_none());
+            assert_eq!(groups(ws.read(cx), cx), [["Inbox", "Home", "*#42 ship stream"]]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn set_view_ref_deduplicates_cached_views(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = open(cx, dir.path());
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open(ViewRef::Search { q: "foo".into() }, window, cx);
+                ws.open(ViewRef::Search { q: "bar".into() }, window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let bar_id = cx.update_window(handle, |_, window, cx| ws.read(cx).active_view(window, cx).unwrap().entity_id()).unwrap();
+        // Renaming the active "bar" search view to "foo" removes the older "foo"
+        // entry so the focused view stays the sole rendered entry.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_action(Box::new(SetViewRef(ViewRef::Search { q: "foo".into() })), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(groups(ws.read(cx), cx), [["Inbox", "*Search: foo"]]));
+        let shown_id = cx.update_window(handle, |_, window, cx| ws.read(cx).active_view(window, cx).unwrap().entity_id()).unwrap();
+        assert_eq!(shown_id, bar_id);
     }
 }

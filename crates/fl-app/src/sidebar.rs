@@ -2,7 +2,7 @@
 //! names and the inbox count, pinned repositories, then the account, the theme menu and the collapse button. Ctrl+B swaps it for the
 //! icon rail (`rail.rs`); both use the same `nav-*` element ids.
 
-use fl_types::RepoSummary;
+use fl_types::{IssueId, RepoSummary};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use crate::motion::DropdownMenu as _;
@@ -14,17 +14,19 @@ use gpui_kit::{
 };
 
 use crate::{icons, rail};
-use crate::theme::{ActivePalette as _, RADIUS, SIDEBAR_WIDTH, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, SIDEBAR_WIDTH, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
-use crate::workspace::Workspace;
+use crate::workspace::{OpenRecents, Workspace};
 
-/// `active`: the focused tab's view; its row is highlighted. `login`: the
-/// signed-in account, shown at the bottom.
+/// `active`: the active view; its row is highlighted. `login`: the
+/// signed-in account, shown at the bottom. `draft_prs`: PRs with unsent inline
+/// review comments (shown when workspace tabs are off).
 pub fn render(
     ws: &Entity<Workspace>,
     active: Option<&ViewRef>,
     inbox_unread: u32,
     pinned: &[RepoSummary],
+    draft_prs: &[(IssueId, usize)],
     login: Option<&str>,
     cx: &App,
 ) -> impl IntoElement + use<> {
@@ -125,6 +127,40 @@ pub fn render(
             .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.toggle_sidebar(window, cx)))
     };
 
+    let drafts_row = (!draft_prs.is_empty()).then(|| {
+        let total: usize = draft_prs.iter().map(|(_, n)| *n).sum();
+        let single_pr = (draft_prs.len() == 1).then_some(draft_prs[0].0);
+        let ws = ws.clone();
+        let row = h_flex()
+            .id("nav-drafts")
+            .test_support()
+            .mt(px(4.))
+            .h(scaled(28.))
+            .px(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(RADIUS)
+            .text_secondary()
+            .text_color(p.text)
+            .cursor_pointer()
+            .child(div().size(px(6.)).flex_none().rounded_full().bg(p.pending.fg))
+            .child(div().flex_1().min_w_0().truncate().child("Unsent drafts"))
+            .child(
+                div()
+                    .px(px(6.))
+                    .rounded(RADIUS_SM)
+                    .bg(p.pending.fill)
+                    .text_color(p.pending.on_fill)
+                    .text_label()
+                    .child(total.to_string()),
+            )
+            .on_click(move |_, window, cx| match single_pr {
+                Some(id) => ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id }, window, cx)),
+                None => window.dispatch_action(Box::new(OpenRecents), cx),
+            });
+        crate::motion::hover_bg(row, p.surface, Some(p.raised))
+    });
+
     v_flex()
         .id("sidebar")
         .w(scaled(SIDEBAR_WIDTH))
@@ -138,6 +174,7 @@ pub fn render(
         .child(nav("nav-pulls", ViewRef::Pulls { repo_id: None }, 0))
         .child(nav("nav-issues", ViewRef::Issues { repo_id: None }, 0))
         .child(nav("nav-reviews", ViewRef::Reviews, 0))
+        .children(drafts_row)
         .child(heading("Browse"))
         .child(nav("nav-repos", ViewRef::Repos, 0))
         .child(nav("nav-starred", ViewRef::Starred, 0))

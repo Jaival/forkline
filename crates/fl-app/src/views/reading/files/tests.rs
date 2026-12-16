@@ -473,58 +473,6 @@ fn drafts_stay_with_the_pr_across_an_item_switch(cx: &mut TestAppContext) {
     assert_eq!(marks(cx), 0);
 }
 
-/// Open PR 3 in its own tab and show its Files tab once loaded.
-fn open_pr_tab(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) -> Entity<FilesTab> {
-    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id: 3 }, window, cx)))
-        .unwrap();
-    let reading = active_pane(cx, handle, ws);
-    wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
-    reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Files, cx));
-    let tab = files_tab(cx, &reading);
-    wait_for(cx, "files ready", |cx| ready(cx, &tab));
-    tab
-}
-
-fn tab_titles(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
-    cx.read(|cx| ws.read(cx).tab_groups(cx).into_iter().flatten().collect())
-}
-
-#[gpui_kit::test]
-fn closing_a_pr_tab_with_drafts_asks_first(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (handle, ws) = start(cx, dir.path());
-    let tab = open_pr_tab(cx, handle, &ws);
-    add_draft(cx, handle, &tab, "unsent");
-    assert_eq!(tab_titles(cx, &ws), ["Inbox", "*#1 a pull request"]);
-
-    // Ctrl+W asks; Cancel keeps the tab.
-    press_now(cx, handle, "ctrl-w");
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
-    assert_eq!(tab_titles(cx, &ws), ["Inbox", "*#1 a pull request"]);
-
-    // The tab's own close button asks too; Close tab closes it. The
-    // drafts stay for the session.
-    click_now(cx, handle, "tab-close-drafts");
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Close tab");
-    cx.run_until_parked();
-    assert_eq!(tab_titles(cx, &ws), ["*Inbox"]);
-    assert_eq!(store_count(cx, 3), 1);
-}
-
-#[gpui_kit::test]
-fn a_pr_tab_without_drafts_closes_at_once(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (handle, ws) = start(cx, dir.path());
-    open_pr_tab(cx, handle, &ws);
-    press_now(cx, handle, "ctrl-w");
-    assert!(!cx.has_pending_prompt());
-    cx.run_until_parked();
-    assert_eq!(tab_titles(cx, &ws), ["*Inbox"]);
-}
-
 #[gpui_kit::test]
 fn quit_with_drafts_asks_first(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -604,11 +552,11 @@ fn rows_tabs_and_diff_lines_keep_their_heights_with_every_font() {
                     let h = row.bounds().size.height;
                     assert!((h - gpui_kit::px(ROW_HEIGHT * scale)).abs() < slack, "{label}: queue row {h:?}");
                 }
-                let tabs = window.find_all("tab-title");
-                assert!(!tabs.is_empty(), "{label}: a tab");
-                for t in tabs {
+                let toggles = window.find_all("reading-mode-toggle");
+                assert!(!toggles.is_empty(), "{label}: mode toggle");
+                for t in toggles {
                     let h = t.bounds().size.height;
-                    assert_eq!(*tab_height.entry(fonts.size).or_insert(h), h, "{label}: tab title");
+                    assert_eq!(*tab_height.entry(fonts.size).or_insert(h), h, "{label}: mode toggle");
                 }
                 let lines = window.find_all(("line", 0usize));
                 assert!(!lines.is_empty(), "{label}: a diff line");

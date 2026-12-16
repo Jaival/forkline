@@ -32,6 +32,13 @@ impl Drafts {
         (self.by_pr.len(), self.by_pr.values().map(Vec::len).sum())
     }
 
+    /// `(pr_id, draft_count)` for every PR with unsent drafts, sorted by id.
+    pub fn prs(&self) -> Vec<(IssueId, usize)> {
+        let mut out: Vec<_> = self.by_pr.iter().map(|(&id, v)| (id, v.len())).collect();
+        out.sort_by_key(|&(id, _)| id);
+        out
+    }
+
     pub fn push(&mut self, pr: IssueId, draft: DraftReviewComment, cx: &mut Context<Self>) {
         self.by_pr.entry(pr).or_default().push(draft);
         cx.notify();

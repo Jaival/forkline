@@ -33,7 +33,8 @@ pub fn get(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<IssueDetai
     Ok(Some(detail))
 }
 
-/// What a tab shows for an issue or pull request.
+/// What a tab or recent-item switcher shows for an issue or pull request.
+#[derive(Clone)]
 pub struct TabLabel {
     pub number: i64,
     pub title: String,
