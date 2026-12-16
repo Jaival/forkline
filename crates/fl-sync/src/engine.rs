@@ -24,8 +24,9 @@ const DEEP_EVERY: i64 = 5 * 60;
 const NOTIFICATIONS_MIN: i64 = 60;
 /// Settings key: the user signed out, so no stored or `gh` token may be used
 /// until the next sign-in.
-const SIGNED_OUT: &str = "signed_out";
+pub const SIGNED_OUT: &str = "signed_out";
 
+#[derive(Clone)]
 pub struct Config {
     pub api: String,
     pub web: String,
@@ -48,6 +49,49 @@ impl Config {
         let tokens = Arc::new(auth::Memory::default());
         Self { api: base.into(), web: base.into(), client_id: Some("test-client".into()), tokens }
     }
+}
+
+/// A token and the GitHub user it belongs to, not stored yet. Give it to
+/// [`Engine::sign_in`] of the account whose user it is.
+pub struct Identity {
+    pub viewer: Viewer,
+    /// The raw `/user` response.
+    me: Value,
+    token: String,
+}
+
+impl Identity {
+    /// Make `db` (a new account's, before its engine starts) belong to this
+    /// user, so no other token can claim it first.
+    pub fn claim(&self, db: &Db) -> Result<()> {
+        db.write(|c| {
+            let tx = c.transaction()?;
+            sync::save_viewer(&tx, &self.viewer, &self.me)?;
+            tx.commit()
+        })?;
+        Ok(())
+    }
+
+    /// Tests: an identity GitHub was not asked about.
+    pub fn unchecked(id: i64, login: &str, token: &str) -> Self {
+        let viewer = Viewer { id, login: login.to_owned() };
+        Self { me: serde_json::json!({ "id": id, "login": login }), viewer, token: token.to_owned() }
+    }
+}
+
+impl std::fmt::Debug for Identity {
+    // Never print the token.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Identity").field("viewer", &self.viewer).finish_non_exhaustive()
+    }
+}
+
+/// One poll of the device flow.
+#[derive(Debug)]
+pub enum Polled {
+    Waiting(AuthPoll),
+    /// The user approved.
+    Done(Identity),
 }
 
 /// Why no token may be used until the user signs in.
@@ -572,49 +616,61 @@ impl Engine {
         Ok(code)
     }
 
-    /// One poll of the device flow. On success stores the token, reads the
-    /// viewer and wakes sync.
-    pub async fn auth_poll(&self) -> Result<AuthPoll> {
+    /// One poll of the device flow. Once the user approved, GitHub says whose
+    /// token it is; nothing is stored until [`Self::sign_in`].
+    pub async fn auth_poll(&self) -> Result<Polled> {
         let (Some(client_id), Some(mut device)) = (&self.cfg.client_id, self.rt().device.clone()) else {
             return Err(Error::Invalid("sign-in was not started".into()));
         };
-        let (poll, token) = auth::poll(&self.gh, client_id, &mut device).await?;
-        let Some(token) = token else {
-            let mut rt = self.rt();
-            rt.device = matches!(poll, AuthPoll::Pending { .. }).then_some(device);
-            return Ok(poll);
+        let token = match auth::poll(&self.gh, client_id, &mut device).await? {
+            Ok(token) => token,
+            Err(poll) => {
+                let mut rt = self.rt();
+                rt.device = matches!(poll, AuthPoll::Pending { .. }).then_some(device);
+                return Ok(Polled::Waiting(poll));
+            }
         };
-        let login = self.finish_sign_in(token).await?;
-        Ok(AuthPoll::Done { login })
+        self.rt().device = None;
+        Ok(Polled::Done(self.identify(token).await?))
     }
 
-    /// Sign in with a personal access token the user pasted. GitHub must
-    /// accept it (`GET /user`); it is then stored like a device-flow token.
-    /// Returns the viewer login; a rejected token is `Error::Unauthorized`.
-    pub async fn sign_in_with_token(&self, token: &str) -> Result<String> {
+    /// Ask GitHub whose personal access token (pasted by the user) this is.
+    /// Nothing is stored until [`Self::sign_in`]; a rejected token is
+    /// `Error::Unauthorized`.
+    pub async fn check_token(&self, token: &str) -> Result<Identity> {
         let token = token.trim();
         if token.is_empty() {
             return Err(Error::Invalid("Paste a token first.".into()));
         }
-        self.finish_sign_in(token.to_owned()).await
+        self.identify(token.to_owned()).await
     }
 
-    /// Ask GitHub whose `token` this is, store it, and wake sync. The token of
-    /// another user than the database's is refused.
-    async fn finish_sign_in(&self, token: String) -> Result<String> {
+    async fn identify(&self, token: String) -> Result<Identity> {
         let (viewer, me) = sync::whoami(&self.gh, &token).await?;
+        Ok(Identity { viewer, me, token })
+    }
+
+    /// Store the token of `identity` and wake sync. Another user's than the
+    /// database's is refused: each account has its own database.
+    pub async fn sign_in(&self, identity: Identity) -> Result<()> {
+        let Identity { viewer, me, token } = identity;
         let _identity = self.identity.lock().await;
         let owner = read(&self.db, |c| Ok(sync::viewer(c)?)).await?;
         if let Some(owner) = owner.filter(|o| o.id != viewer.id) {
             return Err(Error::Invalid(wrong_user(&viewer, &owner)));
         }
-        let (entry, saved, login) = (auth::user_entry(viewer.id), token.clone(), viewer.login.clone());
+        let (entry, saved) = (auth::user_entry(viewer.id), token.clone());
         self.tokens(move |t| t.store(&entry, &saved)).await??;
         write(&self.db, |c| Ok(fl_db::queries::layout::delete_setting(c, SIGNED_OUT)?)).await?;
         self.accept(viewer, me, token).await?;
         self.wake();
         self.wake_actions.notify_one();
-        Ok(login)
+        Ok(())
+    }
+
+    /// The database's user (`None` until a token claims it).
+    pub async fn owner(&self) -> Result<Option<Viewer>> {
+        read(&self.db, |c| Ok(sync::viewer(c)?)).await
     }
 
     /// Use `token` from now on: GitHub said it belongs to `viewer`, who is (or

@@ -107,13 +107,15 @@ async fn signing_in_as_another_user_is_refused() {
     engine.enqueue(close()).await.unwrap();
     engine.sign_out().await.unwrap();
 
-    let error = engine.sign_in_with_token("bob-token").await.unwrap_err().to_string();
+    let bob = engine.check_token("bob-token").await.unwrap();
+    assert_eq!(bob.viewer.login, "bob");
+    let error = engine.sign_in(bob).await.unwrap_err().to_string();
     assert!(error.contains("Sign in as me"), "{error}");
     assert_eq!(tokens.stored("github:20"), None, "nothing is stored");
     assert!(!engine.auth_state().await.unwrap().signed_in);
     assert_eq!(engine.process_actions().await.unwrap(), 0);
 
-    assert_eq!(engine.sign_in_with_token("me-token").await.unwrap(), "me");
+    engine.sign_in(engine.check_token("me-token").await.unwrap()).await.unwrap();
     assert_eq!(engine.process_actions().await.unwrap(), 1);
     assert_eq!(writes(&env).await, ["Bearer me-token"]);
 }
@@ -133,7 +135,8 @@ async fn sign_out_holds_for_gh_users() {
         assert_eq!(engine.verified_token().await.unwrap(), None);
     }
     // A sign-in lifts it, and the next launch keeps it.
-    launch(&env, &tokens).sign_in_with_token("me-token").await.unwrap();
+    let engine = launch(&env, &tokens);
+    engine.sign_in(engine.check_token("me-token").await.unwrap()).await.unwrap();
     assert!(launch(&env, &tokens).auth_state().await.unwrap().signed_in);
 }
 
@@ -196,7 +199,7 @@ async fn a_late_401_keeps_the_new_sign_in() {
     let engine = launch(&env, &stored(&[(ME, "me-token")]));
     let unauthorized = ResponseTemplate::new(401).set_body_json(json!({ "message": "Bad credentials" }));
     let pass = sync_in_flight(&env, &engine, unauthorized).await;
-    engine.sign_in_with_token("me-new-token").await.unwrap();
+    engine.sign_in(engine.check_token("me-new-token").await.unwrap()).await.unwrap();
     assert!(!pass.is_finished(), "the 401 must come after the sign-in");
     pass.await.unwrap();
     assert_eq!(engine.token().as_deref(), Some("me-new-token"));

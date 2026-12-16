@@ -5,9 +5,14 @@
 //! token (`Unauthorized`; the engine then emits `sync`). The dialog never
 //! closes itself: it emits [`SignInEvent`] and the workspace closes it and
 //! gives focus back.
+//!
+//! GitHub's answer says whose token it is; nothing is stored before that.
+//! Only a dialog still open stores it, in that user's own account
+//! ([`Accounts::sign_in`]), so Cancel cancels.
 
 use std::time::Duration;
 
+use fl_sync::{Identity, Polled};
 use fl_types::{AuthPoll, AuthState, DeviceCode};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -19,6 +24,7 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, Window, actions, div, px,
 };
 
+use crate::accounts::Accounts;
 use crate::theme::{ActivePalette as _, RADIUS_LG, RADIUS_SM};
 use crate::store::Store;
 use crate::theme::TextScale as _;
@@ -39,8 +45,9 @@ pub fn init(cx: &mut App) {
 pub enum SignInEvent {
     /// "Not now", "Cancel" or `Esc`.
     Close,
-    /// A token is stored; sync runs.
-    Done,
+    /// A token is stored; sync runs. `switch`: it belongs to another
+    /// account than the one on screen, so show that one.
+    Done { switch: Option<Entity<Store>> },
 }
 
 impl EventEmitter<SignInEvent> for SignIn {}
@@ -55,6 +62,8 @@ pub struct SignIn {
     busy: bool,
     message: Option<SharedString>,
     focus: FocusHandle,
+    /// The device flow's polls, or a pasted token's check. Dropped with the
+    /// dialog, so a closed dialog stores nothing.
     _poll: Option<Task<()>>,
     _subscription: Subscription,
 }
@@ -78,6 +87,13 @@ impl SignIn {
         Self { store, auth, code: None, token, busy: false, message: None, focus, _poll: None, _subscription: subscription }
     }
 
+    /// The dialog closed: drop its request, so a late answer from GitHub
+    /// opens no page and stores nothing. (The dialog itself lives on while
+    /// it fades out.)
+    pub(crate) fn cancel(&mut self) {
+        self._poll = None;
+    }
+
     fn close(&mut self, _: &CloseSignIn, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(SignInEvent::Close);
     }
@@ -97,7 +113,7 @@ impl SignIn {
         let store = self.store.read(cx);
         let engine = store.sync().clone();
         let task = store.run(cx, async move { engine.auth_start().await });
-        cx.spawn(async move |this, cx| {
+        self._poll = Some(cx.spawn(async move |this, cx| {
             let result = flatten(task.await);
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
@@ -111,8 +127,7 @@ impl SignIn {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Poll at the server's interval until GitHub answers.
@@ -131,13 +146,13 @@ impl SignIn {
                 let result = flatten(task.await);
                 let next = this.update(cx, |this, cx| {
                     let stop = match result {
-                        Ok(AuthPoll::Pending { interval }) => return Some(interval),
-                        Ok(AuthPoll::Done { .. }) => {
-                            cx.emit(SignInEvent::Done);
+                        Ok(Polled::Waiting(AuthPoll::Pending { interval })) => return Some(interval),
+                        Ok(Polled::Done(identity)) => {
+                            this.store_token(identity, cx);
                             return None;
                         }
-                        Ok(AuthPoll::Expired) => "The code expired. Start again.".to_owned(),
-                        Ok(AuthPoll::Denied) => "Sign-in was cancelled on GitHub.".to_owned(),
+                        Ok(Polled::Waiting(AuthPoll::Expired)) => "The code expired. Start again.".to_owned(),
+                        Ok(Polled::Waiting(AuthPoll::Denied)) => "Sign-in was cancelled on GitHub.".to_owned(),
                         Err(e) => e,
                     };
                     this.code = None;
@@ -163,24 +178,43 @@ impl SignIn {
         self.message = None;
         let store = self.store.read(cx);
         let engine = store.sync().clone();
-        let task = store.run(cx, async move { engine.sign_in_with_token(&token).await });
-        cx.spawn(async move |this, cx| {
+        let task = store.run(cx, async move { engine.check_token(&token).await });
+        self._poll = Some(cx.spawn(async move |this, cx| {
             let result = match task.await {
-                Ok(Ok(_)) => Ok(()),
+                Ok(Ok(identity)) => Ok(identity),
                 Ok(Err(fl_sync::Error::Unauthorized)) => Err("GitHub rejected this token.".to_owned()),
                 Ok(Err(e)) => Err(e.to_string()),
                 Err(e) => Err(e.to_string()),
             };
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(identity) => this.store_token(identity, cx),
+                Err(e) => {
+                    this.busy = false;
+                    this.message = Some(e.into());
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// GitHub said whose token this is: store it in that user's account.
+    fn store_token(&mut self, identity: Identity, cx: &mut Context<Self>) {
+        self.busy = true;
+        let task = Accounts::sign_in(identity, cx);
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => cx.emit(SignInEvent::Done),
-                    Err(e) => this.message = Some(e.into()),
+                    Ok(switch) => cx.emit(SignInEvent::Done { switch }),
+                    Err(e) => {
+                        this.code = None;
+                        this.message = Some(format!("{e:#}").into());
+                    }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     #[cfg(test)]

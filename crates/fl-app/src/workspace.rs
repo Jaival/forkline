@@ -82,7 +82,7 @@ const LAYOUT_KEY: &str = "gpui_layout";
 const LAYOUT_VERSION: usize = 2;
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// Settings key of the sidebar state: `"closed"` shows the icon rail.
-const SIDEBAR_KEY: &str = "sidebar";
+pub(crate) const SIDEBAR_KEY: &str = "sidebar";
 /// A window below this width (px) shows the icon rail in place of the sidebar.
 const NARROW: f32 = 1000.;
 
@@ -405,8 +405,11 @@ impl Workspace {
         }
         self.sign_in_return = window.focused(cx);
         let dialog = cx.new(|cx| SignIn::new(self.store.clone(), auth, window, cx));
-        self._sign_in_subscription = Some(cx.subscribe_in(&dialog, window, |this, _, _: &SignInEvent, window, cx| {
+        self._sign_in_subscription = Some(cx.subscribe_in(&dialog, window, |this, _, ev: &SignInEvent, window, cx| {
             this.close_sign_in(window, cx);
+            if let SignInEvent::Done { switch: Some(store) } = ev {
+                this.switch_to(store.clone(), window, cx);
+            }
         }));
         self.sign_in = Some(dialog);
         cx.notify();
@@ -539,7 +542,9 @@ impl Workspace {
     }
 
     fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sign_in = None;
+        if let Some(dialog) = self.sign_in.take() {
+            dialog.update(cx, |dialog, _| dialog.cancel());
+        }
         self._sign_in_subscription = None;
         match self.sign_in_return.take() {
             Some(focus) => window.focus(&focus, cx),
@@ -826,6 +831,51 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Show another open account in this window: send what waits for its
+    /// Undo, save the layout, then build a new workspace for `store`.
+    pub(crate) fn switch_to(&mut self, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) {
+        if store == self.store {
+            return;
+        }
+        let mut ids = Vec::new();
+        if let Some(layout) = self.dock.read(cx).layout(DockPlacement::Center) {
+            layout.root().walk(&mut |node| {
+                if let PaneRef::Tabs { panels, .. } = node.kind() {
+                    ids.extend(panels.iter().copied());
+                }
+            });
+        }
+        for id in ids {
+            if let Some(panel) = self.panel(id, cx) {
+                let view = panel.read(cx).content().clone();
+                crate::views::flush(&view, cx);
+            }
+        }
+        self.save_layout_now(cx);
+        let (old, save_layout) = (self.store.clone(), self.save_layout);
+        // Not inside this workspace's update: the new one replaces it.
+        window.defer(cx, move |window, cx| {
+            if let Err(e) = Accounts::activate(store, cx) {
+                Store::notice(&old, format!("Cannot switch accounts: {e:#}"), cx);
+                return;
+            }
+            window.replace_root(cx, |window, cx| {
+                let ws = cx.new(|cx| Workspace::new(save_layout, window, cx));
+                gpui_kit::component::Root::new(ws, window, cx)
+            });
+        });
+    }
+
+    fn save_layout_now(&mut self, cx: &mut Context<Self>) {
+        if !self.save_layout {
+            return;
+        }
+        self._save_task = None;
+        if let Ok(json) = serde_json::to_string(&self.dock.read(cx).dump(cx)) {
+            let _ = self.store.read(cx).db().write(|c| layout::set_setting(c, LAYOUT_KEY, &json));
+        }
     }
 
     /// Save the layout a moment after the last change (tab drags fire many).

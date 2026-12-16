@@ -315,7 +315,7 @@ impl Queue {
     /// Send the pending "Done all" now. If some do not go in (e.g. sync
     /// dropped the notification meanwhile), the footer says so and the rows
     /// come back.
-    fn flush_done(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn flush_done(&mut self, cx: &mut Context<Self>) {
         self._done_timer = None;
         let ids = std::mem::take(&mut self.pending_done);
         if ids.is_empty() {

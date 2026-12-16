@@ -202,3 +202,11 @@ pub fn with_real_text(name: &'static str, f: impl FnOnce(&mut TestAppContext) + 
         }),
     );
 }
+
+/// The workspace the window shows now (a switch replaces it).
+pub fn shown_workspace(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Entity<Workspace> {
+    cx.update_window(handle, |_, window, cx| {
+        gpui_kit::component::Root::read(window, cx).view().clone().downcast::<Workspace>().unwrap()
+    })
+    .unwrap()
+}

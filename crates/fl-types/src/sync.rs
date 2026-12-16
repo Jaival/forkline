@@ -29,10 +29,11 @@ pub struct DeviceCode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
+/// A device flow that has no token yet. (A token comes back as
+/// `fl_sync::engine::Polled::Done`.)
 pub enum AuthPoll {
     /// Not approved yet; poll again after `interval` seconds.
     Pending { interval: u32 },
-    Done { login: String },
     Expired,
     Denied,
 }
