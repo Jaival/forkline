@@ -760,6 +760,11 @@ impl Workspace {
         &self.footer
     }
 
+    #[cfg(test)]
+    pub(crate) fn inbox_unread(&self) -> u32 {
+        self.inbox_unread
+    }
+
     /// The open sign-in dialog, if any.
     #[cfg(test)]
     pub(crate) fn sign_in(&self) -> Option<&Entity<SignIn>> {

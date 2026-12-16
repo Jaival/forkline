@@ -6,6 +6,10 @@
 //! [`FooterEvent::SignIn`] when it first reads "signed out" and whenever the
 //! state goes from signed in to signed out (GitHub rejected the token). The
 //! workspace then shows the sign-in dialog.
+//!
+//! The other open accounts sync in the background. The footer names one
+//! whose token GitHub rejected or whose actions failed, and shows its
+//! notices, with its login in front.
 
 use std::time::Duration;
 
@@ -20,6 +24,7 @@ use gpui_kit::{
     deferred, div, px,
 };
 
+use crate::accounts::Accounts;
 use crate::motion::hover_bg;
 use crate::store::{self, Notice, Store};
 use crate::theme::{ActivePalette as _, FOOTER_HEIGHT, RADIUS, RADIUS_SM, TextScale as _, scaled};
@@ -55,7 +60,18 @@ pub struct Footer {
     toast: bool,
     /// The errors last shown in the toast, kept while it fades out.
     toast_shown: Vec<SharedString>,
+    /// The other open accounts.
+    others: Vec<Other>,
     _tick: Task<()>,
+    _subscriptions: [Subscription; 3],
+}
+
+/// Another open account, as the footer watches it.
+struct Other {
+    login: SharedString,
+    store: Entity<Store>,
+    /// What needs the user there: a rejected token, failed actions.
+    problem: Option<SharedString>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -63,11 +79,9 @@ impl Footer {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         let subscription = store::on_change(cx, &store, Scope::SYNC, |this: &mut Self, cx| this.refetch(cx));
         let notices = cx.subscribe(&store, |this, _, ev: &Notice, cx| {
-            this.notice = Some(ev.0.clone());
-            this.toast = true;
-            this.popover = None;
-            cx.notify();
+            this.show_notice(ev.0.clone(), cx);
         });
+        let accounts = cx.observe_global::<Accounts>(|this, cx| this.watch_others(cx));
         let tick = cx.spawn(async move |this, cx| {
             let mut n = 0u32;
             loop {
@@ -76,6 +90,9 @@ impl Footer {
                 let alive = this.update(cx, |this, cx| {
                     if n.is_multiple_of(REFETCH_EVERY) {
                         this.refetch(cx);
+                        for ix in 0..this.others.len() {
+                            this.refetch_other(ix, cx);
+                        }
                     }
                     cx.notify();
                 });
@@ -93,16 +110,92 @@ impl Footer {
             notice: None,
             toast: false,
             toast_shown: Vec::new(),
+            others: Vec::new(),
             _tick: tick,
-            _subscriptions: [subscription, notices],
+            _subscriptions: [subscription, notices, accounts],
         };
         this.refetch(cx);
+        this.watch_others(cx);
         this
     }
 
     /// Sign-in state, once read.
     pub fn auth(&self) -> Option<&AuthState> {
         self.auth.as_ref()
+    }
+
+    fn show_notice(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        self.notice = Some(text);
+        self.toast = true;
+        self.popover = None;
+        cx.notify();
+    }
+
+    /// Follow the open accounts other than this footer's (one more opened).
+    fn watch_others(&mut self, cx: &mut Context<Self>) {
+        let others = Accounts::others(&self.store, cx);
+        let same = |(login, store): &(SharedString, Entity<Store>), o: &Other| *store == o.store && *login == o.login;
+        if others.len() == self.others.len() && others.iter().zip(&self.others).all(|(a, b)| same(a, b)) {
+            return;
+        }
+        cx.notify();
+        let mut old = std::mem::take(&mut self.others);
+        for (login, store) in others {
+            if let Some(ix) = old.iter().position(|o| same(&(login.clone(), store.clone()), o)) {
+                self.others.push(old.swap_remove(ix));
+                continue;
+            }
+            let sync = store::on_change(cx, &store, Scope::SYNC, {
+                let store = store.clone();
+                move |this: &mut Self, cx| {
+                    if let Some(ix) = this.others.iter().position(|o| o.store == store) {
+                        this.refetch_other(ix, cx);
+                    }
+                }
+            });
+            let notices = cx.subscribe(&store, {
+                let login = login.clone();
+                move |this, _, ev: &Notice, cx| this.show_notice(format!("{login}: {}", ev.0).into(), cx)
+            });
+            self.others.push(Other { login, store, problem: None, _subscriptions: [sync, notices] });
+            self.refetch_other(self.others.len() - 1, cx);
+        }
+    }
+
+    /// Read what needs the user in another account.
+    fn refetch_other(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let other = &self.others[ix];
+        let (key, login) = (other.store.clone(), other.login.clone());
+        let store = other.store.read(cx);
+        let sync = store.sync().clone();
+        let with_auth = !store.read_only();
+        let task = store.run(cx, async move {
+            let failed = sync.status().await?.failed_actions;
+            // A token GitHub rejected, or none at all.
+            let rejected = with_auth && !sync.auth_state().await?.signed_in;
+            Ok::<_, fl_sync::Error>((failed, rejected))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok((failed, rejected))) = task.await else { return };
+            let changes = match failed {
+                0 => None,
+                1 => Some("1 change did not reach GitHub.".to_owned()),
+                n => Some(format!("{n} changes did not reach GitHub.")),
+            };
+            let signed_out = rejected.then(|| format!("Signed out. Sign in as {login} again."));
+            let parts: Vec<String> = signed_out.into_iter().chain(changes).collect();
+            let problem = (!parts.is_empty()).then(|| format!("{login}: {}", parts.join(" ")));
+            let _ = this.update(cx, |this, cx| {
+                let Some(other) = this.others.iter_mut().find(|o| o.store == key) else { return };
+                let problem = problem.map(SharedString::from);
+                if problem.is_some() && problem != other.problem {
+                    this.toast = true;
+                }
+                other.problem = problem;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refetch(&mut self, cx: &mut Context<Self>) {
@@ -199,7 +292,8 @@ impl Footer {
     /// The sync error and the last failed action, if any.
     fn errors(&self) -> Vec<SharedString> {
         let sync = self.status.as_ref().and_then(|s| s.error.clone()).map(SharedString::from);
-        sync.into_iter().chain(self.notice.clone()).collect()
+        let others = self.others.iter().filter_map(|o| o.problem.clone());
+        sync.into_iter().chain(others).chain(self.notice.clone()).collect()
     }
 
     fn toggle_toast(&mut self, cx: &mut Context<Self>) {
@@ -214,6 +308,11 @@ impl Footer {
         self.toast = false;
         self.notice = None;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn errors_for_test(&self) -> Vec<SharedString> {
+        self.errors()
     }
 
     #[cfg(test)]

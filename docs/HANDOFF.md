@@ -62,12 +62,13 @@ The multi-account phase: `docs/design/multi-account-plan.md` (agreed
    asks GitHub once per launch whose token it is; nothing syncs or sends
    before it matches `viewer`. Tried on real GitHub 2026-12-15: the token
    moved to `github:<id>` and sync ran.
-2. Step 2, one `Store` per account: PR #36. No visible change; see the
-   plan's "As built" note.
-3. Step 3, second account and switch: branch `multi-step3-switch`, on top of
-   step 2. No menu yet (step 5): a sign-in as another user is the only way
-   to add or switch. See the plan's "As built" note.
-4. Step 4, background accounts: next.
+2. Step 2, one `Store` per account: merged (PR #36).
+3. Step 3, second account and switch: merged (PR #37). No menu yet (step 5):
+   a sign-in as another user is the only way to add or switch.
+4. Step 4, background accounts: branch `multi-step4-background`. Bench in
+   the plan's "As built" note.
+5. Step 5, the account menu and palette commands: next. Sign-out does not
+   switch to another signed-in account yet (D6); do it with the menu.
 
 ## Open decisions
 
@@ -90,6 +91,12 @@ None.
   the app window in the foreground. Have `fl-bench` record or require that.
   The step 4 bench agrees: 30 fps only in rounds that lost the foreground
   (1 base, 1 new).
+- Slow launch in every round of the multi-account step 4 bench
+  (2026-12-16), base and new alike: `launch_ms` about 1.2 s,
+  `app_startup_ms` about 185 (budget 70). The one fast round (442 ms,
+  `app_startup_ms` 46) was a round in which the app window never got the
+  foreground. A lead, not proven: the slow launch may come with the window
+  activation.
 - Slow launches again in the step 4 benches (0.8-1.3 s; 2 of 14 measured base
   runs, 3 of 14 new): `app_startup_ms` is then 180-196 as well.
 

@@ -74,8 +74,27 @@ impl Store {
         runtime: tokio::runtime::Handle,
         cx: &mut App,
     ) -> anyhow::Result<Entity<Self>> {
+        let db = Self::open_db(data_dir)?;
+        Ok(Self::with_db(data_dir, db, sync_config, offline, read_only, runtime, cx))
+    }
+
+    /// The slow, blocking part of [`Self::open`] (file I/O, migrations): it
+    /// may run on a background thread.
+    pub(crate) fn open_db(data_dir: &std::path::Path) -> anyhow::Result<Arc<Db>> {
         std::fs::create_dir_all(data_dir)?;
-        let db = Arc::new(Db::open(&fl_db::db_path(data_dir))?);
+        Ok(Arc::new(Db::open(&fl_db::db_path(data_dir))?))
+    }
+
+    /// The rest of [`Self::open`], on the app thread.
+    pub(crate) fn with_db(
+        data_dir: &std::path::Path,
+        db: Arc<Db>,
+        sync_config: fl_sync::Config,
+        offline: bool,
+        read_only: bool,
+        runtime: tokio::runtime::Handle,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let sync = Engine::new(db.clone(), sync_config);
         let git = Arc::new(GitStore::new(data_dir));
         let drafts = cx.new(|_| Drafts::default());
@@ -99,7 +118,7 @@ impl Store {
             runtime.spawn(sync.clone().run_sync());
             runtime.spawn(sync.run_actions());
         }
-        Ok(store)
+        store
     }
 
     pub fn db(&self) -> &Arc<Db> {
