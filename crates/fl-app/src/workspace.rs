@@ -760,6 +760,11 @@ impl Workspace {
         &self.footer
     }
 
+    #[cfg(test)]
+    pub(crate) fn inbox_unread(&self) -> u32 {
+        self.inbox_unread
+    }
+
     /// The open sign-in dialog, if any.
     #[cfg(test)]
     pub(crate) fn sign_in(&self) -> Option<&Entity<SignIn>> {
@@ -770,11 +775,6 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn palette(&self) -> Option<&Entity<Palette>> {
         self.palette.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn inbox_unread(&self) -> u32 {
-        self.inbox_unread
     }
 
     /// Tab groups in the center, each as its list of views (active one marked `*`).
