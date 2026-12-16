@@ -218,7 +218,7 @@ One branch and PR per step. Each ends with
      `accounts.json` mirrors it for step 4. An account opened in a session
      keeps syncing after a switch away; after a restart only the active one
      opens (step 4).
-4. **Background accounts** (D4). Open the other signed-in accounts on a
+4. **Background accounts** (D4). Done 2026-12-16. Open the other signed-in accounts on a
    background thread and run their engines. The footer names an inactive
    account that was rejected or has failed actions.
    - Check: an action queued on an inactive account is sent, also after a
@@ -226,6 +226,22 @@ One branch and PR per step. Each ends with
    - Bench with one account and with two, at least 5 alternated rounds
      against a base build: every budget in `bench/budgets-gpui.json` passes.
      Report the time of a switch as well.
+   - As built: `Accounts::open_background` runs after the first frame
+     (`main.rs`); `Store::open_db` on a background thread, then
+     `Store::with_db`. Signed-out accounts stay closed. The footer watches
+     `Accounts::others` (signed-in, committed accounts only) and names one
+     that is signed out (rejected token, or none) or has failed actions;
+     their notices show with the login in front.
+   - Bench 2026-12-16 against `8648fb8` (main), 6 alternated rounds each,
+     seed with one account and seed with two (the second a copy of the
+     first database): in rounds with the app window in front, every fps and
+     latency budget passed on both builds (median `diff_scroll_fps` 240,
+     `animation_fps` 211-215, `search_p95_ms` 11-14, `open_cached_item_ms`
+     8-9). `launch_ms` (about 1.2 s) and `app_startup_ms` (about 185)
+     missed in every round on both builds by the same amount: the known
+     slow launch, not this step. Three new rounds lost the foreground and
+     ran at 30 fps. `account_switch_ms` (switch -> first frame of the new
+     workspace): median 9.8.
 5. **UI.** The account menu (sidebar and rail) lists the accounts with unread
    counts and the active one checked, then "Add account…" and "Sign out". The
    palette gets "Switch to <login>", "Add account…" and "Sign out".
