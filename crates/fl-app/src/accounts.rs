@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use fl_db::queries::layout;
 use fl_sync::Identity;
-use gpui_kit::{App, Entity, Global, Task};
+use gpui_kit::{App, AppContext as _, Entity, Global, SharedString, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::store::Store;
@@ -263,6 +263,58 @@ impl Accounts {
         let store = Store::open(&path, config, offline, read_only, runtime, cx)?;
         cx.global_mut::<Self>().open.push((dir.to_owned(), store.clone()));
         Ok(store)
+    }
+
+    /// Open every other signed-in account, so its engine sends its queued
+    /// actions and the footer can name its problems (D4). The databases open
+    /// on a background thread; call this after the first frame.
+    pub fn open_background(cx: &mut App) {
+        let this = cx.global::<Self>();
+        let closed = this.file.accounts.iter().filter(|a| !a.signed_out && !this.open.iter().any(|(d, _)| *d == a.dir));
+        let dirs: Vec<(String, PathBuf)> = closed.map(|a| (a.dir.clone(), this.data_dir.join(&a.dir))).collect();
+        for (dir, path) in dirs {
+            let db = cx.background_spawn({
+                let path = path.clone();
+                async move { Store::open_db(&path) }
+            });
+            cx.spawn(async move |cx| {
+                let db = db.await;
+                cx.update(|cx| {
+                    let this = cx.global::<Self>();
+                    // A sign-in may have opened it meanwhile.
+                    if this.open.iter().any(|(d, _)| *d == dir) {
+                        return;
+                    }
+                    let db = match db {
+                        Ok(db) => db,
+                        Err(e) => {
+                            let text = format!("Cannot open the account in {}: {e:#}", path.display());
+                            Store::notice(&this.active.clone(), text, cx);
+                            return;
+                        }
+                    };
+                    let (config, offline, read_only) = (this.sync_config.clone(), this.offline, this.read_only);
+                    let runtime = this.runtime.handle().clone();
+                    let store = Store::with_db(&path, db, config, offline, read_only, runtime, cx);
+                    cx.global_mut::<Self>().open.push((dir, store));
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// How many accounts `accounts.json` lists.
+    pub fn known(cx: &App) -> usize {
+        cx.global::<Self>().file.accounts.len()
+    }
+
+    /// The signed-in accounts open other than `store`'s, with their logins.
+    /// A store whose sign-in has not stored its token yet is not one.
+    pub fn others(store: &Entity<Store>, cx: &App) -> Vec<(SharedString, Entity<Store>)> {
+        let this = cx.global::<Self>();
+        let entry = |dir: &str| this.file.accounts.iter().find(|a| a.dir == dir && !a.signed_out);
+        let others = this.open.iter().filter(|(_, s)| s != store);
+        others.filter_map(|(dir, s)| Some((entry(dir)?.login.clone().into(), s.clone()))).collect()
     }
 
     /// Make `store` (an open account) the one new workspaces are built for.

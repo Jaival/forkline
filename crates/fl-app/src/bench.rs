@@ -19,7 +19,9 @@
 //! yet), run each transition of `motion.rs` (`anim_<name>_fps`: frames per
 //! second while it plays in and, for dialogs, the palette and menus, out;
 //! 6 runs each; `animation_fps`, the budget, is the
-//! lowest). `FORKLINE_REDUCE_MOTION=1` runs the same steps with every
+//! lowest), switch to the second account if the data has one
+//! (`account_switch_ms`: switch -> first frame of the new workspace; no
+//! budget). `FORKLINE_REDUCE_MOTION=1` runs the same steps with every
 //! transition off, for A/B runs.
 //!
 //! The report also keeps each frame's interval of the fps steps, except
@@ -113,10 +115,12 @@ pub fn init(out: PathBuf, early: &[(&str, f64)], cx: &mut App) {
     cx.set_global(Bench { out, report, diff: None, issues: None, conversation: None });
 }
 
-/// Record a startup phase (e.g. `store_ready`). No-op outside bench mode.
+/// Record a startup phase (e.g. `store_ready`), once. No-op outside bench
+/// mode.
 pub fn mark(name: &str, cx: &mut App) {
     if cx.has_global::<Bench>() {
-        cx.global_mut::<Bench>().report.marks.insert(name.into(), epoch_ms());
+        // The first one: a switch builds a second workspace.
+        cx.global_mut::<Bench>().report.marks.entry(name.into()).or_insert_with(epoch_ms);
     }
 }
 
@@ -245,6 +249,9 @@ pub async fn run(ws: Entity<Workspace>, mut cx: AsyncWindowContext) {
 
     let fps = scroll_big_diff(&ws, &mut cx).await;
 
+    // Last: it replaces the workspace.
+    let switch = switch_account(&ws, &mut cx).await;
+
     let _ = cx.update(|_, cx| {
         let bench = cx.global_mut::<Bench>();
         if let Some(fps) = fps {
@@ -257,6 +264,9 @@ pub async fn run(ws: Entity<Workspace>, mut cx: AsyncWindowContext) {
             bench.report.durations.insert("inbox_conversation_scroll_fps".into(), vec![fps]);
         }
         bench.report.durations.insert("switch_tab_ms".into(), vec![median(samples)]);
+        if let Some(ms) = switch {
+            bench.report.durations.insert("account_switch_ms".into(), vec![ms]);
+        }
         if let Some(ms) = search {
             bench.report.durations.insert("search_p95_ms".into(), vec![ms]);
         }
@@ -279,6 +289,36 @@ pub async fn run(ws: Entity<Workspace>, mut cx: AsyncWindowContext) {
         }
         cx.quit();
     });
+}
+
+/// Switch to the second account, if the data has one (`accounts.json`):
+/// switch -> the first frame of the new workspace (`account_switch_ms`).
+async fn switch_account(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Option<f64> {
+    use crate::accounts::Accounts;
+    if cx.update(|_, cx| Accounts::known(cx)).ok()? < 2 {
+        return None;
+    }
+    // It opens in the background after the first frame; by now it is open.
+    let mut other = None;
+    for _ in 0..600 {
+        other = cx.update(|_, cx| Accounts::others(ws.read(cx).store(), cx).into_iter().next()).ok()?;
+        if other.is_some() {
+            break;
+        }
+        painted(cx).await;
+    }
+    let (_, other) = other?;
+    let start = epoch_ms();
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.switch_to(other, window, cx))).ok()?;
+    // The switch replaces the root in a deferred step (a failed one never).
+    for _ in 0..600 {
+        painted(cx).await;
+        let shown = cx.update(|window, cx| gpui_kit::component::Root::read(window, cx).view().clone()).ok()?;
+        if shown.downcast::<Workspace>().ok().as_ref() != Some(ws) {
+            return Some(epoch_ms() - start);
+        }
+    }
+    None
 }
 
 /// Count frames for `ms` after a transition starts; (frames, elapsed ms),

@@ -194,6 +194,8 @@ fn main() {
                     .detach();
             }
             window.activate_window();
+            // Launch does not wait for the other accounts.
+            window.on_next_frame(|_, cx| accounts::Accounts::open_background(cx));
             let ws = cx.new(|cx| Workspace::new(!bench, window, cx));
             if open_appearance {
                 ws.update(cx, |ws, cx| {

@@ -772,6 +772,11 @@ impl Workspace {
         self.palette.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn inbox_unread(&self) -> u32 {
+        self.inbox_unread
+    }
+
     /// Tab groups in the center, each as its list of views (active one marked `*`).
     #[cfg(test)]
     pub(crate) fn tab_groups(&self, cx: &App) -> Vec<Vec<String>> {
