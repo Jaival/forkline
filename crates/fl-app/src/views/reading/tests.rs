@@ -1073,3 +1073,34 @@ fn an_item_opens_at_the_new_since_divider_until_it_is_reopened(cx: &mut TestAppC
     assert_eq!(count(cx, handle, "new-since"), 0);
     assert_eq!(count(cx, handle, "new-Commits"), 0);
 }
+
+/// Approve, then switch accounts within the Undo time: the approve goes out
+/// as the first account, never as the one switched to.
+#[gpui_kit::test]
+fn a_switch_within_the_undo_time_sends_the_approve_as_the_first_account(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    show(cx, handle, &ws, "101", 3);
+    press_now(cx, handle, "a");
+    assert!(payloads(cx, "submit_review").is_empty(), "waits for Undo");
+    let first = cx.read(|cx| ws.read(cx).store().clone());
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = cx.update(|cx| crate::accounts::Accounts::open(other_dir.path(), cx));
+
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.switch_to(other.clone(), window, cx))).unwrap();
+    cx.run_until_parked();
+    let kinds = |store: &Entity<crate::store::Store>, cx: &mut TestAppContext| -> Vec<String> {
+        cx.read(|cx| {
+            store.read(cx).db().read(|c| c.prepare("SELECT kind FROM action_queue")?.query_map([], |r| r.get(0))?.collect()).unwrap()
+        })
+    };
+    let reviews = |kinds: Vec<String>| kinds.iter().filter(|k| *k == "submit_review").count();
+    assert_eq!(reviews(kinds(&first, cx)), 1);
+    assert!(kinds(&other, cx).is_empty(), "nothing goes to the other account");
+    let shown = crate::test_support::shown_workspace(cx, handle);
+    assert_eq!(cx.read(|cx| shown.read(cx).store().clone()), other);
+    // The old workspace may still live, but it sends nothing twice.
+    cx.executor().advance_clock(UNDO_DONE);
+    cx.run_until_parked();
+    assert_eq!(reviews(kinds(&first, cx)), 1);
+}

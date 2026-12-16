@@ -146,7 +146,7 @@ impl ReadingPane {
 
     /// The same, in the queue before this returns: the app may exit, or an
     /// action follows that must come after the approve.
-    pub(super) fn send_approval_now(&mut self, cx: &mut App) {
+    pub(crate) fn send_approval_now(&mut self, cx: &mut App) {
         let Some(approval) = self.approval.take() else { return };
         let store = approval.store.read(cx);
         if let Err(e) = store.run_now(store.sync().enqueue(approval.action())) {

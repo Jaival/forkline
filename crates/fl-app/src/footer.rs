@@ -162,6 +162,7 @@ impl Footer {
     /// failure shows in the footer.
     fn run(&mut self, op: Op, cx: &mut Context<Self>) {
         self.notice = None;
+        let (owner, signing_out) = (self.store.clone(), matches!(op, Op::SignOut));
         let store = self.store.read(cx);
         let engine = store.sync().clone();
         let task = store.run(cx, async move {
@@ -175,6 +176,10 @@ impl Footer {
         });
         cx.spawn(async move |this, cx| {
             let error = match task.await {
+                Ok(Ok(())) if signing_out => match cx.update(|cx| crate::accounts::Accounts::set_signed_out(&owner, true, cx)) {
+                    Ok(()) => return,
+                    Err(e) => format!("{e:#}"),
+                },
                 Ok(Ok(())) => return,
                 Ok(Err(e)) => e.to_string(),
                 Err(e) => e.to_string(),

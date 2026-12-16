@@ -1,31 +1,125 @@
-//! The open accounts: one [`Store`] each, and the tokio runtime their sync
-//! engines share.
+//! The accounts: which exist (`accounts.json`), one [`Store`] for each open
+//! one, and the tokio runtime their sync engines share.
 //!
 //! [`Accounts::active`] is the store a new workspace is built for. Views never
 //! look it up later: they keep the store they were built with, because the
 //! last drawn frame keeps an old workspace (and its click handlers) alive
-//! after a switch. See `docs/design/multi-account-plan.md`, D7.
+//! after a switch. See `docs/design/multi-account-plan.md`, D2 and D7.
+//!
+//! The first account lives in the data directory itself; every later one in
+//! `accounts/<user id>/`. Without `accounts.json` the data directory's own
+//! database is the only account.
 
-use gpui_kit::{App, Entity, Global};
+use std::path::{Path, PathBuf};
+
+use fl_db::queries::layout;
+use fl_sync::Identity;
+use gpui_kit::{App, Entity, Global, Task};
+use serde::{Deserialize, Serialize};
 
 use crate::store::Store;
 
+const FILE: &str = "accounts.json";
+/// `dir` of the account in the data directory itself.
+const ROOT: &str = ".";
+
+/// Settings that belong to the look of the app, not to an account: a switch
+/// copies them to the account it opens (D5).
+const SHARED_SETTINGS: [&str; 11] = [
+    "theme",
+    "colors_dark",
+    "colors_light",
+    "accent",
+    "ui_font",
+    "mono_font",
+    "mask_secrets",
+    "font_size",
+    crate::icons::LIST_ICONS_KEY,
+    crate::workspace::SIDEBAR_KEY,
+    crate::views::settings::OPEN_HOME_KEY,
+];
+
+/// `accounts.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct File {
+    version: u32,
+    /// GitHub user id of the account on screen.
+    active: i64,
+    accounts: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Entry {
+    /// GitHub's user id: a login can be renamed.
+    id: i64,
+    login: String,
+    /// Relative to the data directory, `/`-separated.
+    dir: String,
+    signed_out: bool,
+}
+
+impl File {
+    /// `accounts.json` in `data_dir`. Missing: `None`.
+    fn load(data_dir: &Path) -> anyhow::Result<Option<Self>> {
+        let text = match std::fs::read_to_string(data_dir.join(FILE)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let file: Self = serde_json::from_str(&text)?;
+        anyhow::ensure!(file.version == 1, "{FILE}: unknown version {}", file.version);
+        anyhow::ensure!(
+            file.accounts.iter().all(|a| a.dir == ROOT || a.dir == format!("accounts/{}", a.id)),
+            "{FILE}: an account folder is not accounts/<id>"
+        );
+        Ok(Some(file))
+    }
+
+    /// Write to a temporary file, then rename it over the old one.
+    fn save(&self, data_dir: &Path) -> anyhow::Result<()> {
+        let tmp = data_dir.join(format!("{FILE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, data_dir.join(FILE))?;
+        Ok(())
+    }
+
+    fn entry(&self, id: i64) -> Option<&Entry> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+}
+
+/// The entry of the account whose database is `db` in `dir`; `None` while
+/// no token has claimed it.
+fn entry_in(db: &fl_db::Db, dir: &str) -> anyhow::Result<Option<Entry>> {
+    let (viewer, signed_out) = db.read(|c| {
+        Ok((fl_sync::sync::viewer(c)?, layout::setting(c, fl_sync::engine::SIGNED_OUT)?.is_some()))
+    })?;
+    Ok(viewer.map(|v| Entry { id: v.id, login: v.login, dir: dir.to_owned(), signed_out }))
+}
+
 pub struct Accounts {
     /// Runs every account's engine. Held so that it lives as long as the app.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only tests open a second account so far"))]
     runtime: tokio::runtime::Runtime,
-    /// Every open account; `active` is one of them.
-    stores: Vec<Entity<Store>>,
+    data_dir: PathBuf,
+    sync_config: fl_sync::Config,
+    offline: bool,
+    read_only: bool,
+    /// Bench and `--offline` runs never write `accounts.json`.
+    persist: bool,
+    /// The known accounts. Empty while the root database has no user.
+    file: File,
+    /// Every open account, by `dir`; `active` is one of them.
+    open: Vec<(String, Entity<Store>)>,
     active: Entity<Store>,
 }
 
 impl Global for Accounts {}
 
 impl Accounts {
-    /// Start the runtime and open the account in `data_dir` as the active
-    /// one. See [`Store::open`] for the flags.
+    /// Start the runtime and open the active account (the root one if
+    /// `accounts.json` is missing). See [`Store::open`] for the flags.
     pub fn init(
-        data_dir: &std::path::Path,
+        data_dir: &Path,
         sync_config: fl_sync::Config,
         offline: bool,
         read_only: bool,
@@ -36,8 +130,33 @@ impl Accounts {
             .thread_name("fl-sync")
             .enable_all()
             .build()?;
-        let active = Store::open(data_dir, sync_config, offline, read_only, runtime.handle().clone(), cx)?;
-        cx.set_global(Self { runtime, stores: vec![active.clone()], active });
+        std::fs::create_dir_all(data_dir)?;
+        let loaded = File::load(data_dir)?;
+        let dir = loaded
+            .as_ref()
+            .and_then(|f| f.entry(f.active))
+            .map_or_else(|| ROOT.to_owned(), |a| a.dir.clone());
+        let config = sync_config.clone();
+        let active = Store::open(&data_dir.join(&dir), config, offline, read_only, runtime.handle().clone(), cx)?;
+        let file = match loaded {
+            Some(file) => file,
+            // From before accounts: the root database's user, if it has one.
+            None => {
+                let entry = entry_in(active.read(cx).db(), ROOT)?;
+                File { version: 1, active: entry.as_ref().map_or(0, |e| e.id), accounts: entry.into_iter().collect() }
+            }
+        };
+        cx.set_global(Self {
+            runtime,
+            data_dir: data_dir.to_owned(),
+            sync_config,
+            offline,
+            read_only,
+            persist: !offline && !read_only,
+            file,
+            open: vec![(dir, active.clone())],
+            active,
+        });
         Ok(())
     }
 
@@ -50,16 +169,154 @@ impl Accounts {
     /// `(pull requests, drafts)` not sent yet, over all accounts: the quit
     /// warning.
     pub fn draft_totals(cx: &App) -> (usize, usize) {
-        cx.global::<Self>().stores.iter().map(|s| s.read(cx).drafts().read(cx).totals()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+        let this = cx.global::<Self>();
+        this.open.iter().map(|(_, s)| s.read(cx).drafts().read(cx).totals()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    /// Store the token of `identity` in its own account: the active one if
+    /// it is that user's (or has no user yet), else a known or a new one in
+    /// `accounts/<id>/`. Resolves to the store to switch to, if it is not
+    /// the active one. The account is listed only once its token is stored.
+    pub fn sign_in(identity: Identity, cx: &mut App) -> Task<anyhow::Result<Option<Entity<Store>>>> {
+        let (target, dir) = match Self::track_active(cx).and_then(|()| Self::account_for(&identity, cx)) {
+            Ok(found) => found,
+            Err(e) => return Task::ready(Err(e)),
+        };
+        let (id, login) = (identity.viewer.id, identity.viewer.login.clone());
+        let store = target.read(cx);
+        let engine = store.sync().clone();
+        let task = store.run(cx, async move { engine.sign_in(identity).await });
+        cx.spawn(async move |cx| {
+            task.await??;
+            cx.update(|cx| {
+                let this = cx.global_mut::<Self>();
+                let switch = this.active != target;
+                match this.file.accounts.iter_mut().find(|a| a.id == id) {
+                    Some(entry) => {
+                        entry.login = login;
+                        entry.signed_out = false;
+                    }
+                    None => {
+                        this.file.accounts.push(Entry { id, login, dir, signed_out: false });
+                        // The root database's first user.
+                        if this.file.active == 0 {
+                            this.file.active = id;
+                        }
+                    }
+                }
+                this.save()?;
+                Ok(switch.then_some(target))
+            })
+        })
+    }
+
+    /// The account `identity` belongs to and its `dir`, opened if it is not
+    /// open yet.
+    fn account_for(identity: &Identity, cx: &mut App) -> anyhow::Result<(Entity<Store>, String)> {
+        let id = identity.viewer.id;
+        let this = cx.global::<Self>();
+        let owner = this.active.read(cx).db().read(fl_sync::sync::viewer)?;
+        if owner.is_none_or(|o| o.id == id) {
+            return Ok((this.active.clone(), this.active_dir().to_owned()));
+        }
+        let known = this.file.entry(id).map(|a| a.dir.clone());
+        let dir = known.clone().unwrap_or_else(|| format!("accounts/{id}"));
+        // Open already: a known account, or a new one whose sign-in failed.
+        if let Some((_, store)) = this.open.iter().find(|(d, _)| *d == dir) {
+            return Ok((store.clone(), dir));
+        }
+        let store = Self::open_dir(&dir, known.is_none().then_some(identity), cx)?;
+        Ok((store, dir))
+    }
+
+    fn active_dir(&self) -> &str {
+        self.open.iter().find(|(_, s)| *s == self.active).map_or(ROOT, |(d, _)| d)
+    }
+
+    /// List the active account if a token claimed it after launch (`gh`, an
+    /// old credential entry): it would be lost from `accounts.json` else.
+    fn track_active(cx: &mut App) -> anyhow::Result<()> {
+        let this = cx.global::<Self>();
+        let entry = entry_in(this.active.read(cx).db(), this.active_dir())?;
+        let this = cx.global_mut::<Self>();
+        if let Some(entry) = entry.filter(|e| this.file.entry(e.id).is_none()) {
+            if this.file.active == 0 {
+                this.file.active = entry.id;
+            }
+            this.file.accounts.push(entry);
+        }
+        Ok(())
+    }
+
+    /// Open the account in `dir`. `claim`: a new account, whose database
+    /// gets its user before the engine starts (or a `gh` token of another
+    /// user could claim it first).
+    fn open_dir(dir: &str, claim: Option<&Identity>, cx: &mut App) -> anyhow::Result<Entity<Store>> {
+        let this = cx.global::<Self>();
+        let path = this.data_dir.join(dir);
+        if let Some(identity) = claim {
+            std::fs::create_dir_all(&path)?;
+            identity.claim(&fl_db::Db::open(&fl_db::db_path(&path))?)?;
+        }
+        let (config, offline, read_only) = (this.sync_config.clone(), this.offline, this.read_only);
+        let runtime = this.runtime.handle().clone();
+        let store = Store::open(&path, config, offline, read_only, runtime, cx)?;
+        cx.global_mut::<Self>().open.push((dir.to_owned(), store.clone()));
+        Ok(store)
+    }
+
+    /// Make `store` (an open account) the one new workspaces are built for.
+    /// The look of the app comes with it: the shared settings of the old
+    /// active account are copied to it, deleted ones included (D5).
+    pub fn activate(store: Entity<Store>, cx: &mut App) -> anyhow::Result<()> {
+        let this = cx.global::<Self>();
+        let (from, to) = (this.active.read(cx).db().clone(), store.read(cx).db().clone());
+        let values =
+            from.read(|c| SHARED_SETTINGS.iter().map(|key| layout::setting(c, key)).collect::<rusqlite::Result<Vec<_>>>())?;
+        to.write(|c| {
+            let tx = c.transaction()?;
+            for (key, value) in SHARED_SETTINGS.iter().zip(&values) {
+                match value {
+                    Some(v) => layout::set_setting(&tx, key, v)?,
+                    None => layout::delete_setting(&tx, key)?,
+                }
+            }
+            tx.commit()
+        })?;
+        let colors = to.read(fl_db::queries::repo::colors)?;
+        cx.set_global(crate::theme::RepoColors::new(colors));
+        let owner = to.read(fl_sync::sync::viewer)?;
+        let this = cx.global_mut::<Self>();
+        this.active = store;
+        if let Some(owner) = owner {
+            this.file.active = owner.id;
+        }
+        this.save()
+    }
+
+    /// Note that the user signed out of `store`'s account (or back in).
+    pub fn set_signed_out(store: &Entity<Store>, signed_out: bool, cx: &mut App) -> anyhow::Result<()> {
+        Self::track_active(cx)?;
+        let owner = store.read(cx).db().read(fl_sync::sync::viewer)?;
+        let this = cx.global_mut::<Self>();
+        let Some(entry) = owner.and_then(|o| this.file.accounts.iter_mut().find(|a| a.id == o.id)) else {
+            return Ok(());
+        };
+        entry.signed_out = signed_out;
+        this.save()
+    }
+
+    fn save(&self) -> anyhow::Result<()> {
+        if self.persist { self.file.save(&self.data_dir) } else { Ok(()) }
     }
 
     /// Tests: open another account's store, offline.
     #[cfg(test)]
-    pub fn open(data_dir: &std::path::Path, cx: &mut App) -> Entity<Store> {
+    pub fn open(data_dir: &Path, cx: &mut App) -> Entity<Store> {
         let runtime = cx.global::<Self>().runtime.handle().clone();
         let store =
             Store::open(data_dir, fl_sync::Config::test(crate::test_support::NO_GITHUB), true, false, runtime, cx).unwrap();
-        cx.global_mut::<Self>().stores.push(store.clone());
+        cx.global_mut::<Self>().open.push((data_dir.to_string_lossy().into_owned(), store.clone()));
         store
     }
 
@@ -68,4 +325,13 @@ impl Accounts {
     pub fn set_active(store: Entity<Store>, cx: &mut App) {
         cx.global_mut::<Self>().active = store;
     }
+
+    /// Tests: write `accounts.json` also in an offline run.
+    #[cfg(test)]
+    pub fn persist(cx: &mut App) {
+        cx.global_mut::<Self>().persist = true;
+    }
 }
+
+#[cfg(test)]
+mod tests;

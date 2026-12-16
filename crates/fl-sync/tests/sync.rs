@@ -1,6 +1,7 @@
 mod common;
 
 use fl_sync::sync::{FIRST_SYNC_PAGES, MAX_EXTRA_PAGES, SEARCH_MAX_HITS};
+use fl_sync::Polled;
 use fl_types::{Action, AuthPoll, Scope};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path};
@@ -475,11 +476,14 @@ async fn device_flow_signs_in_and_writes_viewer() {
 
     let code = env.engine.auth_start().await.unwrap();
     assert_eq!(code.user_code, "ABCD-1234");
-    assert!(matches!(env.engine.auth_poll().await.unwrap(), AuthPoll::Pending { interval: 10 }));
-    match env.engine.auth_poll().await.unwrap() {
-        AuthPoll::Done { login } => assert_eq!(login, "octo"),
+    assert!(matches!(env.engine.auth_poll().await.unwrap(), Polled::Waiting(AuthPoll::Pending { interval: 10 })));
+    let identity = match env.engine.auth_poll().await.unwrap() {
+        Polled::Done(identity) => identity,
         other => panic!("{other:?}"),
-    }
+    };
+    assert_eq!(identity.viewer.login, "octo");
+    assert!(!env.engine.auth_state().await.unwrap().signed_in, "nothing is stored before sign_in");
+    env.engine.sign_in(identity).await.unwrap();
     let state = env.engine.auth_state().await.unwrap();
     assert!(state.signed_in && state.client_id_configured && !state.env_override);
     assert_eq!(state.login.as_deref(), Some("octo"));
@@ -507,12 +511,15 @@ async fn a_pasted_token_signs_in_once_github_accepts_it() {
         .mount(&env.server)
         .await;
 
-    assert!(matches!(env.engine.sign_in_with_token("  ").await, Err(fl_sync::Error::Invalid(_))));
-    assert!(matches!(env.engine.sign_in_with_token("ghp_bad").await, Err(fl_sync::Error::Unauthorized)));
+    assert!(matches!(env.engine.check_token("  ").await, Err(fl_sync::Error::Invalid(_))));
+    assert!(matches!(env.engine.check_token("ghp_bad").await, Err(fl_sync::Error::Unauthorized)));
     assert!(!env.engine.auth_state().await.unwrap().signed_in);
 
     // Pasted text often has a trailing newline.
-    assert_eq!(env.engine.sign_in_with_token("ghp_good\n").await.unwrap(), "octo");
+    let identity = env.engine.check_token("ghp_good\n").await.unwrap();
+    assert_eq!(identity.viewer.login, "octo");
+    assert!(!env.engine.auth_state().await.unwrap().signed_in, "nothing is stored before sign_in");
+    env.engine.sign_in(identity).await.unwrap();
     let state = env.engine.auth_state().await.unwrap();
     assert!(state.signed_in);
     assert_eq!(state.login.as_deref(), Some("octo"));

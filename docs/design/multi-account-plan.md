@@ -196,7 +196,7 @@ One branch and PR per step. Each ends with
    - For step 3: a `Notice` (merge report, "Done all", failed approve) goes
      to the store it was made in, so after a switch no footer shows it. Show
      notices of every account in the active footer, naming the account.
-3. **Second account and switch** (D2). `accounts.json`. Sign-in's network part
+3. **Second account and switch** (D2). Done 2026-12-16. `accounts.json`. Sign-in's network part
    returns `(id, login, token)` and stores nothing; only a live dialog commits
    it, so Cancel cancels. Signing in as a second user opens `accounts/<id>/`
    and switches to it.
@@ -205,6 +205,19 @@ One branch and PR per step. Each ends with
    - Check: approve, then switch within the Undo time. The action is in A's
      queue, not in B's.
    - Check: shared settings follow the switch, deleted keys included.
+   - As built (2026-12-16): `Engine::check_token` and `Engine::auth_poll`
+     return an `fl_sync::Identity` and store nothing; `Engine::sign_in`
+     stores it. The dialog owns the check task, so a closed dialog drops it;
+     it hands the identity to `Accounts::sign_in`, which picks or opens the
+     account and resolves to the store to switch to. A new account's
+     database gets its `viewer` row before its engine starts, so a `gh`
+     token of another user cannot claim it first. `Workspace::switch_to`
+     flushes, saves the layout, then (deferred) `Accounts::activate` and
+     `Window::replace_root`. The step 1 refusal stays in the engine as a
+     guard. `signed_out` is still the settings row the engine reads;
+     `accounts.json` mirrors it for step 4. An account opened in a session
+     keeps syncing after a switch away; after a restart only the active one
+     opens (step 4).
 4. **Background accounts** (D4). Open the other signed-in accounts on a
    background thread and run their engines. The footer names an inactive
    account that was rejected or has failed actions.
