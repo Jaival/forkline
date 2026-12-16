@@ -99,7 +99,7 @@ fn confirm_queues_one_merge_per_green_pr_and_leaves_out_one_that_turned_red(cx: 
     assert_eq!(query_i64(cx, "SELECT count(*) FROM repo_merge_methods WHERE method = 'squash'"), 1);
 
     // Tests run the engine offline: send the queue once by hand.
-    let engine = cx.read(|cx| Store::global(cx).read(cx).sync().clone());
+    let engine = cx.read(|cx| crate::accounts::Accounts::active(cx).read(cx).sync().clone());
     assert_eq!(gh.0.block_on(engine.process_actions()).unwrap(), 1);
 
     // GitHub rejects it: the PR rolls back and one toast reports the batch.
@@ -127,4 +127,34 @@ fn result_text_names_the_failures() {
     assert_eq!(result_text(1, 0, None), "Merged 1 pull request.");
     assert_eq!(result_text(7, 0, None), "Merged 7 pull requests.");
     assert_eq!(result_text(7, 2, Some("not mergeable")), "Merged 5 of 7. 2 failed: not mergeable");
+}
+
+/// The result of a batch is read from the account it was queued in, also
+/// after a switch to another account.
+#[gpui_kit::test]
+fn the_report_stays_with_its_account_after_a_switch(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (handle, ws, dialog, gh) = open_dialog(cx, dir.path(), SEED);
+    wait_for(cx, "the refresh ends", |cx| cx.read(|cx| !dialog.read(cx).refreshing()));
+    click(cx, handle, "merge-batch-confirm");
+    wait_for(cx, "the merges are queued", |cx| query_i64(cx, "SELECT count(*) FROM action_queue") == 2);
+    let engine = cx.read(|cx| crate::accounts::Accounts::active(cx).read(cx).sync().clone());
+    let second = cx.update(|cx| {
+        let second = crate::accounts::Accounts::open(other.path(), cx);
+        crate::accounts::Accounts::set_active(second.clone(), cx);
+        second
+    });
+
+    // GitHub rejects both. The toast counts them; the other account has none.
+    assert_eq!(gh.0.block_on(engine.process_actions()).unwrap(), 2);
+    let footer = cx.read(|cx| ws.read(cx).footer().clone());
+    wait_for(cx, "the result toast", |cx| {
+        cx.executor().advance_clock(PROGRESS_EVERY);
+        cx.read(|cx| footer.read(cx).notice().is_some())
+    });
+    let notice = cx.read(|cx| footer.read(cx).notice().unwrap().to_string());
+    assert!(notice.starts_with("Merged 0 of 2. 2 failed: "), "{notice}");
+    let queued = cx.read(|cx| second.read(cx).db().read(|c| c.query_row("SELECT count(*) FROM action_queue", [], |r| r.get::<_, i64>(0))));
+    assert_eq!(queued.unwrap(), 0);
 }

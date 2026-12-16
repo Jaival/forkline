@@ -396,7 +396,7 @@ async fn hover_sweep(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> f64
 async fn open_views(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Vec<(&'static str, f64)> {
     let repo_id = cx
         .update(|_, cx| {
-            crate::store::Store::global(cx)
+            crate::accounts::Accounts::active(cx)
                 .read(cx)
                 .db()
                 .read(|c| c.query_row("SELECT id FROM repos ORDER BY pinned DESC, id LIMIT 1", [], |r| r.get(0)).optional())
@@ -470,7 +470,7 @@ async fn search_p95(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Opti
 async fn scroll_conversation(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Option<f64> {
     let pr: i64 = cx
         .update(|_, cx| {
-            crate::store::Store::global(cx).read(cx).db().read(|c| {
+            crate::accounts::Accounts::active(cx).read(cx).db().read(|c| {
                 c.query_row(
                     "SELECT c.issue_id FROM comments c JOIN issues i ON i.id = c.issue_id WHERE i.is_pr = 1 \
                      GROUP BY c.issue_id ORDER BY count(*) DESC, c.issue_id LIMIT 1",
@@ -531,7 +531,7 @@ async fn scroll_list(key: &str, state: &ListState, cx: &mut AsyncWindowContext) 
 async fn scroll_big_diff(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Option<f64> {
     let pr = cx
         .update(|_, cx| {
-            crate::store::Store::global(cx).read(cx).db().read(|c| {
+            crate::accounts::Accounts::active(cx).read(cx).db().read(|c| {
                 c.query_row("SELECT issue_id FROM pr_details WHERE head_ref = ?1", [BIG_DIFF_HEAD_REF], |r| r.get(0)).optional()
             })
         })

@@ -80,6 +80,7 @@ fn go_to(label: &str, view: ViewRef) -> Cmd {
 }
 
 pub struct Palette {
+    store: Entity<Store>,
     state: Entity<CommandState>,
     /// Commands in display order, by group heading. Fixed while open.
     sections: Vec<(&'static str, Vec<Cmd>)>,
@@ -95,7 +96,7 @@ impl Palette {
     /// `window` still has focus on the view that was active: the item actions
     /// listed here are the ones that view can run now.
     /// `auth`: the sign-in state; it picks "Sign in" or "Sign out".
-    pub fn new(pinned: &[RepoSummary], auth: Option<&AuthState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, pinned: &[RepoSummary], auth: Option<&AuthState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| CommandState::new(window, cx));
         let mut go = vec![
             go_to("Home", ViewRef::Home),
@@ -117,7 +118,7 @@ impl Palette {
         }
 
         // One small read, on open: the palette lives only while the user types.
-        let saved = Store::global(cx).read(cx).db().read(views::list).unwrap_or_default();
+        let saved = store.read(cx).db().read(views::list).unwrap_or_default();
         let mut saved_cmds = Vec::new();
         for view in &saved {
             let kind = match view.kind {
@@ -182,7 +183,7 @@ impl Palette {
             action("Smaller text", Some("Ctrl+-"), DecreaseFontSize),
             action("Default text size", Some("Ctrl+0"), ResetFontSize),
             action(
-                if crate::views::settings::open_home(cx) {
+                if crate::views::settings::open_home(&store, cx) {
                     "Open Home on launch: turn off"
                 } else {
                     "Open Home on launch: turn on"
@@ -201,6 +202,7 @@ impl Palette {
         state.update(cx, |state, cx| state.focus(window, cx));
 
         Self {
+            store,
             state,
             sections: vec![("Actions", items), ("Go to", go), ("Saved views", saved_cmds), ("Workspace", workspace)],
             hits: Vec::new(),
@@ -254,7 +256,7 @@ impl Palette {
             cx.notify();
             return;
         }
-        let task = Store::global(cx)
+        let task = self.store
             .read(cx)
             .read(cx, move |c| fl_search::search(c, &query, PageReq { offset: 0, limit: HIT_LIMIT }));
         cx.spawn(async move |this, cx| {

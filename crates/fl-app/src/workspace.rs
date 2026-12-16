@@ -17,12 +17,13 @@ use gpui_kit::{
 
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::merge_batch::{MergeBatch, MergeBatchEvent};
-use crate::drafts::{self, Drafts};
+use crate::drafts;
 use crate::footer::{Footer, FooterEvent};
 use crate::palette::{Palette, PaletteEvent, Run};
 use crate::recents::{RecentItem, Recents, RecentsEvent};
 use crate::{motion, rail, sidebar, titlebar, views as app_views};
 use crate::signin::{SignIn, SignInEvent};
+use crate::accounts::Accounts;
 use crate::store::{self, Store};
 use crate::theme::{ActivePalette as _, RAIL_WIDTH, SIDEBAR_WIDTH};
 use crate::view_ref::ViewRef;
@@ -80,7 +81,7 @@ pub struct OpenMergeBatch(pub Vec<fl_types::IssueId>);
 const NAV_KEY: &str = "gpui_nav";
 const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// Settings key of the sidebar state: `"closed"` shows the icon rail.
-const SIDEBAR_KEY: &str = "sidebar";
+pub(crate) const SIDEBAR_KEY: &str = "sidebar";
 /// A window below this width (px) shows the icon rail in place of the sidebar.
 const NARROW: f32 = 1000.;
 const MAX_CACHE: usize = 16;
@@ -121,15 +122,15 @@ impl CachedView {
         }
     }
 
-    fn reload_labels(&mut self, cx: &App) {
-        let (repo_name, item) = resolve_labels(&self.view_ref, cx);
+    fn reload_labels(&mut self, store: &Entity<Store>, cx: &App) {
+        let (repo_name, item) = resolve_labels(store, &self.view_ref, cx);
         self.repo_name = repo_name;
         self.item = item;
     }
 }
 
-fn resolve_labels(view_ref: &ViewRef, cx: &App) -> (Option<String>, Option<issue::TabLabel>) {
-    let db = Store::global(cx).read(cx).db();
+fn resolve_labels(store: &Entity<Store>, view_ref: &ViewRef, cx: &App) -> (Option<String>, Option<issue::TabLabel>) {
+    let db = store.read(cx).db();
     let repo_name = view_ref.repo_id().and_then(|id| db.read(|c| repo::full_name(c, id)).ok().flatten());
     let item = match *view_ref {
         ViewRef::Pr { id } | ViewRef::Issue { id } => db.read(|c| issue::tab_label(c, id)).ok().flatten(),
@@ -141,6 +142,7 @@ fn resolve_labels(view_ref: &ViewRef, cx: &App) -> (Option<String>, Option<issue
 /// Tab-free workspace navigation: one active view, an LRU view cache, back/forward
 /// history, and an MRU list for the `Ctrl+Tab` switcher.
 struct SingleNav {
+    store: Entity<Store>,
     cache: Vec<CachedView>,
     active: ViewRef,
     history: Vec<ViewRef>,
@@ -149,9 +151,9 @@ struct SingleNav {
 }
 
 impl SingleNav {
-    fn new(initial: ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Self {
-        let built = app_views::build(&initial, flat, window, cx);
-        let (repo_name, item) = resolve_labels(&initial, cx);
+    fn new(store: Entity<Store>, initial: ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Self {
+        let built = app_views::build(&store, &initial, flat, window, cx);
+        let (repo_name, item) = resolve_labels(&store, &initial, cx);
         let entry = CachedView {
             view_ref: initial.clone(),
             view: built.view,
@@ -160,6 +162,7 @@ impl SingleNav {
             item,
         };
         Self {
+            store,
             cache: vec![entry],
             active: initial.clone(),
             history: vec![initial.clone()],
@@ -172,8 +175,8 @@ impl SingleNav {
         if let Some(ix) = self.cache.iter().position(|c| &c.view_ref == view_ref) {
             return ix;
         }
-        let built = app_views::build(view_ref, flat, window, cx);
-        let (repo_name, item) = resolve_labels(view_ref, cx);
+        let built = app_views::build(&self.store, view_ref, flat, window, cx);
+        let (repo_name, item) = resolve_labels(&self.store, view_ref, cx);
         self.cache.push(CachedView {
             view_ref: view_ref.clone(),
             view: built.view,
@@ -200,7 +203,7 @@ impl SingleNav {
                 .map(|(i, _)| i);
             if let Some(i) = victim {
                 let evicted = self.cache.remove(i);
-                app_views::flush_approval(&evicted.view, cx);
+                app_views::flush(&evicted.view, cx);
             }
         }
         self.cache.iter().position(|c| &c.view_ref == view_ref).expect("just inserted")
@@ -270,12 +273,12 @@ impl SingleNav {
             // active (focused) view stays the sole entry for `new_ref`.
             if let Some(dup_ix) = self.cache.iter().position(|c| c.view_ref == new_ref) {
                 let evicted = self.cache.remove(dup_ix);
-                app_views::flush_approval(&evicted.view, cx);
+                app_views::flush(&evicted.view, cx);
             }
         }
         if let Some(entry) = self.cache.iter_mut().find(|c| c.view_ref == old) {
             entry.view_ref = new_ref.clone();
-            entry.reload_labels(cx);
+            entry.reload_labels(&self.store, cx);
         }
         if let Some(slot) = self.history.get_mut(self.history_ix) {
             *slot = new_ref.clone();
@@ -288,7 +291,13 @@ impl SingleNav {
 
     fn reload_labels(&mut self, cx: &App) {
         for entry in &mut self.cache {
-            entry.reload_labels(cx);
+            entry.reload_labels(&self.store, cx);
+        }
+    }
+
+    fn flush_all(&self, cx: &mut App) {
+        for entry in &self.cache {
+            app_views::flush(&entry.view, cx);
         }
     }
 
@@ -308,7 +317,7 @@ impl SingleNav {
         if let Some(entry) = self.cache.iter().find(|c| &c.view_ref == view_ref) {
             return entry.title();
         }
-        let (repo_name, item) = resolve_labels(view_ref, cx);
+        let (repo_name, item) = resolve_labels(&self.store, view_ref, cx);
         match item {
             Some(item) => format!("#{} {}", item.number, item.title).into(),
             None => view_ref.title_with(repo_name.as_deref()),
@@ -327,11 +336,11 @@ impl SingleNav {
     }
 
     fn recent_items(&self, cx: &App) -> Vec<RecentItem> {
-        let drafts = Drafts::global(cx).read(cx);
+        let drafts = self.store.read(cx).drafts().read(cx);
         let build = |view_ref: &ViewRef| -> RecentItem {
             let (repo_name, item) = match self.cache.iter().find(|c| &c.view_ref == view_ref) {
                 Some(entry) => (entry.repo_name.clone(), entry.item.clone()),
-                None => resolve_labels(view_ref, cx),
+                None => resolve_labels(&self.store, view_ref, cx),
             };
             let title = match &item {
                 Some(item) => format!("#{} {}", item.number, item.title).into(),
@@ -391,6 +400,8 @@ pub fn init(cx: &mut App) {
 }
 
 pub struct Workspace {
+    /// The account this window shows. Every read and write goes here.
+    store: Entity<Store>,
     nav: SingleNav,
     footer: Entity<Footer>,
     pinned: Vec<RepoSummary>,
@@ -437,10 +448,15 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The account this window shows.
+    pub fn store(&self) -> &Entity<Store> {
+        &self.store
+    }
+
     pub fn new(save_layout: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::bench::mark("workspace_new", cx);
-        let store = Store::global(cx);
-        let open_home = save_layout && crate::views::settings::open_home(cx);
+        let store = Accounts::active(cx);
+        let open_home = save_layout && crate::views::settings::open_home(&store, cx);
         let sidebar_open = !save_layout
             || store.read(cx).db().read(|c| layout::setting(c, SIDEBAR_KEY)).ok().flatten().as_deref() != Some("\"closed\"");
 
@@ -453,9 +469,10 @@ impl Workspace {
             Some(nav) => (nav.view, nav.flat),
             None => (ViewRef::Inbox, false),
         };
-        let nav = SingleNav::new(initial, flat, window, cx);
+        let nav = SingleNav::new(store.clone(), initial, flat, window, cx);
 
-        let footer = cx.new(Footer::new);
+        let footer = cx.new(|cx| Footer::new(store.clone(), cx));
+        let drafts = store.read(cx).drafts().clone();
         let subscriptions = vec![
             cx.subscribe_in(&footer, window, |this, _, ev: &FooterEvent, window, cx| match ev {
                 FooterEvent::SignIn => this.open_sign_in(window, cx),
@@ -472,16 +489,17 @@ impl Workspace {
                 }
             }),
             // Sidebar and rail show unsent draft indicators.
-            cx.observe(&Drafts::global(cx), |_, _, cx| cx.notify()),
-            store::on_change(cx, Scope::REPOS | Scope::ISSUES, Self::load_pinned),
-            store::on_change(cx, Scope::INBOX, Self::load_inbox_unread),
-            store::on_change(cx, Scope::REPOS | Scope::ISSUES | Scope::PR, |this, cx| {
+            cx.observe(&drafts, |_, _, cx| cx.notify()),
+            store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES, Self::load_pinned),
+            store::on_change(cx, &store, Scope::INBOX, Self::load_inbox_unread),
+            store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES | Scope::PR, |this, cx| {
                 this.nav.reload_labels(cx);
                 cx.notify();
             }),
         ];
 
         let mut this = Self {
+            store,
             nav,
             footer,
             pinned: Vec::new(),
@@ -526,8 +544,8 @@ impl Workspace {
     }
 
     fn on_toggle_open_home(&mut self, _: &ToggleOpenHome, _: &mut Window, cx: &mut Context<Self>) {
-        let on = !crate::views::settings::open_home(cx);
-        crate::views::settings::set_open_home(on, cx);
+        let on = !crate::views::settings::open_home(&self.store, cx);
+        crate::views::settings::set_open_home(&self.store, on, cx);
     }
 
     /// Show `view_ref`: switch the active view to it.
@@ -656,7 +674,7 @@ impl Workspace {
         }
         self.palette_return = window.focused(cx);
         let auth = self.footer.read(cx).auth().cloned();
-        let palette = cx.new(|cx| Palette::new(&self.pinned, auth.as_ref(), window, cx));
+        let palette = cx.new(|cx| Palette::new(self.store.clone(), &self.pinned, auth.as_ref(), window, cx));
         self._palette_subscription = Some(cx.subscribe_in(&palette, window, Self::on_palette_event));
         self.palette = Some(palette);
         cx.notify();
@@ -679,9 +697,12 @@ impl Workspace {
             self.close_recents(window, cx);
         }
         self.sign_in_return = window.focused(cx);
-        let dialog = cx.new(|cx| SignIn::new(auth, window, cx));
-        self._sign_in_subscription = Some(cx.subscribe_in(&dialog, window, |this, _, _: &SignInEvent, window, cx| {
+        let dialog = cx.new(|cx| SignIn::new(self.store.clone(), auth, window, cx));
+        self._sign_in_subscription = Some(cx.subscribe_in(&dialog, window, |this, _, ev: &SignInEvent, window, cx| {
             this.close_sign_in(window, cx);
+            if let SignInEvent::Done { switch: Some(store) } = ev {
+                this.switch_to(store.clone(), window, cx);
+            }
         }));
         self.sign_in = Some(dialog);
         cx.notify();
@@ -729,7 +750,7 @@ impl Workspace {
             self.close_recents(window, cx);
         }
         self.appearance_return = window.focused(cx);
-        let dialog = cx.new(|cx| Appearance::new(window, cx));
+        let dialog = cx.new(|cx| Appearance::new(self.store.clone(), window, cx));
         self._appearance_subscription =
             Some(cx.subscribe_in(&dialog, window, |this, _, _: &AppearanceEvent, window, cx| {
                 this.appearance = None;
@@ -761,7 +782,7 @@ impl Workspace {
         cx.set_global(fonts);
         gpui_kit::component::Theme::update(cx, |t| crate::fonts::write_kit(&fonts, t));
         window.refresh();
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         let value = size.to_string();
         cx.background_spawn(async move {
             let _ = db.write(|c| layout::set_setting(c, "font_size", &value));
@@ -790,7 +811,7 @@ impl Workspace {
             self.close_recents(window, cx);
         }
         self.merge_batch_return = window.focused(cx);
-        let dialog = cx.new(|cx| MergeBatch::new(ids, window, cx));
+        let dialog = cx.new(|cx| MergeBatch::new(self.store.clone(), ids, window, cx));
         self._merge_batch_subscription =
             Some(cx.subscribe_in(&dialog, window, |this, _, _: &MergeBatchEvent, window, cx| {
                 this.merge_batch = None;
@@ -812,7 +833,9 @@ impl Workspace {
     }
 
     fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sign_in = None;
+        if let Some(dialog) = self.sign_in.take() {
+            dialog.update(cx, |dialog, _| dialog.cancel());
+        }
         self._sign_in_subscription = None;
         match self.sign_in_return.take() {
             Some(focus) => window.focus(&focus, cx),
@@ -851,11 +874,12 @@ impl Workspace {
                 crate::views::set_filter(&content, &view.query, window, cx);
             }
             Run::DeleteView(id) => {
-                let (id, db) = (*id, Store::global(cx).read(cx).db().clone());
+                let (id, store) = (*id, self.store.clone());
+                let db = store.read(cx).db().clone();
                 let task = cx.background_spawn(async move { db.write(|c| views::delete(c, id)) });
                 cx.spawn(async move |_, cx| {
                     if task.await.is_ok() {
-                        cx.update(|cx| Store::emit_changed(Scope::VIEWS, cx));
+                        cx.update(|cx| Store::emit_changed(&store, Scope::VIEWS, cx));
                     }
                 })
                 .detach();
@@ -880,7 +904,7 @@ impl Workspace {
         crate::theme::apply(mode, Some(window), cx);
         window.refresh();
         let value = choices.settings().into_iter().find(|(key, _)| *key == "theme").and_then(|(_, v)| v);
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         cx.background_spawn(async move {
             let _ = db.write(|c| match &value {
                 Some(v) => layout::set_setting(c, "theme", v),
@@ -915,7 +939,7 @@ impl Workspace {
             return;
         }
         let open = self.sidebar_open;
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         cx.background_spawn(async move {
             let _ = db.write(|c| {
                 if open { layout::delete_setting(c, SIDEBAR_KEY) } else { layout::set_setting(c, SIDEBAR_KEY, "\"closed\"") }
@@ -992,7 +1016,7 @@ impl Workspace {
     }
 
     fn load_pinned(&mut self, cx: &mut Context<Self>) {
-        let task = Store::global(cx).read(cx).read(cx, repo::pinned);
+        let task = self.store.read(cx).read(cx, repo::pinned);
         cx.spawn(async move |this, cx| {
             if let Ok(pinned) = task.await {
                 let _ = this.update(cx, |this, cx| {
@@ -1005,7 +1029,7 @@ impl Workspace {
     }
 
     fn load_inbox_unread(&mut self, cx: &mut Context<Self>) {
-        let task = Store::global(cx).read(cx).read(cx, inbox::unread_count);
+        let task = self.store.read(cx).read(cx, inbox::unread_count);
         cx.spawn(async move |this, cx| {
             if let Ok(count) = task.await {
                 let _ = this.update(cx, |this, cx| {
@@ -1017,18 +1041,50 @@ impl Workspace {
         .detach();
     }
 
+    /// Show another open account in this window: send what waits for its
+    /// Undo, save the active view, then build a new workspace for `store`.
+    pub(crate) fn switch_to(&mut self, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) {
+        if store == self.store {
+            return;
+        }
+        self.nav.flush_all(cx);
+        self.save_layout_now(cx);
+        let (old, save_layout) = (self.store.clone(), self.save_layout);
+        // Not inside this workspace's update: the new one replaces it.
+        window.defer(cx, move |window, cx| {
+            if let Err(e) = Accounts::activate(store, cx) {
+                Store::notice(&old, format!("Cannot switch accounts: {e:#}"), cx);
+                return;
+            }
+            window.replace_root(cx, |window, cx| {
+                let ws = cx.new(|cx| Workspace::new(save_layout, window, cx));
+                gpui_kit::component::Root::new(ws, window, cx)
+            });
+        });
+    }
+
+    fn save_layout_now(&mut self, cx: &mut Context<Self>) {
+        if !self.save_layout {
+            return;
+        }
+        self._save_task = None;
+        if let Ok(json) = serde_json::to_string(&self.nav.dump(cx)) {
+            let _ = self.store.read(cx).db().write(|c| layout::set_setting(c, NAV_KEY, &json));
+        }
+    }
+
     /// Save the active view a moment after the last change.
     fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.save_layout {
             return;
         }
+        let db = self.store.read(cx).db().clone();
         self._save_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             let json = cx.update(|_, cx| {
                 this.read_with(cx, |this, cx| serde_json::to_string(&this.nav.dump(cx)).ok()).ok().flatten()
             });
             let Ok(Some(json)) = json else { return };
-            let Ok(db) = cx.update(|_, cx| Store::global(cx).read(cx).db().clone()) else { return };
             cx.background_executor()
                 .spawn(async move {
                     let _ = db.write(|c| layout::set_setting(c, NAV_KEY, &json));
@@ -1044,7 +1100,7 @@ fn warn_on_quit(window: &mut Window, cx: &App) {
     let prompting = Rc::new(Cell::new(false));
     let confirmed = Rc::new(Cell::new(false));
     window.on_window_should_close(cx, move |window, cx| {
-        let (prs, n) = Drafts::global(cx).read(cx).totals();
+        let (prs, n) = Accounts::draft_totals(cx);
         if n == 0 || confirmed.get() {
             return true;
         }
@@ -1073,7 +1129,7 @@ impl Render for Workspace {
         let active = self.nav.active.clone();
         let titlebar_nav = self.nav.nav_state(cx);
         cx.set_global(NavContext { back_label: titlebar_nav.back_label.clone() });
-        let draft_prs = Drafts::global(cx).read(cx).prs();
+        let draft_prs = self.store.read(cx).drafts().read(cx).prs();
         let login = self
             .footer
             .read(cx)
@@ -1479,7 +1535,7 @@ mod tests {
         resize(cx, 900.);
         assert_eq!(nav(cx), px(RAIL_WIDTH), "the next resize ends it");
         cx.run_until_parked();
-        let saved = cx.read(|cx| Store::global(cx).read(cx).db().read(|c| layout::setting(c, SIDEBAR_KEY)).unwrap());
+        let saved = cx.read(|cx| Accounts::active(cx).read(cx).db().read(|c| layout::setting(c, SIDEBAR_KEY)).unwrap());
         assert_eq!(saved, None, "Ctrl+B in a narrow window saves nothing");
         resize(cx, 1000.);
         assert_eq!(nav(cx), px(SIDEBAR_WIDTH));
@@ -1621,7 +1677,7 @@ mod tests {
             })
             .unwrap();
         cx.update(|cx| {
-            let db = Store::global(cx).read(cx).db().clone();
+            let db = Accounts::active(cx).read(cx).db().clone();
             db.write(|c| layout::set_setting(c, NAV_KEY, &json)).unwrap();
             let (handle2, ws2) =
                 gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Workspace::new(true, window, cx)))
@@ -1654,7 +1710,8 @@ mod tests {
                 ws.open(ViewRef::Pr { id: 7 }, window, cx);
                 ws.open(ViewRef::Inbox, window, cx);
             });
-            Drafts::global(cx).update(cx, |drafts, cx| {
+            let drafts = ws.read(cx).store().read(cx).drafts().clone();
+            drafts.update(cx, |drafts, cx| {
                 drafts.push(
                     7,
                     fl_types::DraftReviewComment {

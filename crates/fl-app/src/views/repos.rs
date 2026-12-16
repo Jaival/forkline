@@ -28,6 +28,7 @@ use crate::theme::{TextScale as _, scaled};
 const ROW_HEIGHT: f32 = 48.;
 
 pub struct ReposView {
+    store: Entity<Store>,
     starred: bool,
     rows: Rows<RepoRow>,
     filter: String,
@@ -42,14 +43,13 @@ fn fetch(starred: bool, query: String) -> Fetch<RepoRow> {
 }
 
 /// Pin or unpin a repo, then tell the views. Pinning starts its deep sync.
-pub(super) fn set_pinned(repo_id: i64, pinned: bool, cx: &mut App) {
-    let store = Store::global(cx).read(cx);
-    let db = store.db().clone();
-    let sync = store.sync().clone();
+pub(super) fn set_pinned(store: &Entity<Store>, repo_id: i64, pinned: bool, cx: &mut App) {
+    let store = store.clone();
+    let (db, sync) = (store.read(cx).db().clone(), store.read(cx).sync().clone());
     let task = cx.background_spawn(async move { db.write(|c| repo::set_pinned(c, repo_id, pinned)) });
     cx.spawn(async move |cx| {
         if let Ok(true) = task.await {
-            cx.update(|cx| Store::emit_changed(Scope::REPOS, cx));
+            cx.update(|cx| Store::emit_changed(&store, Scope::REPOS, cx));
             if pinned {
                 sync.wake();
             }
@@ -60,14 +60,13 @@ pub(super) fn set_pinned(repo_id: i64, pinned: bool, cx: &mut App) {
 
 /// Pick a pinned repo's sync scope (`true` = only items that involve the
 /// viewer), then sync it again.
-pub(super) fn set_sync_mine(repo_id: i64, mine: bool, cx: &mut App) {
-    let store = Store::global(cx).read(cx);
-    let db = store.db().clone();
-    let sync = store.sync().clone();
+pub(super) fn set_sync_mine(store: &Entity<Store>, repo_id: i64, mine: bool, cx: &mut App) {
+    let store = store.clone();
+    let (db, sync) = (store.read(cx).db().clone(), store.read(cx).sync().clone());
     let task = cx.background_spawn(async move { db.write(|c| repo::set_sync_mine(c, repo_id, mine)) });
     cx.spawn(async move |cx| {
         if task.await.is_ok() {
-            cx.update(|cx| Store::emit_changed(Scope::REPOS, cx));
+            cx.update(|cx| Store::emit_changed(&store, Scope::REPOS, cx));
             sync.wake();
         }
     })
@@ -75,18 +74,18 @@ pub(super) fn set_sync_mine(repo_id: i64, mine: bool, cx: &mut App) {
 }
 
 impl ReposView {
-    pub fn build(starred: bool, window: &mut Window, cx: &mut App) -> Built {
-        let view = cx.new(|cx| Self::new(starred, window, cx));
+    pub fn build(store: Entity<Store>, starred: bool, window: &mut Window, cx: &mut App) -> Built {
+        let view = cx.new(|cx| Self::new(store, starred, window, cx));
         let focus = view.read(cx).focus.clone();
         Built { view: view.into(), focus }
     }
 
-    fn new(starred: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut rows = Rows::new(fetch(starred, String::new()), PAGE_MAX, |a: &RepoRow, b| a.id == b.id);
+    fn new(store: Entity<Store>, starred: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut rows = Rows::new(store.clone(), fetch(starred, String::new()), PAGE_MAX, |a: &RepoRow, b| a.id == b.id);
         rows.load_now(cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name"));
         let subscriptions = vec![
-            store::on_change(cx, Scope::REPOS | Scope::ISSUES, |this: &mut Self, cx| this.rows.reload(cx)),
+            store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES, |this: &mut Self, cx| this.rows.reload(cx)),
             cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     this.filter = input.read(cx).value().trim().to_owned();
@@ -96,7 +95,7 @@ impl ReposView {
                 _ => {}
             }),
         ];
-        Self { starred, rows, filter: String::new(), input, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        Self { store, starred, rows, filter: String::new(), input, focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     fn focus_filter(&mut self, _: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
@@ -116,11 +115,12 @@ impl ReposView {
 
     fn toggle_pin(&mut self, _: &TogglePin, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.selected_row() {
-            set_pinned(row.id, !row.pinned, cx);
+            set_pinned(&self.store, row.id, !row.pinned, cx);
         }
     }
 
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.clone();
         let theme = *cx.palette();
         let r = &self.rows.items[ix];
         let (id, pinned) = (r.id, r.pinned);
@@ -173,7 +173,7 @@ impl ReposView {
                     .xsmall()
                     .w(px(52.))
                     .label(if pinned { "Unpin" } else { "Pin" })
-                    .on_click(move |_, _, cx| set_pinned(id, !pinned, cx)),
+                    .on_click(move |_, _, cx| set_pinned(&store, id, !pinned, cx)),
             )
             .into_any_element()
     }

@@ -8,7 +8,6 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::SignIn;
-use crate::store::Store;
 use crate::test_support::{NO_GITHUB, open_seeded, open_with, press, type_text, wait_for};
 use crate::workspace::{OpenSignIn, Workspace};
 
@@ -139,7 +138,7 @@ fn a_rejected_token_reopens_the_dialog(cx: &mut TestAppContext) {
     wait_for(cx, "signed in", |cx| signed_in_as(cx, &ws).is_some());
     assert!(dialog(cx, &ws).is_none());
     // What the engine does on a 401: drop the token and emit `sync`.
-    cx.update(|cx| Store::global(cx).read(cx).sync().set_test_token(None));
+    cx.update(|cx| crate::accounts::Accounts::active(cx).read(cx).sync().set_test_token(None));
     crate::test_support::write(cx, "", Scope::SYNC);
     wait_for(cx, "the dialog reopens", |cx| dialog(cx, &ws).is_some());
 }
@@ -171,4 +170,29 @@ fn the_device_flow_shows_the_code_then_signs_in(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     wait_for(cx, "the dialog closes", |cx| dialog(cx, &ws).is_none());
     wait_for(cx, "signed in", |cx| signed_in_as(cx, &ws).as_deref() == Some("octo"));
+}
+
+/// Nothing is stored before GitHub answers, and a dialog closed by then
+/// stores nothing at all.
+#[gpui_kit::test]
+fn cancel_while_github_checks_the_token_stores_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 42, "login": "octo" })).set_delay(Duration::from_millis(300)));
+    let (_rt, server) = github(vec![slow]);
+    let (handle, ws) = signed_out(cx, dir.path(), &server.uri());
+    // With motion on, the closed dialog lives on while it fades out.
+    cx.update(|cx| cx.set_reduce_motion(false));
+    type_text(cx, handle, "ghp_good");
+    press(cx, handle, "enter");
+    click(cx, handle, "signin-close");
+    assert!(dialog(cx, &ws).is_none());
+    // GitHub's answer arrives after the dialog closed.
+    let wait = std::time::Instant::now();
+    wait_for(cx, "GitHub answered", |_| wait.elapsed() > Duration::from_millis(600));
+    let store = cx.read(|cx| ws.read(cx).store().clone());
+    let viewer = cx.read(|cx| store.read(cx).db().read(fl_sync::sync::viewer).unwrap());
+    assert_eq!(viewer, None);
+    assert_eq!(cx.read(|cx| store.read(cx).sync().token()), None);
 }

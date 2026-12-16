@@ -22,7 +22,7 @@ fn start(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>, tempfi
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let db = crate::store::Store::global(cx).read(cx).db().clone();
+        let db = crate::accounts::Accounts::active(cx).read(cx).db().clone();
         db.write(|c| fl_search::index_issue(c, 1)).unwrap();
     })
     .unwrap();
@@ -170,7 +170,7 @@ fn saved_view_opens_its_list(cx: &mut TestAppContext) {
         })
         .unwrap();
     let query: String = cx.update(|cx| {
-        crate::store::Store::global(cx).read(cx).db().read(fl_db::queries::views::list).unwrap()[0].query.clone()
+        crate::accounts::Accounts::active(cx).read(cx).db().read(fl_db::queries::views::list).unwrap()[0].query.clone()
     });
     assert_eq!(filter, Some(query));
 }
@@ -183,7 +183,7 @@ fn delete_view_removes_the_row(cx: &mut TestAppContext) {
     press(cx, handle, "enter");
     cx.run_until_parked();
     let left = cx.update(|cx| {
-        crate::store::Store::global(cx).read(cx).db().read(fl_db::queries::views::list).unwrap()
+        crate::accounts::Accounts::active(cx).read(cx).db().read(fl_db::queries::views::list).unwrap()
     });
     assert!(left.is_empty());
     press(cx, handle, "ctrl-k");

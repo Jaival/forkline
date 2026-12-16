@@ -100,7 +100,7 @@ pub fn render(
     });
     let colours: Vec<(String, i64)> = pinned.iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect();
     let pinned_heading = heading("Pinned").when(!colours.is_empty(), |h| {
-        h.child(icon_button("nav-pinned-colours", IconName::Palette, "Repository colours").dropdown_menu(rail::colour_menu(colours)))
+        h.child(icon_button("nav-pinned-colours", IconName::Palette, "Repository colours").dropdown_menu(rail::colour_menu(ws.clone(), colours)))
     });
 
     let account = login.map(|login| {

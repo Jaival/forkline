@@ -81,6 +81,7 @@ enum Tab {
 }
 
 pub struct Appearance {
+    store: Entity<Store>,
     /// The choices when the dialog opened; Cancel puts them back.
     original: Choices,
     original_fonts: Fonts,
@@ -99,7 +100,7 @@ pub struct Appearance {
 }
 
 impl Appearance {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let choices = cx.try_global::<Choices>().copied().unwrap_or_default();
         let hue = cx.new(|_| SliderState::new().min(0.).max(359.).step(1.).default_value(choices.accent.hue as f32));
         let subscription = cx.subscribe_in(&hue, window, |this, _, ev: &SliderEvent, window, cx| {
@@ -114,6 +115,7 @@ impl Appearance {
         let fonts = cx.try_global::<Fonts>().copied().unwrap_or_default();
         let icons = ListIcons::get(cx);
         Self {
+            store,
             original: choices,
             original_fonts: fonts,
             original_icons: icons,
@@ -220,7 +222,7 @@ impl Appearance {
         window.refresh();
         let mut rows = self.choices.settings().to_vec();
         rows.extend(self.fonts.settings().into_iter().chain([self.icons.setting()]).map(|(key, value)| (key, Some(value))));
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         cx.background_spawn(async move {
             let _ = db.write(|c| {
                 for (key, value) in &rows {

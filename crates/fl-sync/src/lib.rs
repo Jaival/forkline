@@ -15,7 +15,7 @@ pub mod github;
 pub mod queue;
 pub mod sync;
 
-pub use engine::{Config, Engine};
+pub use engine::{Config, Engine, Identity, Polled};
 
 use fl_types::CmdError;
 

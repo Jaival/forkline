@@ -15,7 +15,7 @@ use fl_types::{Page, PageReq};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _,
     ScrollStrategy, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
     Window, div, px, uniform_list,
@@ -37,6 +37,8 @@ pub(super) const LOAD_AHEAD: usize = 20;
 pub type Fetch<T> = Arc<dyn Fn(&Connection, PageReq) -> rusqlite::Result<Page<T>> + Send + Sync>;
 
 pub struct Rows<T> {
+    /// The account the rows come from.
+    store: Entity<Store>,
     pub items: Vec<T>,
     next: Option<u32>,
     /// Index into `items`. Nothing is selected until the first move.
@@ -106,8 +108,9 @@ macro_rules! rows_field {
 pub(crate) use rows_field;
 
 impl<T: Send + 'static> Rows<T> {
-    pub fn new(fetch: Fetch<T>, page_size: u32, same: fn(&T, &T) -> bool) -> Self {
+    pub fn new(store: Entity<Store>, fetch: Fetch<T>, page_size: u32, same: fn(&T, &T) -> bool) -> Self {
         Self {
+            store,
             items: Vec::new(),
             next: None,
             selected: None,
@@ -136,7 +139,7 @@ impl<T: Send + 'static> Rows<T> {
         extra: impl FnOnce(&Connection) -> rusqlite::Result<X>,
     ) -> Option<X> {
         let req = PageReq { offset: 0, limit: self.page_size };
-        let read = Store::global(cx).read(cx).db().read(|c| Ok(((self.fetch)(c, req)?, extra(c)?)));
+        let read = self.store.read(cx).db().read(|c| Ok(((self.fetch)(c, req)?, extra(c)?)));
         self.loaded = true;
         self.failed = read.is_err();
         let (page, extra) = read.ok()?;
@@ -243,7 +246,7 @@ impl<T: Send + 'static> Rows<T> {
         self.loading = true;
         let pages = if pages == 0 { self.items.len().div_ceil(self.page_size as usize).max(1) } else { pages };
         let (fetch, page_size, generation) = (self.fetch.clone(), self.page_size, self.generation);
-        let task = Store::global(cx).read(cx).read(cx, move |c| {
+        let task = self.store.read(cx).read(cx, move |c| {
             let mut items = Vec::new();
             let mut next = Some(0);
             for _ in 0..pages {
@@ -294,7 +297,7 @@ impl<T: Send + 'static> Rows<T> {
         }
         self.loading = true;
         let (fetch, limit, generation) = (self.fetch.clone(), self.page_size, self.generation);
-        let task = Store::global(cx).read(cx).read(cx, move |c| fetch(c, PageReq { offset, limit }));
+        let task = self.store.read(cx).read(cx, move |c| fetch(c, PageReq { offset, limit }));
         cx.spawn(async move |this, cx| {
             let page = task.await;
             let _ = this.update(cx, |v, cx| {

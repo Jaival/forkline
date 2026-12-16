@@ -18,7 +18,9 @@ pub use reading::{
 };
 
 use fl_types::{QueueKind, QueueQuery};
-use gpui_kit::{AnyView, App, FocusHandle, KeyBinding, Window, actions};
+use gpui_kit::{AnyView, App, Entity, FocusHandle, KeyBinding, Window, actions};
+
+use crate::store::Store;
 
 use crate::theme::ActivePalette as _;
 use crate::view_ref::ViewRef;
@@ -108,14 +110,20 @@ pub fn flat_of(view: &AnyView, cx: &App) -> Option<bool> {
     Some(list.read(cx).queue.read(cx).flat())
 }
 
-/// Immediately send any waiting undo-approval on `view` before dropping it.
-pub fn flush_approval(view: &AnyView, cx: &mut App) {
-    if let Ok(reading) = view.clone().downcast::<reading::ReadingPane>() {
-        reading.update(cx, |pane, cx| pane.flush_approval(cx));
-    } else if let Ok(list) = view.clone().downcast::<list_view::ListView>() {
-        let reading = list.read(cx).reading.clone();
-        reading.update(cx, |pane, cx| pane.flush_approval(cx));
-    }
+/// Send what `view` holds back for its Undo (an approve, a "Done all") now:
+/// the view is about to be evicted or the workspace is switching accounts.
+pub fn flush(view: &AnyView, cx: &mut App) {
+    let reading = if let Ok(list) = view.clone().downcast::<list_view::ListView>() {
+        let list = list.read(cx);
+        let (queue, reading) = (list.queue.clone(), list.reading.clone());
+        queue.update(cx, |queue, cx| queue.flush_done(cx));
+        reading
+    } else if let Ok(reading) = view.clone().downcast::<reading::ReadingPane>() {
+        reading
+    } else {
+        return;
+    };
+    reading.update(cx, |reading, cx| reading.send_approval_now(cx));
 }
 
 /// Whether `view` currently has an open reply composer whose text should not be
@@ -131,9 +139,10 @@ pub fn has_open_reply(view: &AnyView, cx: &App) -> bool {
 }
 
 /// Build the view for one tab. `flat` applies to queue lists only.
-pub fn build(view_ref: &ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Built {
+pub fn build(store: &Entity<Store>, view_ref: &ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Built {
+    let store = store.clone();
     let mut list = |kind, repo_id| {
-        list_view::ListView::build(QueueQuery { kind, repo_id, flat }, view_ref.title(), window, cx)
+        list_view::ListView::build(store.clone(), QueueQuery { kind, repo_id, flat }, view_ref.title(), window, cx)
     };
     match view_ref {
         ViewRef::Inbox => list(QueueKind::Inbox, None),
@@ -141,14 +150,14 @@ pub fn build(view_ref: &ViewRef, flat: bool, window: &mut Window, cx: &mut App) 
         ViewRef::Pulls { repo_id } => list(QueueKind::Pulls, *repo_id),
         ViewRef::Issues { repo_id } => list(QueueKind::Issues, *repo_id),
         ViewRef::Reviews => list(QueueKind::Reviews, None),
-        ViewRef::Issue { id } => reading::ReadingPane::build(*id, false, cx),
-        ViewRef::Pr { id } => reading::ReadingPane::build(*id, true, cx),
-        ViewRef::Repos => repos::ReposView::build(false, window, cx),
-        ViewRef::Starred => repos::ReposView::build(true, window, cx),
-        ViewRef::Explore => explore::ExploreView::build(window, cx),
-        ViewRef::Repo { repo_id } => repo::RepoView::build(*repo_id, window, cx),
-        ViewRef::Search { q } => search::SearchView::build(q, window, cx),
-        ViewRef::Settings => settings::SettingsView::build(cx),
+        ViewRef::Issue { id } => reading::ReadingPane::build(store.clone(), *id, false, cx),
+        ViewRef::Pr { id } => reading::ReadingPane::build(store.clone(), *id, true, cx),
+        ViewRef::Repos => repos::ReposView::build(store.clone(), false, window, cx),
+        ViewRef::Starred => repos::ReposView::build(store.clone(), true, window, cx),
+        ViewRef::Explore => explore::ExploreView::build(store.clone(), window, cx),
+        ViewRef::Repo { repo_id } => repo::RepoView::build(store.clone(), *repo_id, window, cx),
+        ViewRef::Search { q } => search::SearchView::build(store.clone(), q, window, cx),
+        ViewRef::Settings => settings::SettingsView::build(store.clone(), cx),
     }
 }
 

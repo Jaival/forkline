@@ -201,10 +201,10 @@ pub async fn start(gh: &Github, client_id: &str) -> Result<(DeviceCode, Device)>
     Ok((code, device))
 }
 
-/// Step 2: one poll. On `Done` the token is returned with the poll result.
-pub async fn poll(gh: &Github, client_id: &str, device: &mut Device) -> Result<(AuthPoll, Option<String>)> {
+/// Step 2: one poll. `Ok(token)` once the user approved, else the state.
+pub async fn poll(gh: &Github, client_id: &str, device: &mut Device) -> Result<std::result::Result<String, AuthPoll>> {
     if crate::now() >= device.expires_at {
-        return Ok((AuthPoll::Expired, None));
+        return Ok(Err(AuthPoll::Expired));
     }
     let v = gh
         .oauth(
@@ -217,8 +217,7 @@ pub async fn poll(gh: &Github, client_id: &str, device: &mut Device) -> Result<(
         )
         .await?;
     if let Some(token) = v["access_token"].as_str().filter(|t| !t.is_empty()) {
-        // The login is filled in by the caller after it reads `/user`.
-        return Ok((AuthPoll::Done { login: String::new() }, Some(token.to_owned())));
+        return Ok(Ok(token.to_owned()));
     }
     let poll = match v["error"].as_str().unwrap_or("") {
         "authorization_pending" => AuthPoll::Pending { interval: device.interval },
@@ -233,5 +232,5 @@ pub async fn poll(gh: &Github, client_id: &str, device: &mut Device) -> Result<(
             return Err(Error::Api { status: 400, message: msg.to_owned() });
         }
     };
-    Ok((poll, None))
+    Ok(Err(poll))
 }

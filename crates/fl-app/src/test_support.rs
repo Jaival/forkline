@@ -6,7 +6,7 @@ use gpui_kit::test::TestWindowExt as _;
 
 use fl_types::Scope;
 
-use crate::store::Store;
+use crate::accounts::Accounts;
 use crate::workspace::Workspace;
 use crate::{signin, views, workspace};
 
@@ -50,9 +50,8 @@ pub fn open_with(
         signin::init(cx);
         crate::appearance::init(cx);
         crate::merge_batch::init(cx);
-        crate::drafts::Drafts::init(cx);
-        Store::init(dir, fl_sync::Config::test(api), true, false, cx).unwrap();
-        let store = Store::global(cx);
+        Accounts::init(&dir, fl_sync::Config::test(api), true, false, cx).unwrap();
+        let store = Accounts::active(cx);
         store.read(cx).sync().set_test_token(token);
         store.read(cx).db().write(|c| c.execute_batch(&format!("INSERT INTO settings(key, value_json) VALUES ('open_home', 'false'); {sql}"))).unwrap();
         let options = WindowOptions {
@@ -171,15 +170,15 @@ pub fn tabs(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
 /// Run `sql` on the test database and tell the views `scopes` changed.
 pub fn write(cx: &mut TestAppContext, sql: &str, scopes: Scope) {
     cx.update(|cx| {
-        Store::global(cx).read(cx).db().write(|c| c.execute_batch(sql)).unwrap();
-        Store::emit_changed(scopes, cx);
+        Accounts::active(cx).read(cx).db().write(|c| c.execute_batch(sql)).unwrap();
+        crate::store::Store::emit_changed(&Accounts::active(cx), scopes, cx);
     });
     cx.run_until_parked();
 }
 
 /// One integer from the test database.
 pub fn query_i64(cx: &mut TestAppContext, sql: &str) -> i64 {
-    cx.read(|cx| Store::global(cx).read(cx).db().read(|c| c.query_row(sql, [], |r| r.get(0))).unwrap())
+    cx.read(|cx| Accounts::active(cx).read(cx).db().read(|c| c.query_row(sql, [], |r| r.get(0))).unwrap())
 }
 
 /// Run `f` in a test app whose text system is the real one, so layout uses
@@ -202,4 +201,12 @@ pub fn with_real_text(name: &'static str, f: impl FnOnce(&mut TestAppContext) + 
             cx.run_until_parked();
         }),
     );
+}
+
+/// The workspace the window shows now (a switch replaces it).
+pub fn shown_workspace(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Entity<Workspace> {
+    cx.update_window(handle, |_, window, cx| {
+        gpui_kit::component::Root::read(window, cx).view().clone().downcast::<Workspace>().unwrap()
+    })
+    .unwrap()
 }

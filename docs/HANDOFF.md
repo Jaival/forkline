@@ -58,13 +58,16 @@ All on `main`.
 The multi-account phase: `docs/design/multi-account-plan.md` (agreed
 2026-12-14). It needs no SQL migration.
 
-1. Step 1, a token bound to its user: branch `multi-step1-token-identity`,
-   not merged. `Engine::verified_token` asks GitHub once per launch whose
-   token it is; nothing syncs or sends before it matches `viewer`. It fixes
-   two bugs: queued actions could go out as another user, and sign-out did
-   not hold when `gh` had a token. Not tried against real GitHub yet, and not
-   benched (the bench is offline).
-2. Step 2, one `Store` per account.
+1. Step 1, a token bound to its user: merged (PR #35). `Engine::verified_token`
+   asks GitHub once per launch whose token it is; nothing syncs or sends
+   before it matches `viewer`. Tried on real GitHub 2026-12-15: the token
+   moved to `github:<id>` and sync ran.
+2. Step 2, one `Store` per account: PR #36. No visible change; see the
+   plan's "As built" note.
+3. Step 3, second account and switch: branch `multi-step3-switch`, on top of
+   step 2. No menu yet (step 5): a sign-in as another user is the only way
+   to add or switch. See the plan's "As built" note.
+4. Step 4, background accounts: next.
 
 ## Open decisions
 

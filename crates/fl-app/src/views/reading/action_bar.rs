@@ -22,14 +22,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
+    Window, actions, div, px,
 };
 use rusqlite::Connection;
 
 use super::pickers::{EditAssignees, EditLabels};
 use super::{Detail, PaneTab, ReadingPane};
-use crate::drafts::Drafts;
 use crate::motion::hover_bg;
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, TextScale as _, scaled};
@@ -62,6 +62,8 @@ pub(super) enum MergeState {
 
 /// An approve that waits for Undo, with the inline drafts it took.
 pub(super) struct Approval {
+    /// The account it was made in, also after a switch to another one.
+    store: Entity<Store>,
     pr_id: IssueId,
     /// `owner/name#number`, for an error that comes after the item left.
     name: String,
@@ -81,8 +83,8 @@ impl Approval {
 
     /// The queue refused it: the drafts go back and the footer says so.
     fn failed(self, error: &str, cx: &mut App) {
-        Drafts::global(cx).update(cx, |d, cx| d.restore(self.pr_id, self.comments, cx));
-        Store::notice(format!("Approve of {} not sent: {error}", self.name), cx);
+        self.store.read(cx).drafts().clone().update(cx, |d, cx| d.restore(self.pr_id, self.comments, cx));
+        Store::notice(&self.store, format!("Approve of {} not sent: {error}", self.name), cx);
     }
 }
 
@@ -106,9 +108,10 @@ impl ReadingPane {
         let (pr_id, name) = (row.id, format!("{}#{}", row.repo, row.number));
         self.notice = None;
         self.approval = Some(Approval {
+            store: self.store.clone(),
             pr_id,
             name,
-            comments: Drafts::global(cx).update(cx, |d, cx| d.take(pr_id, cx)),
+            comments: self.store.read(cx).drafts().clone().update(cx, |d, cx| d.take(pr_id, cx)),
             _timer: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(UNDO_DONE).await;
                 let _ = this.update(cx, |this, cx| this.send_approval(cx));
@@ -119,8 +122,8 @@ impl ReadingPane {
 
     /// Take back an approve that still waits: nothing was sent.
     fn undo_approval(&mut self, cx: &mut Context<Self>) {
-        let Some(Approval { pr_id, comments, .. }) = self.approval.take() else { return };
-        Drafts::global(cx).update(cx, |d, cx| d.restore(pr_id, comments, cx));
+        let Some(Approval { store, pr_id, comments, .. }) = self.approval.take() else { return };
+        store.read(cx).drafts().clone().update(cx, |d, cx| d.restore(pr_id, comments, cx));
         cx.notify();
     }
 
@@ -128,7 +131,7 @@ impl ReadingPane {
     pub(super) fn send_approval(&mut self, cx: &mut Context<Self>) {
         let Some(approval) = self.approval.take() else { return };
         cx.notify();
-        let store = Store::global(cx).read(cx);
+        let store = approval.store.read(cx);
         let (engine, action) = (store.sync().clone(), approval.action());
         let task = store.run(cx, async move { engine.enqueue(action).await });
         // Not bound to the pane: it may show another item, or be gone.
@@ -145,9 +148,9 @@ impl ReadingPane {
 
     /// The same, in the queue before this returns: the app may exit, or an
     /// action follows that must come after the approve.
-    pub(super) fn send_approval_now(&mut self, cx: &mut App) {
+    pub(crate) fn send_approval_now(&mut self, cx: &mut App) {
         let Some(approval) = self.approval.take() else { return };
-        let store = Store::global(cx).read(cx);
+        let store = approval.store.read(cx);
         if let Err(e) = store.run_now(store.sync().enqueue(approval.action())) {
             approval.failed(&e.to_string(), cx);
         }
@@ -156,17 +159,17 @@ impl ReadingPane {
     /// Inline comments drafted for the PR on show, waiting for the review.
     pub(super) fn draft_count(&self, cx: &gpui_kit::App) -> usize {
         let Some(pr) = self.detail.as_ref().and_then(Detail::pr) else { return 0 };
-        Drafts::global(cx).read(cx).count(pr.row.id)
+        self.store.read(cx).drafts().read(cx).count(pr.row.id)
     }
 
     /// Send a review with the PR's drafts. The drafts leave the store; a
-    /// rejected review puts them back.
-    fn submit_review(&mut self, pr_id: i64, event: ReviewEvent, body_md: String, cx: &mut Context<Self>) {
+    /// rejected review puts them back, also when the pane is gone.
+    pub(super) fn submit_review(&mut self, pr_id: i64, event: ReviewEvent, body_md: String, cx: &mut Context<Self>) {
         self.send_approval_now(cx);
-        let drafts = Drafts::global(cx);
+        let drafts = self.store.read(cx).drafts().clone();
         let comments = drafts.update(cx, |d, cx| d.take(pr_id, cx));
         let back = comments.clone();
-        self.enqueue_or(Action::SubmitReview { pr_id, event, body_md, comments }, cx, move |_, cx| {
+        self.enqueue_or(Action::SubmitReview { pr_id, event, body_md, comments }, cx, move |cx| {
             drafts.update(cx, |d, cx| d.restore(pr_id, back, cx));
         });
     }
@@ -224,7 +227,7 @@ impl ReadingPane {
         self.send_approval_now(cx);
         // Remember it for the repo now, not on GitHub's answer.
         self.merge_method = method;
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         cx.background_spawn(async move { db.write(|c| repo::set_merge_method(c, repo_id, method)) }).detach();
         self.enqueue(Action::Merge { pr_id, method }, cx);
     }
@@ -335,12 +338,12 @@ impl ReadingPane {
         cx: &mut Context<Self>,
     ) {
         let Some(id) = self.notification() else { return };
-        let db = Store::global(cx).read(cx).db().clone();
+        let db = self.store.read(cx).db().clone();
         let task = cx.background_spawn(async move { db.write(|c| write(c, &id, fl_sync::now())) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(_) => Store::emit_changed(Scope::INBOX, cx),
+                Ok(_) => Store::emit_changed(&this.store, Scope::INBOX, cx),
                 Err(e) => {
                     this.notice = Some(e.to_string().into());
                     cx.notify();
@@ -353,18 +356,19 @@ impl ReadingPane {
     /// Queue `action`. It applies to the local rows at once; a rejected
     /// action shows its error in the bar.
     pub(super) fn enqueue(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.enqueue_or(action, cx, |_, _| {});
+        self.enqueue_or(action, cx, |_| {});
     }
 
-    /// `enqueue`, then `on_error` when the queue rejects the action.
+    /// `enqueue`, then `on_error` when the queue rejects the action, even if
+    /// the pane is gone by then.
     fn enqueue_or(
         &mut self,
         action: Action,
         cx: &mut Context<Self>,
-        on_error: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        on_error: impl FnOnce(&mut App) + 'static,
     ) {
         self.notice = None;
-        let store = Store::global(cx).read(cx);
+        let store = self.store.read(cx);
         let engine = store.sync().clone();
         let task = store.run(cx, async move { engine.enqueue(action).await });
         cx.spawn(async move |this, cx| {
@@ -373,9 +377,9 @@ impl ReadingPane {
                 Ok(Err(e)) => e.to_string(),
                 Err(e) => e.to_string(),
             };
+            cx.update(on_error);
             let _ = this.update(cx, |this, cx| {
                 this.notice = Some(error.into());
-                on_error(this, cx);
                 cx.notify();
             });
         })
