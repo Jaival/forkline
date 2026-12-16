@@ -8,7 +8,7 @@ use fl_types::Scope;
 
 use crate::store::Store;
 use crate::workspace::Workspace;
-use crate::{panel, signin, views, workspace};
+use crate::{signin, views, workspace};
 
 pub fn open(cx: &mut TestAppContext, dir: &std::path::Path) -> (AnyWindowHandle, Entity<Workspace>) {
     open_seeded(cx, dir, "")
@@ -44,8 +44,8 @@ pub fn open_with(
         // End states at once; tests in `motion.rs` turn motion back on.
         cx.set_reduce_motion(true);
         crate::theme::apply(Some(gpui_kit::component::ThemeMode::Dark), None, cx);
-        panel::init(cx);
         workspace::init(cx);
+        crate::recents::init(cx);
         views::init(cx);
         signin::init(cx);
         crate::appearance::init(cx);

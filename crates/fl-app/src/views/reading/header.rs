@@ -1,6 +1,6 @@
 //! Header of the reading pane: repo and number, title, state and meta line.
 
-use fl_types::{CheckState, IssueState, Label, PrDetail, QueueRow, User};
+use fl_types::{IssueState, Label, QueueRow, User};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
@@ -13,7 +13,9 @@ use gpui_kit::{
 
 use super::Detail;
 use crate::icons::{ListIcons, Mark};
+use crate::motion::hover_bg;
 use crate::theme::{ActivePalette as _, Palette, RADIUS_SM, StateColor, TextScale as _, scaled};
+use crate::workspace::GoBack;
 
 /// What the header shows beside the detail: the item's GitHub page, assignees
 /// and pending markers.
@@ -22,6 +24,7 @@ pub(super) struct Extra<'a> {
     pub assignees: &'a [User],
     pub labels_pending: bool,
     pub assignees_pending: bool,
+    pub back_label: Option<SharedString>,
 }
 
 /// `row` is the selected queue row (absent in an item tab); `detail` arrives a
@@ -98,7 +101,6 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
                     .child(div().text_color(p.added).child(format!("+{}", pr.additions)))
                     .child(div().text_color(p.removed).child(format!("\u{2212}{}", pr.deletions))),
             )
-            .when(!pr.checks.is_empty(), |d| d.child(check_summary(pr, p)))
         })
         .when_some(detail, |d, detail| match detail {
             Detail::Issue { detail, .. } => d
@@ -128,8 +130,28 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
         .gap(px(6.))
         .items_center()
         .text_secondary()
-        .text_color(p.text_muted)
-        .child(div().font_family(mono).text_small().child(repo.clone()));
+        .text_color(p.text_muted);
+    if let Some(back_label) = extra.back_label {
+        let back = h_flex()
+            .id("reading-back")
+            .test_support()
+            .h(scaled(22.))
+            .px(px(6.))
+            .ml(px(-6.))
+            .gap(px(4.))
+            .items_center()
+            .rounded(RADIUS_SM)
+            .text_color(p.text_muted)
+            .cursor_pointer()
+            .child(Icon::new(IconName::ArrowLeft).with_size(px(12.)))
+            .child(div().max_w(px(160.)).truncate().child(back_label))
+            .tooltip(|window, cx| Tooltip::new("Back (Alt+Left / Esc)").build(window, cx))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(GoBack), cx));
+        path = path
+            .child(hover_bg(back, p.bg, Some(p.raised)))
+            .child(div().text_color(p.text_faint).child("/"));
+    }
+    path = path.child(div().font_family(mono).text_small().child(repo.clone()));
     if let Some(number) = number {
         path = path.child(format!("#{number}"));
     }
@@ -196,31 +218,6 @@ fn pending(id: &'static str, text: &'static str, p: &Palette) -> impl gpui_kit::
         .bg(p.neutral.fill)
         .text_color(p.neutral.on_fill)
         .child(SharedString::from(text))
-}
-
-/// An icon and `passed of total checks`. The icon follows GitHub's roll-up
-/// state (as the merge row does); the check list decides only without one.
-fn check_summary(pr: &PrDetail, p: &Palette) -> Div {
-    let passed = |c: &&fl_types::PrCheck| matches!(c.conclusion.as_deref(), Some("SUCCESS" | "NEUTRAL" | "SKIPPED"));
-    let failed = |c: &fl_types::PrCheck| matches!(c.conclusion.as_deref(), Some("FAILURE" | "TIMED_OUT" | "CANCELLED"));
-    let passed = pr.checks.iter().filter(passed).count();
-    let state = pr.check_state.as_deref().and_then(CheckState::parse).unwrap_or(if pr.checks.iter().any(failed) {
-        CheckState::Failure
-    } else if passed == pr.checks.len() {
-        CheckState::Success
-    } else {
-        CheckState::Pending
-    });
-    let (icon, color) = match state {
-        CheckState::Failure => (IconName::CircleX, p.closed.fg),
-        CheckState::Success => (IconName::CircleCheck, p.open.fg),
-        CheckState::Pending => (IconName::Clock, p.pending.fg),
-    };
-    h_flex()
-        .gap(px(5.))
-        .items_center()
-        .child(Icon::new(icon).with_size(px(13.)).text_color(color))
-        .child(format!("{passed} of {} checks", pr.checks.len()))
 }
 
 /// GitHub label colour: six hex digits, no `#`.

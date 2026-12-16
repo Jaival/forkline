@@ -22,16 +22,17 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Task, TestSupportExt as _, Window, actions, div, px,
+    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions, div, px,
 };
 use rusqlite::Connection;
 
 use super::pickers::{EditAssignees, EditLabels};
-use super::{Detail, ReadingPane};
+use super::{Detail, PaneTab, ReadingPane};
 use crate::drafts::Drafts;
+use crate::motion::hover_bg;
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, RADIUS_SM, TextScale as _};
+use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, TextScale as _, scaled};
 use crate::views::queue::UNDO_DONE;
 
 actions!(reading, [Approve, Reply, ToggleState, Done, Snooze, StartMerge, CancelReply]);
@@ -395,6 +396,7 @@ impl ReadingPane {
             _ => None,
         };
         let merge = self.merge_element(cx);
+        let mode_toggle = self.mode_toggle(cx);
         let p = *cx.palette();
         // Approve is the one primary button; the rest are outlined, each with its key.
         let button = |id: &'static str, label: &'static str, key: &'static str| {
@@ -404,6 +406,7 @@ impl ReadingPane {
                 .label(label)
                 .when(!key.is_empty(), |b| b.child(div().text_label().text_color(p.text_muted).child(key)))
         };
+        let has_stream_bar = self.detail.as_ref().and_then(Detail::pr).is_some();
         Some(
             h_flex()
                 .flex_none()
@@ -413,6 +416,7 @@ impl ReadingPane {
                 .gap(px(8.))
                 .items_center()
                 .text_body()
+                .when(has_stream_bar, |d| d.border_b_1().border_color(p.border))
                 .when(self.approval.is_some(), |d| {
                     d.child(
                         h_flex()
@@ -485,6 +489,96 @@ impl ReadingPane {
                 .when_some(self.notice.clone(), |d, notice: SharedString| {
                     d.child(div().truncate().min_w_0().text_small().text_color(p.closed.fg).child(notice))
                 })
+                .children(mode_toggle)
+                .into_any_element(),
+        )
+    }
+
+    /// The `Thread | Diff` segmented toggle on a PR.
+    fn mode_toggle(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let pr = self.detail.as_ref()?.pr()?;
+        let p = *cx.palette();
+        let in_diff = self.tab == PaneTab::Files;
+        let files = self.files.as_ref().and_then(|f| f.read(cx).file_count()).unwrap_or(pr.changed_files as usize);
+        let drafts = self.draft_count(cx);
+
+        let segment = |id: &'static str, active: bool| {
+            h_flex()
+                .id(id)
+                .test_support()
+                .h(scaled(24.))
+                .px(px(10.))
+                .gap(px(5.))
+                .items_center()
+                .rounded(RADIUS_SM)
+                .border_1()
+                .border_color(if active { p.border } else { p.surface.opacity(0.) })
+                .text_small()
+                .text_color(if active { p.text_strong } else { p.text_muted })
+                .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .cursor_pointer()
+        };
+
+        let thread_btn = hover_bg(
+            segment("reading-mode-thread", !in_diff)
+                .child("Thread")
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Thread view (D)").build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.set_tab(PaneTab::Conversation, cx))),
+            if !in_diff { p.control } else { p.surface },
+            in_diff.then_some(p.raised),
+        );
+
+        let diff_tip = match drafts {
+            0 => "Diff view (D)".to_owned(),
+            1 => "Diff view (D) · 1 unsent inline comment".to_owned(),
+            n => format!("Diff view (D) · {n} unsent inline comments"),
+        };
+        let diff_btn = hover_bg(
+            segment("reading-mode-diff", in_diff)
+                .child("Diff")
+                .child(
+                    div()
+                        .px(px(5.))
+                        .rounded(RADIUS_SM)
+                        .bg(if in_diff { p.raised } else { p.raised.opacity(0.65) })
+                        .text_color(if in_diff { p.text } else { p.text_muted })
+                        .text_label()
+                        .child(files.to_string()),
+                )
+                .when(drafts > 0, |d| {
+                    let s = if drafts == 1 { "" } else { "s" };
+                    d.child(
+                        div()
+                            .id("reading-mode-drafts")
+                            .test_support()
+                            .px(px(5.))
+                            .rounded(RADIUS_SM)
+                            .bg(p.pending.fill)
+                            .text_color(p.pending.on_fill)
+                            .text_label()
+                            .child(format!("{drafts} draft{s}")),
+                    )
+                })
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(diff_tip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.set_tab(PaneTab::Files, cx))),
+            if in_diff { p.control } else { p.surface },
+            (!in_diff).then_some(p.raised),
+        );
+
+        Some(
+            h_flex()
+                .id("reading-mode-toggle")
+                .test_support()
+                .flex_none()
+                .p(px(2.))
+                .gap(px(2.))
+                .items_center()
+                .rounded(RADIUS)
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .child(thread_btn)
+                .child(diff_btn)
                 .into_any_element(),
         )
     }

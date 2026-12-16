@@ -11,7 +11,6 @@ use std::rc::Rc;
 use fl_db::queries::views;
 use fl_types::{AuthState, PageReq, QueueKind, RepoSummary, SavedView};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::dock::ClosePanel;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{
     Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
@@ -23,11 +22,11 @@ use crate::store::Store;
 use crate::view_ref::ViewRef;
 use crate::views::{
     Approve, CopyLink, Done, EditAssignees, EditLabels, FocusFilter, NextFile, OpenOnGitHub, PrevFile, Reply, SaveView, ShowChecks,
-    ShowCommits, ShowConversation, ShowFiles, StartMerge,
-    Snooze, ToggleGrouped, ToggleState, ToggleViewed,
+    ShowCommits, ShowConversation, ShowFiles, Snooze, StartMerge, ToggleDiff, ToggleGrouped, ToggleState, ToggleViewed,
 };
 use crate::workspace::{
-    DecreaseFontSize, GoTo, IncreaseFontSize, NewTab, NextTab, OpenAppearance, OpenSignIn, OpenView, PrevTab, ResetFontSize, SignOut, SplitRight, ToggleOpenHome, ToggleSidebar, ToggleTheme,
+    DecreaseFontSize, GoBack, GoForward, GoTo, IncreaseFontSize, OpenAppearance, OpenRecents, OpenSignIn, OpenView,
+    ResetFontSize, SignOut, ToggleOpenHome, ToggleSidebar, ToggleTheme,
 };
 use crate::theme::TextScale as _;
 
@@ -155,6 +154,7 @@ impl Palette {
             action("Copy link", None, CopyLink),
             action("Show conversation", None, ShowConversation),
             action("Show files", None, ShowFiles),
+            action("Toggle thread / diff", Some("D"), ToggleDiff),
             action("Show commits", None, ShowCommits),
             action("Show checks", None, ShowChecks),
             action("Next file", Some("]"), NextFile),
@@ -172,11 +172,9 @@ impl Palette {
         .collect();
 
         let mut workspace = vec![
-            action("New tab", Some("Ctrl+T"), NewTab),
-            action("Close tab", Some("Ctrl+W"), ClosePanel),
-            action("Split right", Some("Ctrl+\\"), SplitRight),
-            action("Next tab", Some("Ctrl+Tab"), NextTab),
-            action("Previous tab", Some("Ctrl+Shift+Tab"), PrevTab),
+            action("Back", Some("Alt+Left"), GoBack),
+            action("Forward", Some("Alt+Right"), GoForward),
+            action("Recent items", Some("Ctrl+Tab"), OpenRecents),
             action("Toggle sidebar", Some("Ctrl+B"), ToggleSidebar),
             action("Toggle theme", None, ToggleTheme),
             action("Appearance…", None, OpenAppearance),

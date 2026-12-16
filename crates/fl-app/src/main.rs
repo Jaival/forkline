@@ -14,8 +14,8 @@ mod menu_preview;
 mod merge_batch;
 mod motion;
 mod palette;
-mod panel;
 mod rail;
+mod recents;
 mod repo_color;
 mod sidebar;
 mod signin;
@@ -142,8 +142,8 @@ fn main() {
             cx.set_reduce_motion(true);
         }
         let kit_ms = bench::epoch_ms();
-        panel::init(cx);
         workspace::init(cx);
+        recents::init(cx);
         views::init(cx);
         signin::init(cx);
         appearance::init(cx);

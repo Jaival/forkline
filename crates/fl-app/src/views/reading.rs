@@ -17,14 +17,11 @@ mod tests;
 
 use fl_db::queries::{issue, pr, repo};
 use fl_types::{IssueDetail, IssueId, IssueRow, IssueThread, MergeMethod, PrDetail, QueueRow, Scope, Timestamp, User};
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::v_flex;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ClipboardItem, ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
-    actions, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, actions, div, px,
 };
 use rusqlite::Connection;
 
@@ -37,7 +34,8 @@ use crate::bench;
 use crate::drafts::Drafts;
 use crate::github::github_url;
 use crate::store::{self, Store};
-use crate::theme::{ActivePalette as _, TextScale as _};
+use crate::theme::scaled;
+use crate::workspace::{GoBack, NavContext};
 
 /// Everything the pane shows for one item.
 #[expect(clippy::large_enum_variant, reason = "one value per pane")]
@@ -101,7 +99,7 @@ fn read_detail(conn: &Connection, id: IssueId, is_pr: bool) -> rusqlite::Result<
     Ok(Some((detail, issue::assignees(conn, id)?, merge_method, Seen { at, viewer })))
 }
 
-/// Tabs of a pull request. An issue shows the conversation only.
+/// Mode of a pull request pane. An issue shows the conversation only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum PaneTab {
     Conversation,
@@ -110,13 +108,21 @@ pub(super) enum PaneTab {
     Checks,
 }
 
-impl PaneTab {
-    const ALL: [Self; 4] = [Self::Conversation, Self::Files, Self::Commits, Self::Checks];
-}
-
 actions!(
     reading,
-    [NextFile, PrevFile, ToggleViewed, ShowConversation, ShowFiles, ShowCommits, ShowChecks, OpenOnGitHub, CopyLink]
+    [
+        NextFile,
+        PrevFile,
+        ToggleViewed,
+        ShowConversation,
+        ShowFiles,
+        ShowCommits,
+        ShowChecks,
+        ToggleDiff,
+        LeaveReading,
+        OpenOnGitHub,
+        CopyLink,
+    ]
 );
 
 pub struct ReadingPane {
@@ -144,6 +150,13 @@ pub struct ReadingPane {
     /// Beside the Inbox queue: the item is a notification, so Done and
     /// Snooze apply.
     inbox: bool,
+    /// Full-pane standalone item view (`ViewRef::Pr` / `ViewRef::Issue`),
+    /// not embedded beside a queue list.
+    standalone: bool,
+    /// Inline Checks strip in PR stream mode (`None` = auto-open if any check failed).
+    checks_open: Option<bool>,
+    /// Inline Commits strip in PR stream mode.
+    commits_open: bool,
     /// The reply box, while open.
     pub(super) reply: Option<Entity<TextareaState>>,
     _reply_subscription: Option<Subscription>,
@@ -183,6 +196,9 @@ impl ReadingPane {
             files: None,
             generation: 0,
             inbox,
+            standalone: false,
+            checks_open: None,
+            commits_open: false,
             reply: None,
             _reply_subscription: None,
             return_focus: None,
@@ -203,10 +219,11 @@ impl ReadingPane {
         }
     }
 
-    /// The view of a `ViewRef::Issue` / `ViewRef::Pr` tab.
+    /// The view of a standalone `ViewRef::Issue` / `ViewRef::Pr`.
     pub fn build(id: IssueId, is_pr: bool, cx: &mut App) -> Built {
         let view = cx.new(|cx| {
             let mut this = Self::new(false, cx);
+            this.standalone = true;
             this.show(Some((id, is_pr)), cx);
             this
         });
@@ -241,6 +258,8 @@ impl ReadingPane {
         self.missing = false;
         self.seen = None;
         self.tab = PaneTab::Conversation;
+        self.checks_open = None;
+        self.commits_open = false;
         self.files = None;
         self.conversation.clear();
         self.generation += 1;
@@ -310,14 +329,107 @@ impl ReadingPane {
 
     pub(super) fn set_tab(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
         self.tab = tab;
-        if tab == PaneTab::Files
-            && self.files.is_none()
-            && let Some(pr) = self.detail.as_ref().and_then(Detail::pr)
-        {
-            let (id, checks) = (pr.row.id, pr.checks.clone());
-            self.files = Some(cx.new(|cx| FilesTab::new(id, checks, cx)));
+        match tab {
+            PaneTab::Commits => self.commits_open = true,
+            PaneTab::Checks => self.checks_open = Some(true),
+            PaneTab::Files => {
+                if self.files.is_none()
+                    && let Some(pr) = self.detail.as_ref().and_then(Detail::pr)
+                {
+                    let (id, checks) = (pr.row.id, pr.checks.clone());
+                    self.files = Some(cx.new(|cx| FilesTab::new(id, checks, cx)));
+                }
+            }
+            PaneTab::Conversation => {}
         }
         cx.notify();
+    }
+
+    pub(crate) fn flush_approval(&mut self, cx: &mut Context<Self>) {
+        self.send_approval_now(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn has_reply(&self) -> bool {
+        self.reply.is_some()
+    }
+
+    pub(crate) fn toggle_diff(&mut self, _: &ToggleDiff, _: &mut Window, cx: &mut Context<Self>) {
+        if self.detail.as_ref().and_then(Detail::pr).is_none() {
+            return;
+        }
+        let next = if self.tab == PaneTab::Files { PaneTab::Conversation } else { PaneTab::Files };
+        self.set_tab(next, cx);
+    }
+
+    fn leave_reading(&mut self, _: &LeaveReading, window: &mut Window, cx: &mut Context<Self>) {
+        if self.standalone && self.reply.is_none() && self.picker.is_none() {
+            window.dispatch_action(Box::new(GoBack), cx);
+        }
+    }
+
+    fn checks_expanded(&self, pr: &PrDetail) -> bool {
+        self.checks_open.unwrap_or_else(|| tabs::has_failed_check(pr))
+    }
+
+    /// Inline Checks and Commits strips shown above the conversation in PR stream mode.
+    fn pr_strips(&self, pr: &PrDetail, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if pr.checks.is_empty() && pr.commits.is_empty() {
+            return None;
+        }
+        let seen = self.seen.clone().unwrap_or_default();
+        let new_commits = pr.commits.iter().any(|c| seen.is_new(c.author.as_deref(), c.authored_at));
+        let new_checks = pr.checks.iter().any(|c| seen.is_new(None, c.at));
+
+        let checks = (!pr.checks.is_empty()).then(|| {
+            let expanded = self.checks_expanded(pr);
+            let pane = cx.weak_entity();
+            tabs::checks_strip(
+                pr,
+                expanded,
+                new_checks,
+                move |_, cx| {
+                    let _ = pane.update(cx, |this, cx| {
+                        this.checks_open = Some(!expanded);
+                        cx.notify();
+                    });
+                },
+                cx,
+            )
+        });
+        let commits = (!pr.commits.is_empty()).then(|| {
+            let expanded = self.commits_open;
+            let pane = cx.weak_entity();
+            tabs::commits_strip(
+                pr,
+                expanded,
+                new_commits,
+                move |_, cx| {
+                    let _ = pane.update(cx, |this, cx| {
+                        this.commits_open = !this.commits_open;
+                        cx.notify();
+                    });
+                },
+                cx,
+            )
+        });
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .px(px(24.))
+                .pt(px(12.))
+                .pb(px(4.))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(scaled(860.))
+                        .gap(px(6.))
+                        .children(checks)
+                        .children(commits),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The Files tab, while it is on show.
@@ -389,72 +501,17 @@ impl ReadingPane {
         }
     }
 
-    fn tab_bar(&self, pr: &PrDetail, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let p = *cx.palette();
-        let passed = pr
-            .checks
-            .iter()
-            .filter(|c| matches!(c.conclusion.as_deref(), Some("SUCCESS" | "NEUTRAL" | "SKIPPED")))
-            .count();
-        let failed = pr
-            .checks
-            .iter()
-            .any(|c| matches!(c.conclusion.as_deref(), Some("FAILURE" | "TIMED_OUT" | "CANCELLED")));
-        let checks_tone = if pr.checks.is_empty() || passed == pr.checks.len() {
-            None
-        } else if failed {
-            Some(p.closed)
-        } else {
-            Some(p.pending)
-        };
-        let files = self.files.as_ref().and_then(|f| f.read(cx).file_count()).unwrap_or(pr.changed_files as usize);
-        let files_count = match self.draft_count(cx) {
-            // Git's count once read; GitHub's until then.
-            0 => files.to_string(),
-            n => format!("{files} \u{b7} {n} pending"),
-        };
-        let checks_count =
-            if checks_tone.is_some() { format!("{passed}/{}", pr.checks.len()) } else { pr.checks.len().to_string() };
-        // A dot: the tab holds something newer than the last view.
-        let seen = self.seen.clone().unwrap_or_default();
-        let new_commits = pr.commits.iter().any(|c| seen.is_new(c.author.as_deref(), c.authored_at));
-        let new_checks = pr.checks.iter().any(|c| seen.is_new(None, c.at));
-        let tabs = [
-            ("Conversation", None, None, false),
-            ("Files", Some(files_count), None, false),
-            ("Commits", Some(pr.commits.len().to_string()), None, new_commits),
-            ("Checks", Some(checks_count), checks_tone, new_checks),
-        ];
-        let selected = PaneTab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0);
-        TabBar::new("reading-tabs")
-            .underline()
-            .px(px(16.))
-            .border_b_1()
-            .border_color(p.border)
-            .selected_index(selected)
-            .children(tabs.into_iter().map(|(label, count, tone, new)| {
-                Tab::new().label(label).when_some(count, |tab, count| {
-                    let (bg, fg) = tone.map_or((p.raised, p.text_muted), |t| (t.fill, t.on_fill));
-                    tab.suffix(
-                        h_flex()
-                            .ml(px(6.))
-                            .gap(px(5.))
-                            .child(div().px(px(5.)).rounded(px(8.)).bg(bg).text_color(fg).text_label().child(count))
-                            .when(new, |d| {
-                                d.child(div().id(SharedString::from(format!("new-{label}"))).test_support().size(px(6.)).rounded_full().bg(p.accent))
-                            }),
-                    )
-                })
-            }))
-            .on_click(cx.listener(|this, ix: &usize, _, cx| this.set_tab(PaneTab::ALL[*ix], cx)))
-    }
-
-    fn header_extra(&self) -> header::Extra<'_> {
+    fn header_extra(&self, cx: &App) -> header::Extra<'_> {
+        let back_label = self
+            .standalone
+            .then(|| cx.try_global::<NavContext>().and_then(|n| n.back_label.clone()))
+            .flatten();
         header::Extra {
             url: self.url(),
             assignees: &self.assignees,
             labels_pending: self.field_pending(pickers::PickerKind::Labels),
             assignees_pending: self.field_pending(pickers::PickerKind::Assignees),
+            back_label,
         }
     }
 
@@ -462,8 +519,9 @@ impl ReadingPane {
 
 impl Render for ReadingPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let key_ctx = if self.standalone { "Reading StandaloneReading" } else { "Reading" };
         let root = v_flex()
-            .key_context("Reading")
+            .key_context(key_ctx)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::approve))
             .on_action(cx.listener(Self::reply))
@@ -480,6 +538,8 @@ impl Render for ReadingPane {
             .on_action(cx.listener(Self::show_files))
             .on_action(cx.listener(Self::show_commits))
             .on_action(cx.listener(Self::show_checks))
+            .on_action(cx.listener(Self::toggle_diff))
+            .on_action(cx.listener(Self::leave_reading))
             .on_action(cx.listener(Self::open_on_github))
             .on_action(cx.listener(Self::copy_link))
             .size_full();
@@ -487,7 +547,7 @@ impl Render for ReadingPane {
             return root.child(super::empty_state(&["Select an item"], cx));
         }
         let root = root
-            .child(header::render(self.item.as_ref(), self.detail.as_ref(), self.header_extra(), cx))
+            .child(header::render(self.item.as_ref(), self.detail.as_ref(), self.header_extra(cx), cx))
             .children(self.action_bar(cx))
             .children(self.picker_box(cx));
         let Some(detail) = &self.detail else {
@@ -505,12 +565,14 @@ impl Render for ReadingPane {
                 Some(files) => files.clone().into_any_element(),
                 None => super::empty_state(&[], cx).into_any_element(),
             },
-            (PaneTab::Commits, Some(pr)) => tabs::commits(pr, cx),
-            (PaneTab::Checks, Some(pr)) => tabs::checks(pr, cx),
+            (_, Some(pr)) => v_flex()
+                .size_full()
+                .children(self.pr_strips(pr, cx))
+                .child(div().flex_1().min_h_0().child(self.conversation.render(cx)))
+                .into_any_element(),
             _ => self.conversation.render(cx),
         };
-        root.children(detail.pr().map(|pr| self.tab_bar(pr, cx)))
-            .child(div().flex_1().min_h_0().child(body))
+        root.child(div().flex_1().min_h_0().child(body))
             .children(self.reply_box(cx))
     }
 }

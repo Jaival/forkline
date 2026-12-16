@@ -379,21 +379,92 @@ fn the_next_row_sends_a_waiting_approve_once_for_the_first_pr(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn closing_the_tab_or_the_app_sends_a_waiting_approve(cx: &mut TestAppContext) {
-    for quit in [false, true] {
-        let (handle, _, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-        press_now(cx, handle, "a");
-        assert!(payloads(cx, "submit_review").is_empty());
-        if quit {
-            // As `main` does when its last window closes.
-            cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
-            cx.quit();
-        } else {
-            press_now(cx, handle, "ctrl-w");
-        }
-        // No wait: it is in the database before the app can exit.
-        assert_eq!(payloads(cx, "submit_review").len(), 1, "quit {quit}");
-    }
+fn leaving_a_pr_view_keeps_undo_window_and_quitting_sends_immediately(cx: &mut TestAppContext) {
+    // Navigating away keeps the cached PR's undo timer running, then sends after UNDO_DONE.
+    let (handle, _, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    press_now(cx, handle, "a");
+    press_now(cx, handle, "escape");
+    assert!(payloads(cx, "submit_review").is_empty(), "undo window stays alive while cached");
+    cx.executor().advance_clock(UNDO_DONE);
+    wait_for(cx, "approve queued after undo window", |cx| !payloads(cx, "submit_review").is_empty());
+    assert_eq!(payloads(cx, "submit_review").len(), 1);
+
+    // Quitting sends a waiting approve immediately before exit.
+    let (handle2, _, _dir2) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    press_now(cx, handle2, "a");
+    assert!(payloads(cx, "submit_review").is_empty());
+    cx.update_window(handle2, |_, window, _| window.remove_window()).unwrap();
+    cx.quit();
+    assert_eq!(payloads(cx, "submit_review").len(), 1);
+}
+
+#[gpui_kit::test]
+fn thread_diff_toggle_and_inline_checks_and_commits_strips(cx: &mut TestAppContext) {
+    // PR 3 starts with a passing check and 1 commit: both strips collapsed.
+    let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    assert_eq!(count(cx, handle, "reading-mode-toggle"), 1);
+    assert_eq!(count(cx, handle, "pr-checks-strip"), 1);
+    assert_eq!(count(cx, handle, "pr-commits-strip"), 1);
+    assert_eq!(count(cx, handle, "pr-checks-list"), 0, "passing checks stay collapsed");
+    assert_eq!(count(cx, handle, "pr-commits-list"), 0, "commits stay collapsed");
+
+    // Clicking Commits expands its list; clicking again collapses it.
+    click_now(cx, handle, "pr-commits-strip");
+    assert_eq!(count(cx, handle, "pr-commits-list"), 1);
+    click_now(cx, handle, "pr-commits-strip");
+    assert_eq!(count(cx, handle, "pr-commits-list"), 0);
+
+    // `d` toggles between Thread and Diff; clicking `Thread` returns.
+    press_now(cx, handle, "d");
+    assert_eq!(cx.read(|cx| reading.read(cx).tab), PaneTab::Files);
+    assert_eq!(count(cx, handle, "pr-checks-strip"), 0, "strips hide in Diff mode");
+    click_now(cx, handle, "reading-mode-thread");
+    assert_eq!(cx.read(|cx| reading.read(cx).tab), PaneTab::Conversation);
+    assert_eq!(count(cx, handle, "pr-checks-strip"), 1);
+
+    // A PR with a failing check auto-expands the Checks strip.
+    let dir2 = tempfile::tempdir().unwrap();
+    let fail_sql = format!("{SEED} UPDATE checks SET conclusion = 'FAILURE' WHERE id = 1;");
+    let (handle2, ws2) = open_seeded(cx, dir2.path(), &fail_sql);
+    cx.run_until_parked();
+    cx.update_window(handle2, |_, window, cx| {
+        ws2.update(cx, |ws, cx| ws.open(ViewRef::Pr { id: 3 }, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let reading2 = active_pane(cx, handle2, &ws2);
+    wait_for(cx, "failing PR detail", |cx| detail_id(cx, &reading2) == Some(3));
+    cx.update_window(handle2, |_, window, cx| window.render_frame(cx)).unwrap();
+    assert_eq!(count(cx, handle2, "pr-checks-list"), 1, "failing check auto-expands");
+}
+
+#[gpui_kit::test]
+fn standalone_pr_back_breadcrumb_and_escape_return(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = open_seeded(cx, dir.path(), SEED);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id: 3 }, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let reading = active_pane(cx, handle, &ws);
+    wait_for(cx, "PR detail", |cx| detail_id(cx, &reading) == Some(3));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    assert_eq!(count(cx, handle, "reading-back"), 1);
+
+    // Click breadcrumb returns to Inbox.
+    click_now(cx, handle, "reading-back");
+    assert_eq!(crate::test_support::tabs(cx, &ws), ["*Inbox", "#1 a pull request"]);
+
+    // Open again and press Esc to return to Inbox.
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id: 3 }, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    press_now(cx, handle, "escape");
+    assert_eq!(crate::test_support::tabs(cx, &ws), ["*Inbox", "#1 a pull request"]);
 }
 
 #[gpui_kit::test]

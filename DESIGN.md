@@ -48,3 +48,38 @@ lists, tabs and the reading header. Navigation icons are the same in both.
 
 To change a drawing: edit `crates/fl-app/assets/icons/draw.py` and run it. Do
 not edit the SVG files it writes.
+
+## Navigation and pull request view
+
+Decision, 2026-12-15: remove workspace tabs, split panes, and the 4-tab bar
+inside pull requests. Use a single active view with navigation history, a
+`Ctrl+Tab` recent-item switcher, and a unified PR stream with a `Thread | Diff`
+toggle. Prototype with all directions: `docs/design/prototypes/tabs.html`.
+
+| Option | Result |
+|---|---|
+| Classic workspace tabs + splits + 4 PR sub-tabs | Removed. |
+| Direction 1: Branch Stream | Adopted as the base shell and unified PR stream (sidebar/rail navigation, `Alt+Left`/`Alt+Right` history, inline collapsible Checks and Commits strips). |
+| Direction 2: `Thread \| Diff` toggle | Adopted for switching between the PR stream and file diff (`D` shortcut + segmented control in the PR action bar). |
+| Direction 3: `Ctrl+Tab` recent-item switcher | Adopted for fast switching between recent views and PRs with unsent draft badges. |
+
+### Navigation rules
+
+- **No tab strip or split panes:** the sidebar/rail holds primary views; the
+  title bar holds `Back` (`Alt+Left`), `Forward` (`Alt+Right`), and `Recent`
+  (`Ctrl+Tab`).
+- **History and breadcrumb:** opening a standalone PR or issue from a list
+  pushes onto the history stack and shows a quiet `← <Back label> /` breadcrumb
+  on the path line; `Esc` (when reply/pickers are closed) returns to the
+  previous view.
+- **Recent switcher (`Ctrl+Tab`):** opens a centered modal listing recent views
+  and PRs in MRU order, pre-selecting the previous item so `Ctrl+Tab` then
+  `Enter` bounces back. PRs with unsent inline review drafts show an amber
+  draft badge and stay pinned in the list; the sidebar also shows a subtle
+  unsent-draft indicator.
+- **PR stream and `Thread | Diff`:** in Thread mode, Checks and Commits sit as
+  inline collapsible strips aligned with the conversation column (`24 px` left
+  inset, `860 px` max width). Checks auto-expand when any check fails and stay
+  collapsed when passing; Commits stay collapsed until opened. `Diff` switches
+  to the full file diff view (`D` toggles Thread and Diff).
+

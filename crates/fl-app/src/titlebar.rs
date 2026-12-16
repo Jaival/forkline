@@ -6,16 +6,25 @@
 //! maximise, Snap); the command field occludes it, so it takes clicks.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, TitleBar, h_flex};
 use gpui_kit::{
-    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, div, px, svg,
+    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, svg,
 };
 
 use crate::theme::{ActivePalette as _, RADIUS, TITLE_BAR_HEIGHT, TextScale as _, scaled};
-use crate::workspace::OpenPalette;
+use crate::workspace::{GoBack, GoForward, OpenPalette, OpenRecents};
 
-pub fn render(cx: &App) -> impl IntoElement + use<> {
+/// Back/forward navigation state shown in the title bar.
+pub struct NavState {
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub back_label: Option<SharedString>,
+    pub forward_label: Option<SharedString>,
+}
+
+pub fn render(nav: NavState, cx: &App) -> impl IntoElement + use<> {
     let p = cx.palette();
     // The two-colour logo as two one-colour layers, so it follows the theme.
     let logo = div()
@@ -24,6 +33,50 @@ pub fn render(cx: &App) -> impl IntoElement + use<> {
         .flex_none()
         .child(svg().path("logo/stem.svg").absolute().size_full().text_color(p.text_strong))
         .child(svg().path("logo/branch.svg").absolute().size_full().text_color(p.accent));
+    let nav_btn_style = |enabled: bool| {
+        let fg = if enabled { p.text_muted } else { p.text_faint.opacity(0.45) };
+        ButtonCustomVariant::new(cx)
+            .color(p.surface)
+            .foreground(fg)
+            .hover(if enabled { p.raised } else { p.surface })
+            .active(if enabled { p.raised } else { p.surface })
+    };
+    let back_tip = match &nav.back_label {
+        Some(label) => format!("Back to {label} (Alt+Left)"),
+        None => "Back (Alt+Left)".to_owned(),
+    };
+    let forward_tip = match &nav.forward_label {
+        Some(label) => format!("Forward to {label} (Alt+Right)"),
+        None => "Forward (Alt+Right)".to_owned(),
+    };
+    let nav_buttons = h_flex()
+        .occlude()
+        .flex_none()
+        .ml(px(6.))
+        .gap(px(2.))
+        .items_center()
+        .child(
+            Button::new("titlebar-back")
+                .custom(nav_btn_style(nav.can_back))
+                .size(px(24.))
+                .p_0()
+                .justify_center()
+                .disabled(!nav.can_back)
+                .icon(Icon::new(IconName::ArrowLeft).with_size(px(14.)))
+                .tooltip(back_tip)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(GoBack), cx)),
+        )
+        .child(
+            Button::new("titlebar-forward")
+                .custom(nav_btn_style(nav.can_forward))
+                .size(px(24.))
+                .p_0()
+                .justify_center()
+                .disabled(!nav.can_forward)
+                .icon(Icon::new(IconName::ArrowRight).with_size(px(14.)))
+                .tooltip(forward_tip)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(GoForward), cx)),
+        );
     let name = h_flex()
         .flex_1()
         .flex_basis(px(0.))
@@ -31,13 +84,14 @@ pub fn render(cx: &App) -> impl IntoElement + use<> {
         .gap(px(8.))
         .items_center()
         .child(logo)
-        .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child("Forkline"));
+        .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child("Forkline"))
+        .child(nav_buttons);
     let command = h_flex()
         .id("titlebar-command")
         .test_support()
         .occlude()
         .flex_shrink_1()
-        .w(px(420.))
+        .w(px(360.))
         .min_w(px(160.))
         .h(scaled(28.))
         .px(px(10.))
@@ -54,6 +108,32 @@ pub fn render(cx: &App) -> impl IntoElement + use<> {
         .child("Ctrl K")
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx));
     let command = crate::motion::hover_bg(command, p.control, Some(p.raised));
+    let recent_btn = h_flex()
+        .id("titlebar-recents")
+        .test_support()
+        .occlude()
+        .h(scaled(26.))
+        .px(px(8.))
+        .gap(px(5.))
+        .items_center()
+        .rounded(RADIUS)
+        .text_small()
+        .text_color(p.text_muted)
+        .cursor_pointer()
+        .child(Icon::new(IconName::Clock).with_size(px(13.)))
+        .child(div().min_w_0().truncate().child("Recent"))
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Recent items (Ctrl+Tab)").build(window, cx)
+        })
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenRecents), cx));
+    let right = h_flex()
+        .flex_1()
+        .flex_basis(px(0.))
+        .min_w(px(8.))
+        .justify_end()
+        .items_center()
+        .pr(px(8.))
+        .child(crate::motion::hover_bg(recent_btn, p.surface, Some(p.raised)));
     TitleBar::new()
         .h(scaled(TITLE_BAR_HEIGHT))
         .pl(px(14.))
@@ -63,7 +143,7 @@ pub fn render(cx: &App) -> impl IntoElement + use<> {
         .child(name)
         .child(command)
         // Balances the name, so the field sits in the middle.
-        .child(div().flex_1().flex_basis(px(0.)).min_w(px(8.)))
+        .child(right)
 }
 
 #[cfg(test)]

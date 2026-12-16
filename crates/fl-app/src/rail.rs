@@ -2,7 +2,7 @@
 //! one menu for repositories (with the pinned ones), the expand button, the theme menu and the account
 //! avatar.
 
-use fl_types::RepoSummary;
+use fl_types::{IssueId, RepoSummary};
 use fl_ui::avatar;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -26,6 +26,7 @@ pub fn render(
     active: Option<&ViewRef>,
     inbox_unread: u32,
     pinned: &[RepoSummary],
+    draft_prs: &[(IssueId, usize)],
     login: Option<&str>,
     cx: &App,
 ) -> impl IntoElement + use<> {
@@ -126,6 +127,26 @@ pub fn render(
     });
 
     let pulls = ViewRef::Pulls { repo_id: None };
+    let draft_total: usize = draft_prs.iter().map(|(_, n)| *n).sum();
+    let pulls_tip: SharedString = match draft_total {
+        0 => pulls.title(),
+        1 => format!("{} (1 unsent draft)", pulls.title()).into(),
+        n => format!("{} ({n} unsent drafts)", pulls.title()).into(),
+    };
+    let pulls_nav = nav("nav-pulls", pulls, pulls_tip).when(draft_total > 0, |d| {
+        d.child(
+            div()
+                .id("nav-pulls-drafts")
+                .absolute()
+                .top(px(4.))
+                .right(px(4.))
+                .size(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.surface)
+                .bg(p.pending.fg),
+        )
+    });
     let issues = ViewRef::Issues { repo_id: None };
     let search = ViewRef::Search { q: String::new() };
     v_flex()
@@ -140,7 +161,7 @@ pub fn render(
         .bg(p.surface)
         .child(home)
         .child(inbox)
-        .child(nav("nav-pulls", pulls.clone(), pulls.title()))
+        .child(pulls_nav)
         .child(nav("nav-issues", issues.clone(), issues.title()))
         .child(nav("nav-reviews", ViewRef::Reviews, ViewRef::Reviews.title()))
         .child(div().w(px(16.)).h(px(1.)).my(px(6.)).bg(p.border))
