@@ -62,9 +62,12 @@ The multi-account phase: `docs/design/multi-account-plan.md` (agreed
    asks GitHub once per launch whose token it is; nothing syncs or sends
    before it matches `viewer`. Tried on real GitHub 2026-12-15: the token
    moved to `github:<id>` and sync ran.
-2. Step 2, one `Store` per account: branch `multi-step2-store-per-account`.
-   No visible change; see the plan's "As built" note.
-3. Step 3, second account and switch.
+2. Step 2, one `Store` per account: PR #36. No visible change; see the
+   plan's "As built" note.
+3. Step 3, second account and switch: branch `multi-step3-switch`, on top of
+   step 2. No menu yet (step 5): a sign-in as another user is the only way
+   to add or switch. See the plan's "As built" note.
+4. Step 4, background accounts: next.
 
 ## Open decisions
 
