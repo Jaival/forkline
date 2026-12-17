@@ -88,6 +88,18 @@ impl Db {
     ) -> rusqlite::Result<T> {
         f(&mut lock(&self.writer))
     }
+
+    /// Close the file's connections now, even while other handles to this
+    /// `Db` live: Windows cannot delete an open file. Waits for running
+    /// queries; later ones run on an empty in-memory database and fail.
+    pub fn close(&self) -> rusqlite::Result<()> {
+        // The writer last: closing the last connection checkpoints the WAL.
+        for conn in self.readers.iter().chain(std::iter::once(&self.writer)) {
+            let old = std::mem::replace(&mut *lock(conn), Connection::open_in_memory()?);
+            old.close().map_err(|(_, e)| e)?;
+        }
+        Ok(())
+    }
 }
 
 /// A poisoned lock only means another thread panicked mid-query; the

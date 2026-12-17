@@ -257,6 +257,7 @@ One branch and PR per step. Each ends with
      opens signed-in accounts synchronously for menu screenshots. Checked by
      eye (PrintWindow, sidebar and rail, dark and light themes).
 6. **Remove account** (D6), ADR 0002 (one database per account), handoff.
+   Done 2026-12-17.
    - The engine loops never end today and hold the database open, and Windows
      does not delete open files. Stop both loops, wait for running tasks, drop
      the store, then delete. The root account deletes a list of files
@@ -264,6 +265,24 @@ One branch and PR per step. Each ends with
      holds `accounts.json` and `accounts/`.
    - Check: files and credentials are gone, the other account is untouched,
      also when the root account is the one removed.
+   - As built: "Remove account…" (account menu and palette) acts on the
+     account on screen and shows only when another account exists. A
+     prompt names the unsent actions (`fl_sync::queue::unsent`) and inline
+     drafts. Remove activates another account (a signed-in one first),
+     then `Accounts::remove`, then builds the new workspace, all in one
+     deferred step, with no flush or layout save into the removed account.
+     `Accounts::remove` takes the account out of the open list and
+     `accounts.json` at once (so no menu offers it and no footer watches
+     it), then `Store::stop` (aborts both loops and awaits them, which frees
+     the engine's identity lock), `Engine::sign_out` (deletes the token),
+     `Db::close`, and deletes the files. A failed token deletion is reported
+     after the files are gone. Not offered in `--offline` and bench runs,
+     which never write `accounts.json`. Views of
+     the old workspace may still hold the store: `Db::close` swaps each
+     connection for an empty in-memory one instead of waiting for the last
+     `Arc` to drop. ADR: `docs/adr/0002-one-database-per-account.md`.
+   - Left out: removing the only account (the window needs one; sign out
+     instead).
 
 Every step can merge alone. Step 4 comes before step 5 because a switcher
 without background accounts would strand queued actions after a restart.
@@ -274,3 +293,4 @@ without background accounts would strand queued actions after a restart.
 |---|---|---|---|
 | Already signed out at upgrade (so `viewer` is gone), then a different user signs in | Rare, once | About 15 lines and a question to the user | They claim the old cache and its unsent actions, as today |
 | Two accounts share clones of one repo | Some users | Reference counts on removal | The repo is cloned twice |
+| Remove the only account | Some users, once | A fresh empty root store and a new workspace, about 30 lines | Sign out keeps the cache; delete the data directory by hand |

@@ -191,6 +191,11 @@ pub fn failed(conn: &Connection) -> rusqlite::Result<Vec<FailedAction>> {
     .collect()
 }
 
+/// Actions not sent yet: pending or failed.
+pub fn unsent(conn: &Connection) -> rusqlite::Result<u32> {
+    conn.query_row("SELECT count(*) FROM action_queue WHERE state IN ('pending', 'failed')", [], |r| r.get(0))
+}
+
 /// After a crash nothing is in flight.
 pub fn reset_in_flight(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("UPDATE action_queue SET in_flight = 0 WHERE in_flight = 1", [])?;
