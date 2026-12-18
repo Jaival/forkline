@@ -13,23 +13,20 @@ The multi-account phase, `docs/design/multi-account-plan.md` steps 1-6
 
 - Steps 1-4 merged on `main` (PRs #35, #36, #37, #39).
 - Step 5, account menu, palette commands, sign-out switches account (D6):
-  branch `multi-step5-ui`, commit `d849e55`. Not pushed. Written by Gemini 4
-  Neon; its Opus cross-check never ran (rate limit).
-- Step 6, Remove account and ADR 0002: branch `multi-step6-remove`, commit
-  `d95fad6`, on top of step 5. Not pushed. Neon cross-check: 2 reviews,
-  every finding fixed.
-- Checks on `d95fad6`: workspace clippy and `cargo test --workspace` pass.
+  PR #41 (branch `multi-step5-ui`, base `main`). Written by Gemini 4 Neon.
+  Opus cross-check: pass, 2 findings fixed in `c932dff`.
+- Step 6, Remove account and ADR 0002: PR #42 (branch `multi-step6-remove`,
+  base `multi-step5-ui`). Neon cross-check: 2 reviews, every finding fixed.
+- Checks on the rebased step 6: workspace clippy and `cargo test --workspace`
+  pass.
 
 ## Next
 
-1. Run the Opus cross-check on step 5 (`git diff 838d8f8 d849e55`), fix what
-   holds up on `multi-step5-ui`, rebase `multi-step6-remove` on it.
-2. Push both and open two PRs (step 6 based on step 5), or one PR with both
-   commits if the user prefers.
-3. Try it by hand on real GitHub: add a second account, switch, sign out,
+1. Merge PR #41, then PR #42 (retarget it to `main` if GitHub does not).
+2. Try it by hand on real GitHub: add a second account, switch, sign out,
    remove each (the root one too). Check Credential Manager entries
    `dev.forkline.app` / `github:<id>` go with the account.
-4. Pick the next phase with the user. Candidates: the "Not investigated"
+3. Pick the next phase with the user. Candidates: the "Not investigated"
    items in the archived note (slow launch, bench foreground check, slow
    UI-test waits).
 
