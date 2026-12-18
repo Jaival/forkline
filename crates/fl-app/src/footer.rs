@@ -293,7 +293,11 @@ impl Footer {
                     Err(e) => Err(e.into()),
                 };
                 let _ = this.update(cx, |this, cx| match outcome {
-                    Ok(Some(next)) => cx.emit(FooterEvent::Switch(next)),
+                    Ok(Some(next)) => {
+                        // The switch can fail; this footer must stay usable then.
+                        this.signing_out = false;
+                        cx.emit(FooterEvent::Switch(next));
+                    }
                     Ok(None) => {
                         this.signing_out = false;
                         if Accounts::active(cx) == owner && this.auth.as_ref().is_some_and(|a| !a.signed_in) {

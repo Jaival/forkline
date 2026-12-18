@@ -699,7 +699,12 @@ impl Workspace {
 
     fn open_sign_in_with(&mut self, remember_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(auth) = self.footer.read(cx).auth().cloned() else { return };
-        if self.sign_in.is_some() || self.appearance.is_some() || self.merge_batch.is_some() {
+        if self.sign_in.is_some() {
+            return;
+        }
+        // "Add account…" waits for an open dialog. The automatic prompt does
+        // not: the footer sends it only once.
+        if !remember_focus && (self.appearance.is_some() || self.merge_batch.is_some()) {
             return;
         }
         if self.palette.is_some() {
