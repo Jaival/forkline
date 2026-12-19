@@ -106,6 +106,8 @@ fn instance_key(data_dir: &std::path::Path) -> String {
 
 fn main() {
     let main_ms = bench::epoch_ms();
+    // Until the first frame; a launch can otherwise run on the slow cores.
+    fl_win::set_full_speed(true);
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -194,6 +196,7 @@ fn main() {
                     .detach();
             }
             window.activate_window();
+            window.on_next_frame(|_, _| fl_win::set_full_speed(false));
             // Launch does not wait for the other accounts.
             window.on_next_frame(|_, cx| accounts::Accounts::open_background(cx));
             let ws = cx.new(|cx| Workspace::new(!bench, window, cx));

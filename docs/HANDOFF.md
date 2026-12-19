@@ -1,4 +1,4 @@
-# Handoff: slow launch is next (2026-12-19)
+# Handoff: slow launch fixed (2026-12-19)
 
 Current state only. Older notes: `docs/handoff/archive/2026-12-17.md` (G0-G5,
 multi-account steps 1-4, full "Not investigated" bench notes) and
@@ -23,27 +23,32 @@ A. By hand, the user (needs a second GitHub account):
 3. After each removal, check that its `dev.forkline.app` / `github:<id>` entry
    is gone from Credential Manager.
 
-B. The next phase, slow launch (agreed 2026-12-19, not started):
+B. Slow launch, branch `slow-launch` (2026-12-19):
 
-1. Make `fl-bench` (`crates/fl-bench/src/main.rs`) record whether the app
-   window is in the foreground during a run. This also tests the likely cause
-   of the 30 fps rounds: GPUI caps an inactive window at 33.3 ms per frame.
-2. Find the cause of the slow launches, then fix it.
-3. Find why UI tests that wait for the engine (`test_support::wait_for`) time
-   out on a slow machine. The limit went from 2 s to 10 s on 2026-12-15; the
-   cause is not known.
+1. Done: `fl-bench` prints whether the app window had the foreground, and the
+   CPU speed a new process gets against full speed.
+2. Done: the cause was the CPU, not the window activation. Windows ran the
+   app on the efficiency cores (logical CPUs 16-27 of the i7-14700HX) for the
+   whole launch when it was started from a background process, such as a bench
+   run by an agent. Evidence:
+   - In the old bench logs every phase of a slow launch is 3-4 times slower,
+     also `main`, which runs before there is a window.
+   - Of fresh test processes, 22 of 22 default ones ran on efficiency cores,
+     22 of 22 that opted out of power throttling on performance cores.
+   - The fix (`fl_win::set_full_speed` from `main` to the first frame), 5
+     alternated rounds: median `launch_ms` 1300 -> 451, `app_startup_ms`
+     190 -> 59; the other budget values did not change.
+   Not tested: whether a launch by hand (Start menu, Explorer) was ever slow.
+   The time before `main` (about 115 ms, 35 in a fast run) stays slow; the app
+   cannot change it.
+3. Open: the `test_support::wait_for` timeouts. Likely the same cause, not
+   proven: the fl-app tests take 22-24 s by default, 22-23 s when forced to
+   the efficiency cores and 17 s at full speed. No timeout occurred in these
+   runs (limit 10 s). To prove it, set the limit back to 2 s and compare the
+   speed classes.
 
-What is known about the slow launches (details in the 2026-12-17 archive, "Not
-investigated"):
-
-- Slow: `launch_ms` 0.8-1.7 s and, where noted, `app_startup_ms` 180-196
-  (budgets 600 and 70). Other benches: `launch_ms` about 245-340,
-  `app_startup_ms` about 45-60.
-- Base and new builds both have them, in some benches in every round, so no
-  single change is the suspect. First seen in the bench of 2026-12-07.
-- Lead, not proven: the one fast round of the 2026-12-16 bench was a round in
-  which the app window never got the foreground. The slow launch may come with
-  the window activation.
+The 30 fps rounds: not seen in these runs; the app was in front in all of
+them. If one occurs, the `foreground:` line now shows whether it was not.
 
 ## Open decisions
 
