@@ -41,11 +41,11 @@ B. Slow launch, branch `slow-launch` (2026-12-19):
    Not tested: whether a launch by hand (Start menu, Explorer) was ever slow.
    The time before `main` (about 115 ms, 35 in a fast run) stays slow; the app
    cannot change it.
-3. Open: the `test_support::wait_for` timeouts. Likely the same cause, not
-   proven: the fl-app tests take 22-24 s by default, 22-23 s when forced to
-   the efficiency cores and 17 s at full speed. No timeout occurred in these
-   runs (limit 10 s). To prove it, set the limit back to 2 s and compare the
-   speed classes.
+3. Done: the `test_support::wait_for` timeouts come with the same slow cores.
+   With the old 2 s limit put back, the fl-app tests timed out in 3 of 8 runs
+   on the efficiency cores (21-24 s a run) and in 0 of 12 at full speed
+   (16-18 s). The 10 s limit stays; no timeout occurred with it. Not
+   explained: full-speed runs were 7-10 s on 2026-12-13.
 
 The 30 fps rounds: not seen in these runs; the app was in front in all of
 them. If one occurs, the `foreground:` line now shows whether it was not.
