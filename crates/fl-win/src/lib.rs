@@ -36,6 +36,12 @@ pub fn set_dark_title_bar(_hwnd: isize, _dark: bool) {}
 mod instance;
 pub use instance::{Instance, Listener, single_instance};
 
+mod foreground;
+pub use foreground::foreground_pid;
+
+mod speed;
+pub use speed::set_full_speed;
+
 /// Hide (`true`) or show the window on screen while the OS still treats it as
 /// visible, so GPUI keeps drawing frames into it. The main window opens
 /// cloaked and is uncloaked after its first frame, so no blank frame shows.

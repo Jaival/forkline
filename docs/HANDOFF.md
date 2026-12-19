@@ -1,40 +1,61 @@
-# Handoff: multi-account phase done (2026-12-17)
+# Handoff: slow launch fixed (2026-12-19)
 
-Current state only. The earlier note (G0-G5, multi-account steps 1-4,
-"Not investigated" bench notes, older decisions) is in
-`docs/handoff/archive/2026-12-17.md`; the one before in
+Current state only. Older notes: `docs/handoff/archive/2026-12-17.md` (G0-G5,
+multi-account steps 1-4, full "Not investigated" bench notes) and
 `docs/handoff/archive/2026-12-10.md`.
 
 ## Done
 
-The multi-account phase, `docs/design/multi-account-plan.md` steps 1-6
-(each step's "As built" note is in the plan). ADR:
+The multi-account phase, `docs/design/multi-account-plan.md` steps 1-6, is all
+merged on `main` (PRs #35, #36, #37, #39, #41, #42; the last two on
+2026-12-19). Each step's "As built" note is in the plan. ADR:
 `docs/adr/0002-one-database-per-account.md`.
 
-- Steps 1-4 merged on `main` (PRs #35, #36, #37, #39).
-- Step 5, account menu, palette commands, sign-out switches account (D6):
-  PR #41 (branch `multi-step5-ui`, base `main`). Written by Gemini 4 Neon.
-  Opus cross-check: pass, 2 findings fixed in `c932dff`.
-- Step 6, Remove account and ADR 0002: PR #42 (branch `multi-step6-remove`,
-  base `multi-step5-ui`). Neon cross-check: 2 reviews, every finding fixed.
-- Checks on the rebased step 6: workspace clippy and `cargo test --workspace`
-  pass.
+Not yet confirmed: the try by hand on real GitHub (see "Next", A).
 
 ## Next
 
-1. Merge PR #41, then PR #42 (retarget it to `main` if GitHub does not).
-2. Try it by hand on real GitHub: add a second account, switch, sign out,
-   remove each (the root one too). Check Credential Manager entries
-   `dev.forkline.app` / `github:<id>` go with the account.
-3. Pick the next phase with the user. Candidates: the "Not investigated"
-   items in the archived note (slow launch, bench foreground check, slow
-   UI-test waits).
+A. By hand, the user (needs a second GitHub account):
+
+1. Add the second account, switch between the two, sign out of each.
+2. Remove one account, add it again, then remove the other, so that the root
+   (first) account is removed once too. The only account cannot be removed.
+3. After each removal, check that its `dev.forkline.app` / `github:<id>` entry
+   is gone from Credential Manager.
+
+B. Slow launch, branch `slow-launch` (2026-12-19):
+
+1. Done: `fl-bench` prints whether the app window had the foreground, and the
+   CPU speed a new process gets against full speed.
+2. Done: the cause was the CPU, not the window activation. Windows ran the
+   app on the efficiency cores (logical CPUs 16-27 of the i7-14700HX) for the
+   whole launch when it was started from a background process, such as a bench
+   run by an agent. Evidence:
+   - In the old bench logs every phase of a slow launch is 3-4 times slower,
+     also `main`, which runs before there is a window.
+   - Of fresh test processes, 22 of 22 default ones ran on efficiency cores,
+     22 of 22 that opted out of power throttling on performance cores.
+   - The fix (`fl_win::set_full_speed` from `main` to the first frame), 5
+     alternated rounds: median `launch_ms` 1300 -> 451, `app_startup_ms`
+     190 -> 59; the other budget values did not change.
+   Not tested: whether a launch by hand (Start menu, Explorer) was ever slow.
+   The time before `main` (about 115 ms, 35 in a fast run) stays slow; the app
+   cannot change it.
+3. Done: the `test_support::wait_for` timeouts come with the same slow cores.
+   With the old 2 s limit put back, the fl-app tests timed out in 3 of 8 runs
+   on the efficiency cores (21-24 s a run) and in 0 of 12 at full speed
+   (16-18 s). The 10 s limit stays; no timeout occurred with it. Not
+   explained: full-speed runs were 7-10 s on 2026-12-13.
+
+The 30 fps rounds: not seen in these runs; the app was in front in all of
+them. If one occurs, the `foreground:` line now shows whether it was not.
 
 ## Open decisions
 
 - Removing the only account: left out (the window needs one; sign out keeps
   the cache). About 30 lines. See the plan's "Left out, ask first".
-- Step 6 has no bench: it adds no work at launch or while drawing.
+- Untracked `audit/` and `ui/` in the repo root: keep, commit or delete is the
+  user's choice. Leave them until then.
 
 ## Gotchas
 
@@ -46,17 +67,12 @@ The multi-account phase, `docs/design/multi-account-plan.md` steps 1-6
   identity lock a running `verified_token` holds.
 - `--offline` and bench runs never write `accounts.json`, so they hide
   "Remove account…" (`Accounts::can_remove`). Tests call `Accounts::persist`.
-- UI tests that wait for the engine can time out on a slow machine (archived
-  note, "Not investigated").
 - Stack, migrations, bench rules, `ViewRef` names: see "Gotchas" in the
-  archived note; all still hold.
-- Untracked `audit/` and `ui/` in the repo root are not this phase's; leave
-  them.
+  2026-12-17 archive; all still hold. Read the bench conditions there before
+  any bench run.
 
 ## Read first
 
 - `AGENTS.md` (Checks)
-- `docs/design/multi-account-plan.md`
-- `docs/adr/0002-one-database-per-account.md`
-- `crates/fl-app/src/accounts.rs`, `crates/fl-app/src/accounts/tests.rs`
-- `docs/handoff/archive/2026-12-17.md` (Gotchas, Not investigated)
+- `docs/handoff/archive/2026-12-17.md` (Not investigated, Gotchas)
+- `crates/fl-bench/src/main.rs`, `bench/budgets-gpui.json`
