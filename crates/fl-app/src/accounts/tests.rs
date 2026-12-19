@@ -391,6 +391,7 @@ fn the_account_menu_in_sidebar_and_rail_switches_and_adds_accounts(cx: &mut Test
         assert_eq!(menu.find(1usize).checked(), None, "inactive account unchecked");
         assert!(menu.try_find_by_label("Add account…").is_some());
         assert!(menu.try_find_by_label("Sign out").is_some());
+        assert!(menu.try_find_by_label("Remove account…").is_none(), "an offline run removes nothing");
         menu.click(1usize, cx);
         window.render_frame(cx);
     })
@@ -587,4 +588,114 @@ fn switching_to_a_signed_out_account_opens_it_and_prompts_sign_in(cx: &mut TestA
     assert_eq!(open_count(cx), 2, "bob opened on demand");
     assert_eq!(viewer(cx, &cx.read(|cx| ws_bob.read(cx).store().clone())), Some(20));
     wait_for(cx, "sign-in prompt on signed-out bob", |cx| cx.read(|cx| ws_bob.read(cx).sign_in().is_some()));
+}
+
+// ---- remove account (step 6) -------------------------------------------------
+
+fn finish<T: 'static>(cx: &mut TestAppContext, task: Task<T>) -> T {
+    let done = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = done.clone();
+    cx.spawn(async move |_| *out.borrow_mut() = Some(task.await)).detach();
+    wait_for(cx, "task done", |_| done.borrow().is_some());
+    done.take().unwrap()
+}
+
+/// The root account, open with its engine running, is removed while bob is
+/// on screen: its files and token go, the data directory and bob stay.
+#[gpui_kit::test]
+fn removing_the_root_account_deletes_its_files_and_token_only(cx: &mut TestAppContext) {
+    use fl_sync::auth::Tokens as _;
+
+    let dir = two_accounts("", "");
+    let mut file = File::load(dir.path()).unwrap().unwrap();
+    file.active = 20;
+    file.save(dir.path()).unwrap();
+    std::fs::create_dir_all(dir.path().join("git/o/r.git")).unwrap();
+    std::fs::write(dir.path().join("git/o/r.git/HEAD"), "ref: refs/heads/main").unwrap();
+    std::fs::create_dir_all(dir.path().join("accounts/20/git/o/r.git")).unwrap();
+    let tokens = std::sync::Arc::new(fl_sync::auth::Memory::default());
+    tokens.store("github:10", "me-token").unwrap();
+    tokens.store("github:20", "bob-token").unwrap();
+    let mut config = fl_sync::Config::test(crate::test_support::NO_GITHUB);
+    config.tokens = tokens.clone();
+
+    cx.executor().allow_parking();
+    cx.update(|cx| Accounts::init(dir.path(), config, false, false, cx)).unwrap();
+    cx.update(Accounts::persist);
+    let bob = cx.read(Accounts::active);
+    // Online: its sync loop and action worker hold the database.
+    let root = cx.update(|cx| Accounts::open_account(10, cx)).unwrap();
+    let refused = cx.update(|cx| Accounts::remove(bob.clone(), cx));
+    assert!(finish(cx, refused).is_err(), "not the one on screen");
+
+    let task = cx.update(|cx| Accounts::remove(root, cx));
+    finish(cx, task).unwrap();
+    for name in ["forkline.db", "forkline.db-wal", "forkline.db-shm", "git"] {
+        assert!(!dir.path().join(name).exists(), "{name} is gone");
+    }
+    assert!(dir.path().join("accounts/20/forkline.db").exists());
+    assert!(dir.path().join("accounts/20/git/o/r.git").exists());
+    assert_eq!(tokens.stored("github:10"), None);
+    assert_eq!(tokens.stored("github:20").as_deref(), Some("bob-token"));
+    let file = File::load(dir.path()).unwrap().unwrap();
+    assert_eq!((file.active, file.accounts.len(), file.accounts[0].id), (20, 1, 20));
+    assert_eq!(open_count(cx), 1);
+    assert_eq!(viewer(cx, &bob), Some(20));
+}
+
+/// "Remove account…" asks first; Remove switches to the other account and
+/// deletes the one that was on screen. Not offered with one account.
+#[gpui_kit::test]
+fn remove_account_asks_then_switches_and_deletes(cx: &mut TestAppContext) {
+    let dir = two_accounts("", "");
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    cx.update(Accounts::persist);
+    let me = cx.read(|cx| ws.read(cx).store().clone());
+    let bob = open_bob_signed_in(cx, handle, &ws);
+    let ws_bob = switch(cx, handle, &bob);
+    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).footer().read(cx).auth().is_some()));
+
+    crate::test_support::press(cx, handle, "ctrl-k");
+    let labels = cx.read(|cx| ws_bob.read(cx).palette().map(|p| p.read(cx).labels(cx)).unwrap_or_default());
+    assert!(labels.iter().any(|x| x == "Remove account…"), "{labels:?}");
+    crate::test_support::press(cx, handle, "escape");
+
+    let remove_from_menu = |cx: &mut TestAppContext| {
+        crate::test_support::click(cx, handle, "nav-account");
+        cx.update_window(handle, |_, window, cx| {
+            // 0 me, 1 bob, 2 separator, 3 Add account…, 4 Sign out, 5 Remove account…
+            let mut menu = window.within("popup-menu");
+            assert!(menu.try_find_by_label("Remove account…").is_some());
+            menu.click(5usize, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    remove_from_menu(cx);
+    assert!(window.has_pending_prompt());
+    window.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(shown_store(cx, handle), bob);
+    assert!(dir.path().join("accounts/20/forkline.db").exists());
+
+    remove_from_menu(cx);
+    window.simulate_prompt_answer("Remove");
+    wait_for(cx, "bob's folder is gone", |_| !dir.path().join("accounts/20").exists());
+    assert_eq!(shown_store(cx, handle), me);
+    let file = File::load(dir.path()).unwrap().unwrap();
+    assert_eq!((file.active, file.accounts.len()), (10, 1));
+    assert!(dir.path().join("forkline.db").exists());
+    let ws_me = shown_workspace(cx, handle);
+    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws_me.read(cx).footer().read(cx).auth().is_some()));
+    let errors = cx.read(|cx| ws_me.read(cx).footer().read(cx).errors_for_test());
+    assert!(errors.is_empty(), "the removed account is not reported as signed out: {errors:?}");
+
+    // One account left: nothing to remove.
+    crate::test_support::click(cx, handle, "nav-account");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.within("popup-menu").try_find_by_label("Remove account…").is_none());
+    })
+    .unwrap();
 }

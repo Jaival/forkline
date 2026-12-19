@@ -26,7 +26,7 @@ use crate::views::{
 };
 use crate::workspace::{
     DecreaseFontSize, GoBack, GoForward, GoTo, IncreaseFontSize, OpenAppearance, OpenRecents, OpenSignIn, OpenView,
-    ResetFontSize, SignOut, ToggleOpenHome, ToggleSidebar, ToggleTheme,
+    RemoveAccount, ResetFontSize, SignOut, ToggleOpenHome, ToggleSidebar, ToggleTheme,
 };
 use crate::theme::TextScale as _;
 
@@ -195,7 +195,11 @@ impl Palette {
             ),
         ];
         let mut account = Vec::new();
-        for acct in crate::accounts::Accounts::list(&store, cx) {
+        let accounts = crate::accounts::Accounts::list(&store, cx);
+        // The only account cannot be removed: the window needs one to show.
+        let removable =
+            accounts.len() > 1 && accounts.iter().any(|a| a.active) && crate::accounts::Accounts::can_remove(cx);
+        for acct in accounts {
             if acct.active {
                 continue;
             }
@@ -217,6 +221,9 @@ impl Palette {
             }
             Some(a) if a.signed_in => {}
             _ => account.push(action("Sign in to GitHub", None, OpenSignIn)),
+        }
+        if removable && !auth.is_some_and(|a| a.env_override) {
+            account.push(action("Remove account…", None, RemoveAccount));
         }
 
         // After the availability check above: that one needs the old focus.

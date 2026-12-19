@@ -36,6 +36,9 @@ pub struct Store {
     read_only: bool,
     /// The app's tokio runtime (`Accounts` owns it).
     runtime: tokio::runtime::Handle,
+    /// The engine's sync loop and action worker. They never end on their
+    /// own; [`Self::stop`] stops them.
+    loops: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl EventEmitter<DataChanged> for Store {}
@@ -98,7 +101,16 @@ impl Store {
         let sync = Engine::new(db.clone(), sync_config);
         let git = Arc::new(GitStore::new(data_dir));
         let drafts = cx.new(|_| Drafts::default());
-        let store = cx.new(|_| Self { db, sync: sync.clone(), git, drafts, offline, read_only, runtime: runtime.clone() });
+        let store = cx.new(|_| Self {
+            db,
+            sync: sync.clone(),
+            git,
+            drafts,
+            offline,
+            read_only,
+            runtime: runtime.clone(),
+            loops: Vec::new(),
+        });
 
         // Offline too: a queued action still changes local rows.
         let (tx, rx) = async_channel::unbounded::<Scope>();
@@ -115,10 +127,31 @@ impl Store {
         })
         .detach();
         if !offline {
-            runtime.spawn(sync.clone().run_sync());
-            runtime.spawn(sync.run_actions());
+            let loops = vec![runtime.spawn(sync.clone().run_sync()), runtime.spawn(sync.run_actions())];
+            store.update(cx, |store, _| store.loops = loops);
         }
         store
+    }
+
+    /// Stop the engine's sync loop and action worker and wait until they
+    /// have ended (Remove account). A loop waiting on GitHub lets go of the
+    /// engine's locks at once.
+    pub fn stop(&mut self, cx: &App) -> Task<()> {
+        let loops = std::mem::take(&mut self.loops);
+        for task in &loops {
+            task.abort();
+        }
+        cx.background_spawn(async move {
+            for task in loops {
+                // Ends once the aborted task has been dropped.
+                let _ = task.await;
+            }
+        })
+    }
+
+    /// The folder of this account's clones.
+    pub fn git_root(&self) -> &std::path::Path {
+        self.git.root()
     }
 
     pub fn db(&self) -> &Arc<Db> {

@@ -108,6 +108,16 @@ fn entry_in(db: &fl_db::Db, dir: &str) -> anyhow::Result<Option<Entry>> {
     Ok(viewer.map(|v| Entry { id: v.id, login: v.login, dir: dir.to_owned(), signed_out }))
 }
 
+/// A deletion's result: a file that is gone already is fine.
+fn remove(result: std::io::Result<()>, path: &Path) -> anyhow::Result<()> {
+    match result {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(anyhow::Error::new(e).context(format!("delete {}", path.display())))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub struct Accounts {
     /// Runs every account's engine. Held so that it lives as long as the app.
     runtime: tokio::runtime::Runtime,
@@ -393,6 +403,84 @@ impl Accounts {
                 .map(|a| a.id)
         };
         next_id.map(|id| Self::open_account(id, cx)).transpose()
+    }
+
+    /// Another account to show instead of `except` (opened if needed): a
+    /// signed-in one if there is one. `None`: `except` is the only account.
+    pub fn other(except: &Entity<Store>, cx: &mut App) -> anyhow::Result<Option<Entity<Store>>> {
+        if let Some(next) = Self::next_signed_in(except, cx)? {
+            return Ok(Some(next));
+        }
+        let this = cx.global::<Self>();
+        let except_dir = this.open.iter().find(|(_, s)| s == except).map(|(d, _)| d.as_str());
+        let id = this.file.accounts.iter().find(|a| Some(a.dir.as_str()) != except_dir).map(|a| a.id);
+        id.map(|id| Self::open_account(id, cx)).transpose()
+    }
+
+    /// Whether accounts can be removed: not in a bench or `--offline` run,
+    /// which never write `accounts.json`.
+    pub fn can_remove(cx: &App) -> bool {
+        cx.global::<Self>().persist
+    }
+
+    /// Delete the account of `store`, which is not on screen (D6). It leaves
+    /// the list at once, so no menu offers it meanwhile. Then its engine
+    /// stops, its token is deleted, its files are closed and deleted. The
+    /// root account deletes its files, never the data directory: that also
+    /// holds `accounts.json` and `accounts/`.
+    pub fn remove(store: Entity<Store>, cx: &mut App) -> Task<anyhow::Result<()>> {
+        let this = cx.global_mut::<Self>();
+        if !this.persist {
+            return Task::ready(Err(anyhow::anyhow!("Cannot remove the account: an offline or bench run keeps every account")));
+        }
+        if store == this.active {
+            return Task::ready(Err(anyhow::anyhow!("Cannot remove the account on screen")));
+        }
+        let Some(dir) = this.open.iter().find(|(_, s)| *s == store).map(|(d, _)| d.clone()) else {
+            return Task::ready(Err(anyhow::anyhow!("Cannot remove the account: it is not open")));
+        };
+        // Saved first: if that fails, nothing has changed yet.
+        let mut file = this.file.clone();
+        file.accounts.retain(|a| a.dir != dir);
+        if let Err(e) = file.save(&this.data_dir) {
+            return Task::ready(Err(e.context("Cannot remove the account")));
+        }
+        this.file = file;
+        this.open.retain(|(d, _)| *d != dir);
+        let path = this.data_dir.join(&dir);
+        let stop = store.update(cx, |s, cx| s.stop(cx));
+        let s = store.read(cx);
+        let (engine, db, git) = (s.sync().clone(), s.db().clone(), s.git_root().to_owned());
+        let runtime = cx.global::<Self>().runtime.handle().clone();
+        cx.spawn(async move |cx| {
+            stop.await;
+            // Deleting the token needs the owner from the database, so it
+            // goes before the database closes. Its failure does not keep the
+            // files: it is reported after they are gone.
+            let sign_out = cx.background_executor().spawn(runtime.spawn(async move { engine.sign_out().await })).await;
+            cx.background_executor()
+                .spawn(async move {
+                    db.close()?;
+                    if dir == ROOT {
+                        let db = fl_db::db_path(&path);
+                        for suffix in ["", "-wal", "-shm"] {
+                            let mut file = db.clone().into_os_string();
+                            file.push(suffix);
+                            remove(std::fs::remove_file(&file), Path::new(&file))?;
+                        }
+                        remove(std::fs::remove_dir_all(&git), &git)
+                    } else {
+                        remove(std::fs::remove_dir_all(&path), &path)
+                    }
+                })
+                .await
+                .map_err(|e| e.context("Cannot finish removing the account"))?;
+            match sign_out {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(anyhow::Error::new(e).context("The account is removed, but its GitHub token was not deleted")),
+                Err(e) => Err(anyhow::Error::new(e).context("The account is removed, but its GitHub token was not deleted")),
+            }
+        })
     }
 
     /// Open every closed signed-in account now (`--open-menu account`, so the

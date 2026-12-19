@@ -36,6 +36,7 @@ actions!(
         OpenPalette,
         OpenSignIn,
         SignOut,
+        RemoveAccount,
         OpenAppearance,
         ToggleSidebar,
         GoBack,
@@ -979,6 +980,61 @@ impl Workspace {
         self.sign_out(cx);
     }
 
+    /// Remove the account on screen (D6): ask first, naming what is not
+    /// sent yet, then switch to another account and delete this one's
+    /// token, database and clones. The only account cannot be removed.
+    pub(crate) fn remove_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let login = Accounts::login_of(&self.store, cx).unwrap_or_else(|| "this account".to_owned());
+        let unsent = store.db().read(fl_sync::queue::unsent).unwrap_or(0);
+        let (prs, drafts) = store.drafts().read(cx).totals();
+        let mut detail = format!("Forkline deletes {login}'s cached data, clones and sign-in from this computer.");
+        if unsent > 0 {
+            let actions = if unsent == 1 { "1 action".to_owned() } else { format!("{unsent} actions") };
+            detail.push_str(&format!(" {actions} not sent to GitHub yet will be lost."));
+        }
+        if drafts > 0 {
+            detail.push_str(&format!(" {}, lost too.", drafts::warning(prs, drafts)));
+        }
+        let title = format!("Remove {login}?");
+        let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Remove", "Cancel"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |this, window, cx| this.remove_now(window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn remove_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.store.clone();
+        let next = match Accounts::other(&old, cx) {
+            Ok(Some(next)) => next,
+            Ok(None) => return Store::notice(&old, "Add another account first, or sign out instead.", cx),
+            Err(e) => return Store::notice(&old, format!("Cannot remove the account: {e:#}"), cx),
+        };
+        // No flush or layout save: the account and its database go away.
+        let save_layout = self.save_layout;
+        // Not inside this workspace's update: the new one replaces it. The
+        // old account leaves the list before the new workspace is built, so
+        // its footer does not watch it.
+        window.defer(cx, move |window, cx| {
+            if let Err(e) = Accounts::activate(next, cx) {
+                Store::notice(&old, format!("Cannot remove the account: {e:#}"), cx);
+                return;
+            }
+            let task = Accounts::remove(old, cx);
+            show_active(save_layout, window, cx);
+            cx.spawn(async move |cx| {
+                if let Err(e) = task.await {
+                    // `remove` words the whole message.
+                    cx.update(|cx| Store::notice(&Accounts::active(cx), format!("{e:#}"), cx));
+                }
+            })
+            .detach();
+        });
+    }
+
     /// The sign-in state, once the footer has read it.
     pub(crate) fn auth<'a>(&self, cx: &'a App) -> Option<&'a fl_types::AuthState> {
         self.footer.read(cx).auth()
@@ -1087,10 +1143,7 @@ impl Workspace {
                 Store::notice(&old, format!("Cannot switch accounts: {e:#}"), cx);
                 return;
             }
-            window.replace_root(cx, |window, cx| {
-                let ws = cx.new(|cx| Workspace::new(save_layout, window, cx));
-                gpui_kit::component::Root::new(ws, window, cx)
-            });
+            show_active(save_layout, window, cx);
         });
     }
 
@@ -1123,6 +1176,14 @@ impl Workspace {
                 .await;
         }));
     }
+}
+
+/// Replace the window's root with a new workspace for the active account.
+fn show_active(save_layout: bool, window: &mut Window, cx: &mut App) {
+    window.replace_root(cx, |window, cx| {
+        let ws = cx.new(|cx| Workspace::new(save_layout, window, cx));
+        gpui_kit::component::Root::new(ws, window, cx)
+    });
 }
 
 /// Closing the window with unsent inline drafts asks first: they live in
@@ -1226,6 +1287,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_open_sign_in))
             .on_action(cx.listener(Self::on_sign_out))
+            .on_action(cx.listener(|this, _: &RemoveAccount, window, cx| this.remove_account(window, cx)))
             .on_action(cx.listener(Self::on_toggle_open_home))
             .on_action(cx.listener(Self::on_open_appearance))
             .on_action(cx.listener(Self::on_open_merge_batch))
