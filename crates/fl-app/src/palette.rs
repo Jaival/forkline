@@ -44,6 +44,8 @@ pub enum Run {
     /// Open the list of a saved view and apply its filter.
     OpenSaved(SavedView),
     DeleteView(i64),
+    /// Switch the window to another known account (by GitHub user id).
+    SwitchAccount(i64),
 }
 
 pub enum PaletteEvent {
@@ -172,7 +174,7 @@ impl Palette {
         })
         .collect();
 
-        let mut workspace = vec![
+        let workspace = vec![
             action("Back", Some("Alt+Left"), GoBack),
             action("Forward", Some("Alt+Right"), GoForward),
             action("Recent items", Some("Ctrl+Tab"), OpenRecents),
@@ -192,10 +194,29 @@ impl Palette {
                 ToggleOpenHome,
             ),
         ];
+        let mut account = Vec::new();
+        for acct in crate::accounts::Accounts::list(&store, cx) {
+            if acct.active {
+                continue;
+            }
+            let hint = if acct.signed_out {
+                Some(Hint::Text("Signed out".into()))
+            } else {
+                acct.unread.filter(|&n| n > 0).map(|n| Hint::Text(format!("{} unread", crate::text::count(n))))
+            };
+            account.push(Cmd {
+                label: format!("Switch to {}", acct.login),
+                hint,
+                run: Run::SwitchAccount(acct.id),
+            });
+        }
         match auth {
-            Some(a) if a.signed_in && !a.env_override => workspace.push(action("Sign out", None, SignOut)),
+            Some(a) if a.signed_in && !a.env_override => {
+                account.push(action("Add account…", None, OpenSignIn));
+                account.push(action("Sign out", None, SignOut));
+            }
             Some(a) if a.signed_in => {}
-            _ => workspace.push(action("Sign in to GitHub", None, OpenSignIn)),
+            _ => account.push(action("Sign in to GitHub", None, OpenSignIn)),
         }
 
         // After the availability check above: that one needs the old focus.
@@ -204,7 +225,13 @@ impl Palette {
         Self {
             store,
             state,
-            sections: vec![("Actions", items), ("Go to", go), ("Saved views", saved_cmds), ("Workspace", workspace)],
+            sections: vec![
+                ("Actions", items),
+                ("Go to", go),
+                ("Saved views", saved_cmds),
+                ("Workspace", workspace),
+                ("Account", account),
+            ],
             hits: Vec::new(),
             generation: 0,
             shown: Vec::new(),

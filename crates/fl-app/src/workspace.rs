@@ -476,7 +476,9 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&footer, window, |this, _, ev: &FooterEvent, window, cx| match ev {
                 FooterEvent::SignIn => this.open_sign_in(window, cx),
+                FooterEvent::Switch(store) => this.switch_to(store.clone(), window, cx),
             }),
+            cx.observe_global::<Accounts>(|_, cx| cx.notify()),
             // GPUI also calls this once after the window opens; act only on
             // a real change.
             cx.observe_window_appearance(window, {
@@ -684,10 +686,25 @@ impl Workspace {
         self.open_sign_in(window, cx);
     }
 
+    /// Show the sign-in dialog to add another account (from the account menu).
+    pub(crate) fn open_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Focus was on the closing dropdown menu; return to the active view on Cancel.
+        self.open_sign_in_with(false, window, cx);
+    }
+
     /// Show the sign-in dialog (once the footer has read the sign-in state).
     fn open_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sign_in_with(true, window, cx);
+    }
+
+    fn open_sign_in_with(&mut self, remember_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(auth) = self.footer.read(cx).auth().cloned() else { return };
         if self.sign_in.is_some() {
+            return;
+        }
+        // "Add account…" waits for an open dialog. The automatic prompt does
+        // not: the footer sends it only once.
+        if !remember_focus && (self.appearance.is_some() || self.merge_batch.is_some()) {
             return;
         }
         if self.palette.is_some() {
@@ -696,7 +713,7 @@ impl Workspace {
         if self.recents.is_some() {
             self.close_recents(window, cx);
         }
-        self.sign_in_return = window.focused(cx);
+        self.sign_in_return = remember_focus.then(|| window.focused(cx)).flatten();
         let dialog = cx.new(|cx| SignIn::new(self.store.clone(), auth, window, cx));
         self._sign_in_subscription = Some(cx.subscribe_in(&dialog, window, |this, _, ev: &SignInEvent, window, cx| {
             this.close_sign_in(window, cx);
@@ -884,6 +901,7 @@ impl Workspace {
                 })
                 .detach();
             }
+            Run::SwitchAccount(id) => self.switch_to_account(*id, window, cx),
         }
     }
 
@@ -1046,6 +1064,14 @@ impl Workspace {
         .detach();
     }
 
+    /// Open `account_id` if needed and switch this window to it.
+    pub(crate) fn switch_to_account(&mut self, account_id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        match Accounts::open_account(account_id, cx) {
+            Ok(store) => self.switch_to(store, window, cx),
+            Err(e) => Store::notice(&self.store, format!("Cannot switch accounts: {e:#}"), cx),
+        }
+    }
+
     /// Show another open account in this window: send what waits for its
     /// Undo, save the active view, then build a new workspace for `store`.
     pub(crate) fn switch_to(&mut self, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1135,12 +1161,14 @@ impl Render for Workspace {
         let titlebar_nav = self.nav.nav_state(cx);
         cx.set_global(NavContext { back_label: titlebar_nav.back_label.clone() });
         let draft_prs = self.store.read(cx).drafts().read(cx).prs();
-        let login = self
-            .footer
-            .read(cx)
-            .auth()
-            .filter(|a| a.signed_in)
-            .map(|a| a.login.clone().unwrap_or_else(|| "?".to_owned()));
+        let auth = self.footer.read(cx).auth();
+        let signed_in = auth.is_none_or(|a| a.signed_in);
+        let login = match auth {
+            Some(a) if a.signed_in => Some(a.login.clone().unwrap_or_else(|| "?".to_owned())),
+            Some(_) => Accounts::login_of(&self.store, cx),
+            None if !self.store.read(cx).read_only() => Accounts::login_of(&self.store, cx),
+            None => None,
+        };
         let (ws, pinned, login) = (cx.entity(), &self.pinned, login.as_deref());
         if self.window_width != window.viewport_size().width {
             self.window_width = window.viewport_size().width;
@@ -1149,7 +1177,7 @@ impl Render for Workspace {
         let nav = if self.shows_sidebar() {
             sidebar::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login, cx).into_any_element()
         } else {
-            rail::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login, cx).into_any_element()
+            rail::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login.map(|l| (l, signed_in)), cx).into_any_element()
         };
         // The new nav shows at once in a box whose width eases to its own:
         // the sidebar is clipped while the box grows, the rail sits at the

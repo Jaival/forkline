@@ -118,7 +118,7 @@ pub fn render(
                     .child(fl_ui::avatar(login, 26., p.avatar(login)))
                     .child(div().min_w_0().truncate().child(login.to_owned())),
             )
-            .dropdown_menu(rail::account_menu(ws, login))
+            .dropdown_menu(rail::account_menu(ws))
     });
     let theme_icon = if p.dark { IconName::Moon } else { IconName::Sun };
     let collapse = {

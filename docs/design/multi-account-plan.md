@@ -242,11 +242,20 @@ One branch and PR per step. Each ends with
      slow launch, not this step. Three new rounds lost the foreground and
      ran at 30 fps. `account_switch_ms` (switch -> first frame of the new
      workspace): median 9.8.
-5. **UI.** The account menu (sidebar and rail) lists the accounts with unread
+5. **UI.** Done 2026-12-16. The account menu (sidebar and rail) lists the accounts with unread
    counts and the active one checked, then "Add account…" and "Sign out". The
    palette gets "Switch to <login>", "Add account…" and "Sign out".
    - Check: gpui-kit tests for menu, palette and Cancel. Screenshots of both
      menus in a dark and a light theme.
+   - As built: `Accounts::list` reads the known accounts and (for open,
+     signed-in ones) their unread inbox counts on menu/palette open;
+     `Accounts::open_account` opens a closed account on demand when switched
+     to; `Accounts::next_signed_in` picks the next signed-in account after
+     sign-out (D6), triggered via `FooterEvent::Switch` while suppressing the
+     sign-in prompt during the handoff. `SignIn` titles itself "Add account"
+     with a "Cancel" button when already signed in. `--open-menu account`
+     opens signed-in accounts synchronously for menu screenshots. Checked by
+     eye (PrintWindow, sidebar and rail, dark and light themes).
 6. **Remove account** (D6), ADR 0002 (one database per account), handoff.
    - The engine loops never end today and hold the database open, and Windows
      does not delete open files. Stop both loops, wait for running tasks, drop

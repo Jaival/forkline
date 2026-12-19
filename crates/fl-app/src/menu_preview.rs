@@ -13,7 +13,7 @@ use gpui_kit::{App, Entity, WeakEntity, Window};
 use crate::workspace::Workspace;
 
 /// The names `--open-menu` takes.
-pub const NAMES: [&str; 6] = ["theme", "pinned", "pinned-colour", "repo-colour", "repo-filter", "all"];
+pub const NAMES: [&str; 7] = ["account", "theme", "pinned", "pinned-colour", "repo-colour", "repo-filter", "all"];
 
 /// Build the menus `name` shows (see [`NAMES`]): "pinned-colour" is the
 /// pinned menu with its "Colour" submenu and the first repo's colours open
@@ -25,6 +25,12 @@ pub fn build(name: &str, ws: &Entity<Workspace>, window: &mut Window, cx: &mut A
     let entries: Vec<(String, i64)> = pinned.iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect();
     let mut menus = Vec::new();
     let all = name == "all";
+    if all || name == "account" {
+        // Preview runs before the first frame's `open_background`; open the
+        // other signed-in accounts now so their unread counts show.
+        crate::accounts::Accounts::open_signed_in_now(cx);
+        menus.push(PopupMenu::build(window, cx, crate::rail::account_menu(ws)));
+    }
     if all || name == "theme" {
         menus.push(PopupMenu::build(window, cx, crate::rail::theme_menu(ws)));
     }
@@ -59,10 +65,11 @@ mod tests {
         let count = |cx: &mut TestAppContext, name: &str| {
             cx.update_window(handle, |_, window, cx| super::build(name, &ws, window, cx).len()).unwrap()
         };
+        assert_eq!(count(cx, "account"), 1);
         assert_eq!(count(cx, "theme"), 1);
         assert_eq!(count(cx, "pinned-colour"), 2);
         assert_eq!(count(cx, "repo-colour"), 0);
-        assert_eq!(count(cx, "all"), 4);
+        assert_eq!(count(cx, "all"), 5);
     }
 
     #[test]
