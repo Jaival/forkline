@@ -31,7 +31,7 @@ const COMMENT_TEMPLATES: [&str; 5] = [
 
 const EVENT_KINDS: [&str; 4] = ["labeled", "assigned", "referenced", "closed"];
 
-pub fn seed(tx: &Transaction<'_>) -> Result<()> {
+pub fn seed(tx: &Transaction<'_>, now: i64) -> Result<()> {
     // `viewer` is what agent 1's sign-in writes; used by "Review requests".
     tx.execute(
         "INSERT OR IGNORE INTO settings(key, value_json) VALUES ('viewer', '{\"id\":1,\"login\":\"octocat\"}')",
@@ -133,11 +133,14 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
          FROM issues WHERE id % 25 = 0;
          -- Notified items were last opened halfway through their comments,
          -- so the reading pane shows its \"New since your last view\" divider.
-         UPDATE issues SET last_viewed_at = (created_at + updated_at) / 2 WHERE id % 25 = 0;
-         -- A release notification without a linked issue.
-         INSERT INTO notifications(id, repo_id, subject_type, issue_id, title, reason, unread, done, updated_at)
-           SELECT 'rel' || id, id, 'Release', NULL, 'v1.' || id || '.0 released', 'subscribed', 1, 0, 1798000000 - id
-           FROM repos WHERE id <= 8;",
+         UPDATE issues SET last_viewed_at = (created_at + updated_at) / 2 WHERE id % 25 = 0;",
+    )?;
+    // Release notifications without a linked issue.
+    tx.execute(
+        "INSERT INTO notifications(id, repo_id, subject_type, issue_id, title, reason, unread, done, updated_at)
+         SELECT 'rel' || id, id, 'Release', NULL, 'v1.' || id || '.0 released', 'subscribed', 1, 0, ?1 - id
+         FROM repos WHERE id <= 8",
+        [now],
     )?;
     Ok(())
 }

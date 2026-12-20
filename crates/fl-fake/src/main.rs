@@ -59,9 +59,9 @@ fn main() -> anyhow::Result<()> {
             }
         }
         // Per-area fixtures; each module is owned by one Phase 1 agent.
-        repo::seed(&tx)?;
-        lists::seed(&tx)?;
-        pr::seed(&tx)?;
+        repo::seed(&tx, NOW)?;
+        lists::seed(&tx, NOW)?;
+        pr::seed(&tx, NOW)?;
         explore::seed(&tx, NOW)?;
         git::seed(&tx, &fixture)?;
         // Index after all seed modules, so comments they add are searchable too.

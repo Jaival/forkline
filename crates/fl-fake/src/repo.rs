@@ -4,13 +4,12 @@
 
 use fl_db::rusqlite::{Result, Transaction};
 
-const NOW: i64 = 1_798_000_000;
 const LOGINS: [&str; 6] = ["octocat", "hubot", "monalisa", "ferris", "gopher", "tux"];
 const LANGS: [&str; 5] = ["Rust", "TypeScript", "Go", "Python", "Shell"];
 const LICENSES: [&str; 3] = ["MIT", "Apache-2.0", "GPL-3.0"];
 const CHECKS: [Option<&str>; 4] = [Some("SUCCESS"), Some("FAILURE"), Some("PENDING"), None];
 
-pub fn seed(tx: &Transaction<'_>) -> Result<()> {
+pub fn seed(tx: &Transaction<'_>, now: i64) -> Result<()> {
     for (i, login) in LOGINS.iter().enumerate().skip(1) {
         tx.execute(
             "INSERT OR IGNORE INTO users(id,login,name) VALUES (?1,?2,?2)",
@@ -41,7 +40,7 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
                     format!("{id:03x}{n:04x}{:033x}", id * 7919 + n),
                     format!("Fixture commit {n} for project {id:03}"),
                     LOGINS[(id + n) as usize % LOGINS.len()],
-                    NOW - n * 5_400 - id * 60,
+                    now - n * 5_400 - id * 60,
                     CHECKS[(id + n) as usize % CHECKS.len()],
                 ),
             )?;
@@ -49,7 +48,7 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
         for n in 0..(1 + id % 6) {
             tx.execute(
                 "INSERT INTO releases(id,repo_id,tag,name,published_at) VALUES (?1,?2,?3,?4,?5)",
-                (id * 10 + n, id, format!("v1.{n}.0"), format!("Release 1.{n}"), NOW - (6 - n) * 864_000),
+                (id * 10 + n, id, format!("v1.{n}.0"), format!("Release 1.{n}"), now - (6 - n) * 864_000),
             )?;
         }
         for (u, _) in LOGINS.iter().enumerate() {
@@ -60,7 +59,7 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
         }
         // Rising curve over the last 60 days ending at the repo's star count.
         let stars = id * 13;
-        let today = NOW / 86_400;
+        let today = now / 86_400;
         for d in 0..60_i64 {
             tx.execute(
                 "INSERT INTO star_history(repo_id,day,stars) VALUES (?1,?2,?3)",
