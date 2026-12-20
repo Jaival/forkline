@@ -800,12 +800,7 @@ impl Workspace {
         cx.set_global(fonts);
         gpui_kit::component::Theme::update(cx, |t| crate::fonts::write_kit(&fonts, t));
         window.refresh();
-        let db = self.store.read(cx).db().clone();
-        let value = size.to_string();
-        cx.background_spawn(async move {
-            let _ = db.write(|c| layout::set_setting(c, "font_size", &value));
-        })
-        .detach();
+        self.store.read(cx).save_settings(vec![("font_size", Some(size.to_string()))], cx);
     }
 
     /// The open "Appearance…" dialog, if any.
@@ -923,14 +918,7 @@ impl Workspace {
         crate::theme::apply(mode, Some(window), cx);
         window.refresh();
         let value = choices.settings().into_iter().find(|(key, _)| *key == "theme").and_then(|(_, v)| v);
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move {
-            let _ = db.write(|c| match &value {
-                Some(v) => layout::set_setting(c, "theme", v),
-                None => layout::delete_setting(c, "theme"),
-            });
-        })
-        .detach();
+        self.store.read(cx).save_settings(vec![("theme", value)], cx);
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
@@ -957,14 +945,8 @@ impl Workspace {
         if narrow || !self.save_layout {
             return;
         }
-        let open = self.sidebar_open;
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move {
-            let _ = db.write(|c| {
-                if open { layout::delete_setting(c, SIDEBAR_KEY) } else { layout::set_setting(c, SIDEBAR_KEY, "\"closed\"") }
-            });
-        })
-        .detach();
+        let value = (!self.sidebar_open).then(|| "\"closed\"".to_owned());
+        self.store.read(cx).save_settings(vec![(SIDEBAR_KEY, value)], cx);
     }
 
     #[cfg(test)]
@@ -1153,7 +1135,7 @@ impl Workspace {
         }
         self._save_task = None;
         if let Ok(json) = serde_json::to_string(&self.nav.dump(cx)) {
-            let _ = self.store.read(cx).db().write(|c| layout::set_setting(c, NAV_KEY, &json));
+            write_layout(self.store.read(cx).db(), &json);
         }
     }
 
@@ -1170,11 +1152,16 @@ impl Workspace {
             });
             let Ok(Some(json)) = json else { return };
             cx.background_executor()
-                .spawn(async move {
-                    let _ = db.write(|c| layout::set_setting(c, NAV_KEY, &json));
-                })
+                .spawn(async move { write_layout(&db, &json) })
                 .await;
         }));
+    }
+}
+
+/// Save the active view. A failed write is logged.
+fn write_layout(db: &fl_db::Db, json: &str) {
+    if let Err(e) = db.write(|c| layout::set_setting(c, NAV_KEY, json)) {
+        eprintln!("forkline: cannot save the layout: {e:#}");
     }
 }
 

@@ -13,7 +13,6 @@
 //! here while the dialog is open ([`Appearance::step_size`]). Like the sign-in dialog it never closes itself: it
 //! emits [`AppearanceEvent`] and the workspace closes it.
 
-use fl_db::queries::layout;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
@@ -222,19 +221,7 @@ impl Appearance {
         window.refresh();
         let mut rows = self.choices.settings().to_vec();
         rows.extend(self.fonts.settings().into_iter().chain([self.icons.setting()]).map(|(key, value)| (key, Some(value))));
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move {
-            let _ = db.write(|c| {
-                for (key, value) in &rows {
-                    match value {
-                        Some(v) => layout::set_setting(c, key, v)?,
-                        None => layout::delete_setting(c, key)?,
-                    }
-                }
-                Ok(())
-            });
-        })
-        .detach();
+        self.store.read(cx).save_settings(rows, cx);
         cx.emit(AppearanceEvent::Close);
     }
 

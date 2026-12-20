@@ -14,7 +14,7 @@ starting, honor its STOP conditions, and update your row when done.
 | 004 | [Files tab drops out-of-date thread reads](004-files-tab-thread-reload-guard.md) | P1 | S | — | DONE (2026-12-20) |
 | 003 | [One list of data-changed scopes](003-data-changed-scope-constants.md) | P2 | S | — | REJECTED (superseded by G5 step 3: scope enum + subscribe helper, 2026-12-10) |
 | 005 | [Reading-pane text box and return focus](005-reading-pane-text-box-and-return-focus.md) | P2 | M | 001 | TODO |
-| 008 | [Settings saved through one helper that reports failures](008-settings-save-helper.md) | P2 | S | — | TODO |
+| 008 | [Settings saved through one helper that reports failures](008-settings-save-helper.md) | P2 | S | — | DONE (2026-12-20; also `views/settings.rs` and `views/list_view.rs`) |
 | 006 | [Repositories and Explore share repo row parts](006-shared-repo-row-parts.md) | P3 | S | 001 | TODO |
 | 007 | [Flat lists share one header bar](007-shared-list-header.md) | P3 | S | 006 | TODO |
 | 009 | [Overlays share a backdrop base and dialog surface](009-shared-overlay-and-dialog-surface.md) | P3 | S | 008 | TODO |

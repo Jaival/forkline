@@ -27,7 +27,9 @@ pub fn open_home(store: &Entity<Store>, cx: &App) -> bool {
 pub fn set_open_home(store: &Entity<Store>, on: bool, cx: &mut App) {
     let db = store.read(cx).db().clone();
     let value = if on { "true" } else { "false" };
-    let _ = db.write(|c| layout::set_setting(c, OPEN_HOME_KEY, value));
+    if let Err(e) = db.write(|c| layout::set_setting(c, OPEN_HOME_KEY, value)) {
+        eprintln!("forkline: cannot save settings: {e:#}");
+    }
     Store::emit_changed(store, Scope::SETTINGS, cx);
 }
 

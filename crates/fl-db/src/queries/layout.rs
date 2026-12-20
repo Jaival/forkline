@@ -32,6 +32,17 @@ pub fn set_setting(conn: &Connection, key: &str, value_json: &str) -> rusqlite::
     Ok(())
 }
 
+/// Set each `(key, value_json)`; `None` deletes the key. Stops at the first error.
+pub fn set_settings<K: AsRef<str>, V: AsRef<str>>(conn: &Connection, rows: &[(K, Option<V>)]) -> rusqlite::Result<()> {
+    for (key, value) in rows {
+        match value {
+            Some(v) => set_setting(conn, key.as_ref(), v.as_ref())?,
+            None => delete_setting(conn, key.as_ref())?,
+        }
+    }
+    Ok(())
+}
+
 pub fn delete_setting(conn: &Connection, key: &str) -> rusqlite::Result<()> {
     conn.prepare_cached("DELETE FROM settings WHERE key = ?1")?.execute([key])?;
     Ok(())
