@@ -11,7 +11,7 @@ starting, honor its STOP conditions, and update your row when done.
 |------|-------|----------|--------|------------|--------|
 | 001 | [fl-app UI tests use one set of helpers](001-shared-ui-test-helpers.md) | P1 | S | — | DONE (first commit of G5 step 4, 2026-12-13; `click` in `signin` and `merge_batch` tests stays local: no shared match) |
 | 002 | [Queue shows read failures and uses the shared list helpers](002-queue-uses-shared-list-helpers.md) | P1 | S | 001 | DONE (in G5 step 4, 2026-12-13) |
-| 004 | [Files tab drops out-of-date thread reads](004-files-tab-thread-reload-guard.md) | P1 | S | — | TODO |
+| 004 | [Files tab drops out-of-date thread reads](004-files-tab-thread-reload-guard.md) | P1 | S | — | DONE (2026-12-20) |
 | 003 | [One list of data-changed scopes](003-data-changed-scope-constants.md) | P2 | S | — | REJECTED (superseded by G5 step 3: scope enum + subscribe helper, 2026-12-10) |
 | 005 | [Reading-pane text box and return focus](005-reading-pane-text-box-and-return-focus.md) | P2 | M | 001 | TODO |
 | 008 | [Settings saved through one helper that reports failures](008-settings-save-helper.md) | P2 | S | — | TODO |

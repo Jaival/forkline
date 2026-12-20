@@ -63,6 +63,8 @@ pub struct FilesTab {
     pub(super) viewed: Rc<HashSet<SharedString>>,
     threads: Vec<ReviewThread>,
     more_threads: bool,
+    /// Bumped per thread reload; a read that finishes after a newer one started is dropped.
+    threads_generation: u32,
     checks: Vec<PrCheck>,
     /// Index in `files` of the file `]`, `[` and `v` act on.
     pub(super) current: Option<usize>,
@@ -107,6 +109,7 @@ impl FilesTab {
             viewed: Rc::default(),
             threads: Vec::new(),
             more_threads: false,
+            threads_generation: 0,
             checks,
             current: None,
             diff: None,
@@ -182,6 +185,8 @@ impl FilesTab {
     /// Read the threads again (after a reply or resolve, or a sync). Cards
     /// keep their place; new threads go last.
     fn reload_threads(&mut self, cx: &mut Context<Self>) {
+        self.threads_generation += 1;
+        let generation = self.threads_generation;
         let pr_id = self.pr_id;
         let task = self.store
             .read(cx)
@@ -189,6 +194,9 @@ impl FilesTab {
         cx.spawn(async move |this, cx| {
             let Ok(page) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
+                if this.threads_generation != generation {
+                    return;
+                }
                 let old: Vec<i64> = this.threads.iter().map(|t| t.id).collect();
                 let mut threads = page.items;
                 threads.sort_by_key(|t| {
