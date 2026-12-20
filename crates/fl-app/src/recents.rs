@@ -13,7 +13,8 @@ use gpui_kit::{
 
 use crate::icons::{ListIcons, Mark};
 use crate::motion::hover_bg;
-use crate::theme::{ActivePalette as _, RADIUS, RADIUS_LG, RADIUS_SM, TextScale as _, scaled};
+use crate::overlay::DialogSurface as _;
+use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 
 actions!(recents, [Next, Prev, Confirm, Dismiss]);
@@ -209,13 +210,8 @@ impl Render for Recents {
             .on_action(cx.listener(Self::on_dismiss))
             .w(px(520.))
             .overflow_hidden()
-            .rounded(RADIUS_LG)
-            .border_1()
-            .border_color(p.border)
-            .bg(p.control)
-            .text_color(p.text)
+            .dialog_surface(&p)
             .text_body()
-            .shadow_lg()
             .child(
                 h_flex()
                     .px(px(14.))

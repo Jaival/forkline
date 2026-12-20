@@ -21,7 +21,7 @@ use crate::drafts;
 use crate::footer::{Footer, FooterEvent};
 use crate::palette::{Palette, PaletteEvent, Run};
 use crate::recents::{RecentItem, Recents, RecentsEvent};
-use crate::{motion, rail, sidebar, titlebar, views as app_views};
+use crate::{motion, overlay, rail, sidebar, titlebar, views as app_views};
 use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
 use crate::store::{self, Store};
@@ -1307,15 +1307,9 @@ impl Render for Workspace {
             .children(palette.map(|(palette, t, live)| {
                 // Over the main pane; a click outside the box closes it.
                 deferred(
-                    div()
-                        .id("palette-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
+                    overlay::backdrop("palette-backdrop", live)
                         .when(live, |d| {
-                            d.occlude()
-                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
+                            d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
                         })
                         .child(
                             div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
@@ -1335,15 +1329,9 @@ impl Render for Workspace {
             }))
             .children(recents.map(|(recents, t, live)| {
                 deferred(
-                    div()
-                        .id("recents-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
+                    overlay::backdrop("recents-backdrop", live)
                         .when(live, |d| {
-                            d.occlude()
-                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_recents(window, cx)))
+                            d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_recents(window, cx)))
                         })
                         .child(
                             div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
@@ -1365,13 +1353,7 @@ impl Render for Workspace {
                 // Modal: the backdrop takes clicks but does not close it.
                 let backdrop = cx.palette().backdrop;
                 deferred(
-                    div()
-                        .id("signin-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .when(live, |d| d.occlude())
+                    overlay::backdrop("signin-backdrop", live)
                         .bg(backdrop.opacity(backdrop.a * t))
                         .flex()
                         .justify_center()
@@ -1388,13 +1370,7 @@ impl Render for Workspace {
                 // Modal like sign-in: the backdrop takes clicks but does not close it.
                 let backdrop = cx.palette().backdrop;
                 deferred(
-                    div()
-                        .id("merge-batch-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .when(live, |d| d.occlude())
+                    overlay::backdrop("merge-batch-backdrop", live)
                         .bg(backdrop.opacity(backdrop.a * t))
                         .flex()
                         .justify_center()
@@ -1411,13 +1387,7 @@ impl Render for Workspace {
                 // Modal, but without a dimmed backdrop: the app behind it
                 // shows each change live.
                 deferred(
-                    div()
-                        .id("appearance-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .when(live, |d| d.occlude())
+                    overlay::backdrop("appearance-backdrop", live)
                         .flex()
                         .justify_center()
                         .pt(px(48.))

@@ -24,7 +24,8 @@ use gpui_kit::{
 };
 
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, RADIUS, RADIUS_LG, TextScale as _};
+use crate::overlay::DialogSurface as _;
+use crate::theme::{ActivePalette as _, RADIUS, TextScale as _};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -288,13 +289,8 @@ impl Render for MergeBatch {
             .w(px(620.))
             .p_5()
             .gap_3()
-            .rounded(RADIUS_LG)
-            .border_1()
-            .border_color(p.border)
-            .bg(p.control)
-            .text_color(p.text)
+            .dialog_surface(&p)
             .text_body()
-            .shadow_lg()
             .child(
                 div()
                     .text_size(crate::theme::scaled(16.))
