@@ -13,12 +13,12 @@ starting, honor its STOP conditions, and update your row when done.
 | 002 | [Queue shows read failures and uses the shared list helpers](002-queue-uses-shared-list-helpers.md) | P1 | S | 001 | DONE (in G5 step 4, 2026-12-13) |
 | 004 | [Files tab drops out-of-date thread reads](004-files-tab-thread-reload-guard.md) | P1 | S | — | DONE (2026-12-20) |
 | 003 | [One list of data-changed scopes](003-data-changed-scope-constants.md) | P2 | S | — | REJECTED (superseded by G5 step 3: scope enum + subscribe helper, 2026-12-10) |
-| 005 | [Reading-pane text box and return focus](005-reading-pane-text-box-and-return-focus.md) | P2 | M | 001 | TODO |
+| 005 | [Reading-pane text box and return focus](005-reading-pane-text-box-and-return-focus.md) | P2 | M | 001 | DONE (2026-12-20) |
 | 008 | [Settings saved through one helper that reports failures](008-settings-save-helper.md) | P2 | S | — | DONE (2026-12-20; also `views/settings.rs` and `views/list_view.rs`) |
-| 006 | [Repositories and Explore share repo row parts](006-shared-repo-row-parts.md) | P3 | S | 001 | TODO |
-| 007 | [Flat lists share one header bar](007-shared-list-header.md) | P3 | S | 006 | TODO |
-| 009 | [Overlays share a backdrop base and dialog surface](009-shared-overlay-and-dialog-surface.md) | P3 | S | 008 | TODO |
-| 010 | [Small backend de-dups (fake clock, fl-db tests, REST paging)](010-backend-small-dedups.md) | P3 | S | 008 | TODO (step B done in G5 step 2, `68343e7`; step C in G5 step 5, 2026-12-14; run A only) |
+| 006 | [Repositories and Explore share repo row parts](006-shared-repo-row-parts.md) | P3 | S | 001 | DONE (2026-12-20) |
+| 007 | [Flat lists share one header bar](007-shared-list-header.md) | P3 | S | 006 | DONE (2026-12-20; Repositories and Explore only, Home no longer has this bar) |
+| 009 | [Overlays share a backdrop base and dialog surface](009-shared-overlay-and-dialog-surface.md) | P3 | S | 008 | DONE (2026-12-20; also Recents and the merge batch dialog) |
+| 010 | [Small backend de-dups (fake clock, fl-db tests, REST paging)](010-backend-small-dedups.md) | P3 | S | 008 | DONE (step B in G5 step 2, `68343e7`; step C in G5 step 5, 2026-12-14; step A 2026-12-20) |
 | 011 | [Links to GitHub, panes that fit, readable small text](011-ui-links-narrow-window-contrast.md) | P1 | M | PRs #23, #26, #27 | DONE (PR #30, merged 2026-12-13; benched 2026-12-13: 11 of 12 rounds within budget, the other in the 30 fps slow mode that also hit the base) |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale)
