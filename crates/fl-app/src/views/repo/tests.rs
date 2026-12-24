@@ -130,3 +130,21 @@ fn picking_a_colour_shows_at_once_and_is_saved(cx: &mut TestAppContext) {
     cx.read(|cx| assert_eq!(repo_color("acme/rocket", cx), auto));
     assert_eq!(query_i64(cx, "SELECT count(*) FROM repos WHERE color IS NOT NULL"), 0);
 }
+
+/// A colour the database refuses goes back, and says so.
+#[gpui_kit::test]
+fn a_colour_that_is_not_saved_goes_back_and_says_so(cx: &mut TestAppContext) {
+    use crate::theme::{ActivePalette as _, repo_color};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, ws, _view) = open(cx, dir.path(), 1);
+    let auto = cx.read(|cx| repo_color("acme/rocket", cx));
+    let other = cx.read(|cx| (0..10u8).find(|i| cx.palette().repo(*i) != auto).unwrap());
+    crate::test_support::drop_table(cx, "repos");
+    cx.update(|cx| crate::repo_color::set(&crate::accounts::Accounts::active(cx), 1, "acme/rocket", Some(other), cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(repo_color("acme/rocket", cx), auto);
+        let text = ws.read(cx).sync_watch().read(cx).notice().cloned().unwrap_or_default();
+        assert!(text.starts_with("Cannot save the colour: "), "{text}");
+    });
+}
