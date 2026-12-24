@@ -2,7 +2,7 @@
 //! one menu for repositories (with the pinned ones), the expand button, the theme menu and the account
 //! avatar.
 
-use fl_types::{IssueId, RepoSummary};
+use fl_types::RepoSummary;
 use fl_ui::avatar;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -16,21 +16,15 @@ use gpui_kit::{
 };
 
 use crate::accounts::{AccountItem, Accounts};
+use crate::sidebar::Nav;
 use crate::theme::{ActivePalette as _, Choices, RADIUS, RAIL_BUTTON, RAIL_WIDTH, TextScale as _};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
-/// `active`: the focused tab's view; its button is highlighted. `account`: the
-/// active account `(login, signed_in)`, shown as an avatar at the bottom.
-pub fn render(
-    ws: &Entity<Workspace>,
-    active: Option<&ViewRef>,
-    inbox_unread: u32,
-    pinned: &[RepoSummary],
-    draft_prs: &[(IssueId, usize)],
-    account: Option<(&str, bool)>,
-    cx: &App,
-) -> impl IntoElement + use<> {
+/// `account`: the active account `(login, signed_in)`, shown as an avatar at
+/// the bottom.
+pub fn render(nav: &Nav, account: Option<(&str, bool)>, cx: &App) -> impl IntoElement + use<> {
+    let Nav { ws, active, inbox_unread, pinned, draft_prs } = *nav;
     let p = cx.palette();
     // Quiet at rest (faint, 16 px); the selected one gets the accent, a soft
     // box and a bar on the rail's left edge.
@@ -71,7 +65,7 @@ pub fn render(
     let nav = |id: &'static str, view_ref: ViewRef, tip: SharedString| {
         let ws = ws.clone();
         // A filtered Pulls tab or a Search tab with a query still lights its button.
-        let selected = active.is_some_and(|a| a.same_kind(&view_ref));
+        let selected = active.same_kind(&view_ref);
         let btn = view_button(id, &view_ref, tip, selected)
             .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.go_to(view_ref.clone(), window, cx)));
         slot(selected, btn.into_any_element())
@@ -100,7 +94,7 @@ pub fn render(
 
     // Repositories, Starred, Explore and the pinned repos share one button.
     let repos_selected =
-        active.is_some_and(|a| matches!(a, ViewRef::Repos | ViewRef::Repo { .. } | ViewRef::Starred | ViewRef::Explore));
+        matches!(active, ViewRef::Repos | ViewRef::Repo { .. } | ViewRef::Starred | ViewRef::Explore);
     let repos = slot(
         repos_selected,
         view_button("nav-repos-menu", &ViewRef::Repos, "Repositories".into(), repos_selected)

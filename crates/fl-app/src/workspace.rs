@@ -891,14 +891,18 @@ impl Workspace {
             None if !self.store.read(cx).read_only() => Accounts::login_of(&self.store, cx),
             None => None,
         };
-        let (ws, pinned, login) = (cx.entity(), &self.pinned, login.as_deref());
+        let (ws, login) = (cx.entity(), login.as_deref());
+        let nav = sidebar::Nav {
+            ws: &ws,
+            active: &active,
+            inbox_unread: self.inbox_unread,
+            pinned: &self.pinned,
+            draft_prs: &draft_prs,
+        };
         let (nav, width) = if self.shows_sidebar() {
-            let nav = sidebar::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login, cx).into_any_element();
-            (nav, crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()))
+            (sidebar::render(&nav, login, cx).into_any_element(), crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()))
         } else {
-            let account = login.map(|l| (l, signed_in));
-            let nav = rail::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, account, cx).into_any_element();
-            (nav, px(RAIL_WIDTH))
+            (rail::render(&nav, login.map(|l| (l, signed_in)), cx).into_any_element(), px(RAIL_WIDTH))
         };
         let width = motion::ease_to("nav-width", f32::from(width), motion::SIDEBAR, window, cx);
         cx.set_global(NavWidth(width));
