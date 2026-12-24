@@ -55,13 +55,20 @@ fn resolve_labels(store: &Entity<Store>, view_ref: &ViewRef, cx: &App) -> (Optio
     (repo_name, item)
 }
 
+/// One step of the back / forward history. The label is kept here, so the title
+/// bar needs no database read when the view is no longer cached.
+struct Visit {
+    view_ref: ViewRef,
+    label: SharedString,
+}
+
 /// Tab-free workspace navigation: one active view, an LRU view cache, back/forward
 /// history, and an MRU list for the `Ctrl+Tab` switcher.
 pub struct SingleNav {
     store: Entity<Store>,
     pub cache: Vec<CachedView>,
     pub active: ViewRef,
-    history: Vec<ViewRef>,
+    history: Vec<Visit>,
     history_ix: usize,
     recents: Vec<ViewRef>,
 }
@@ -77,11 +84,12 @@ impl SingleNav {
             repo_name,
             item,
         };
+        let visit = Visit { view_ref: initial.clone(), label: entry.title() };
         Self {
             store,
             cache: vec![entry],
             active: initial.clone(),
-            history: vec![initial.clone()],
+            history: vec![visit],
             history_ix: 0,
             recents: vec![initial],
         }
@@ -133,9 +141,9 @@ impl SingleNav {
 
     pub fn open(&mut self, view_ref: ViewRef, window: &mut Window, cx: &mut App) -> FocusHandle {
         let ix = self.ensure(&view_ref, false, window, cx);
-        if self.history.get(self.history_ix) != Some(&view_ref) {
+        if self.history.get(self.history_ix).is_none_or(|v| v.view_ref != view_ref) {
             self.history.truncate(self.history_ix + 1);
-            self.history.push(view_ref.clone());
+            self.history.push(Visit { view_ref: view_ref.clone(), label: self.cache[ix].title() });
             if self.history.len() > MAX_HISTORY {
                 self.history.remove(0);
             }
@@ -163,7 +171,7 @@ impl SingleNav {
             return None;
         }
         self.history_ix -= 1;
-        let target = self.history[self.history_ix].clone();
+        let target = self.history[self.history_ix].view_ref.clone();
         let ix = self.ensure(&target, false, window, cx);
         self.touch_recent(&target);
         self.active = target;
@@ -175,7 +183,7 @@ impl SingleNav {
             return None;
         }
         self.history_ix += 1;
-        let target = self.history[self.history_ix].clone();
+        let target = self.history[self.history_ix].view_ref.clone();
         let ix = self.ensure(&target, false, window, cx);
         self.touch_recent(&target);
         self.active = target;
@@ -195,9 +203,9 @@ impl SingleNav {
         if let Some(entry) = self.cache.iter_mut().find(|c| c.view_ref == old) {
             entry.view_ref = new_ref.clone();
             entry.reload_labels(&self.store, cx);
-        }
-        if let Some(slot) = self.history.get_mut(self.history_ix) {
-            *slot = new_ref.clone();
+            if let Some(visit) = self.history.get_mut(self.history_ix) {
+                *visit = Visit { view_ref: new_ref.clone(), label: entry.title() };
+            }
         }
         self.recents.retain(|r| r != &old && r != &new_ref);
         self.recents.insert(0, new_ref.clone());
@@ -208,6 +216,9 @@ impl SingleNav {
     pub fn reload_labels(&mut self, cx: &App) {
         for entry in &mut self.cache {
             entry.reload_labels(&self.store, cx);
+            for visit in self.history.iter_mut().filter(|v| v.view_ref == entry.view_ref) {
+                visit.label = entry.title();
+            }
         }
     }
 
@@ -229,20 +240,10 @@ impl SingleNav {
         self.history_ix + 1 < self.history.len()
     }
 
-    fn label_of(&self, view_ref: &ViewRef, cx: &App) -> SharedString {
-        if let Some(entry) = self.cache.iter().find(|c| &c.view_ref == view_ref) {
-            return entry.title();
-        }
-        let (repo_name, item) = resolve_labels(&self.store, view_ref, cx);
-        match item {
-            Some(item) => format!("#{} {}", item.number, item.title).into(),
-            None => view_ref.title_with(repo_name.as_deref()),
-        }
-    }
-
-    pub fn nav_state(&self, cx: &App) -> titlebar::NavState {
-        let back_label = self.history_ix.checked_sub(1).and_then(|i| self.history.get(i)).map(|v| self.label_of(v, cx));
-        let forward_label = self.history.get(self.history_ix + 1).map(|v| self.label_of(v, cx));
+    pub fn nav_state(&self) -> titlebar::NavState {
+        let label = |ix: usize| self.history.get(ix).map(|v| v.label.clone());
+        let back_label = self.history_ix.checked_sub(1).and_then(label);
+        let forward_label = label(self.history_ix + 1);
         titlebar::NavState {
             can_back: self.can_back(),
             can_forward: self.can_forward(),

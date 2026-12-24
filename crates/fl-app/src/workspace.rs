@@ -1002,7 +1002,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let nav_state = self.nav.nav_state(cx);
+        let nav_state = self.nav.nav_state();
         cx.set_global(NavContext { back_label: nav_state.back_label.clone() });
         let nav = self.navigation(window, cx);
         let main_pane = self.main_pane(cx);
@@ -1429,6 +1429,34 @@ mod tests {
             assert!(ws.read(cx).recents().is_none());
             assert_eq!(groups(ws.read(cx), cx), [["Inbox", "Home", "*#42 ship stream"]]);
         });
+    }
+
+    /// The Back label comes from the history, not from the database, also when
+    /// that page is no longer cached.
+    #[gpui_kit::test]
+    fn the_back_label_needs_no_database_read(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = open_seeded(
+            cx,
+            dir.path(),
+            "INSERT INTO users(id, login) VALUES (1, 'me');
+             INSERT INTO repos(id, node_id, owner, name, updated_at) VALUES (1, 'R', 'o', 'a', 0);
+             INSERT INTO issues(id, node_id, repo_id, number, is_pr, state, title, author_id, created_at, updated_at)
+               VALUES (7, 'I', 1, 42, 1, 'open', 'ship stream', 1, 0, 10);",
+        );
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open(ViewRef::Pr { id: 7 }, window, cx);
+                ws.open(ViewRef::Home, window, cx);
+                ws.nav.cache.retain(|c| c.view_ref != ViewRef::Pr { id: 7 });
+                // No change event: only a read while drawing would see it.
+                ws.store.read(cx).db().write(|c| c.execute("UPDATE issues SET title = 'other'", [])).unwrap();
+            });
+            window.render_frame(cx);
+            assert_eq!(cx.global::<NavContext>().back_label.as_deref(), Some("#42 ship stream"));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
