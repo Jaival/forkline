@@ -29,7 +29,7 @@ changes the code anyway, not as a phase of its own.
    differs from the plan is in the "As built" notes. Only its bench run is
    open, see below.
 2. `docs/design/sync-plan.md`: sync, engine and interface. **Next.** S1-S3 are
-   decided. Step 7 now has an activity tray, which the user asked for; T1-T3
+   decided. Step 7 now has an activity tray, which the user asked for; T1-T4
    (its place, what it shows, cancel) are decided too.
 3. `docs/design/motion-plan.md`: animations. Draft; starts with a prototype.
 
@@ -97,9 +97,9 @@ them. If one occurs, the `foreground:` line now shows whether it was not.
 
 ## Open decisions
 
-- T4 in `docs/design/sync-plan.md`, step 7: does the text of a cancelled
-  comment go back into the reply field? Blocks nothing.
-- Decided 2026-12-24: S1-S3 of the sync plan, all yes. The only account can be
+None.
+
+- Decided 2026-12-24: S1-S3 and T1-T4 of the sync plan. The only account can be
   removed (built, see step 6 of the multi-account plan), and the untracked
   `audit/` and `ui/` are deleted.
 

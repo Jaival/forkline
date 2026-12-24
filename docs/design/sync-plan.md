@@ -1,6 +1,6 @@
 # Plan 2 of 3: sync, engine and interface
 
-Date: 2026-12-24. Status: ready. `refresh-plan.md` is merged; S1-S3 and T1-T3
+Date: 2026-12-24. Status: ready. `refresh-plan.md` is merged; S1-S3 and T1-T4
 (the activity tray of step 7) are decided.
 
 ## Goal
@@ -178,6 +178,7 @@ Decided by the user on 2026-12-24:
 | T1 | Where is the tray? | On the sidebar, as branches on a line that rises from the avatar. It covers nothing, is where the sync state already is, and is the line of the logo. Not picked: a pill that floats over the page, one line in the title bar (both are in the mockup of commit `e342d06`). |
 | T2 | Does the routine sync show as a task? | No. It runs every minute and would never let the tray rest. The first sync, "Sync now" and a failure do show. |
 | T3 | Can you cancel a change that still waits, for example offline? | Yes, until it is being sent. |
+| T4 | Does the text of a cancelled comment go back into the reply field? | Yes, if that field is empty. |
 
 **What a task is:** every change in the action queue; what runs outside it
 (first sync, "Sync now", removing an account); and the 6 seconds in which
@@ -206,9 +207,15 @@ only before the first of them is sent. `run_actions` stays as it is.
 - `own` keeps the last value GitHub confirmed when a newer change of the same
   field replaces an older one. Cancelling the newer one goes back to that
   value, not to the older change.
-- The text of a cancelled comment is gone, as with `Discard` today. Open, not
-  blocking: put it back into the reply field if that is empty (T4,
-  recommended).
+- The text goes back to where it was written (T4), so `queue::cancel` returns
+  the action it dropped. A comment and the text of a review go to the reply
+  field, a reply in a review thread to the field of that thread, and the inline
+  comments of a review back to the drafts (`Drafts::restore`, as Undo does).
+- Today the reply text lives only in the pane that shows the item
+  (`shown.reply`). If another item is on show, `Drafts` keeps the text for the
+  session, and the field opens with it when the item is opened again.
+- If something is already written in that field, it stays, and the text of the
+  cancelled comment is dropped. `Discard` of a refused change stays as it is.
 
 **Account block** (bottom of the sidebar; in the rail, the ring and the
 tooltip):
@@ -249,7 +256,8 @@ let you see tidepool/relay any more. Unpin it or ask for access."
 **Verify:** a UI test for each row of the table; captures in dark, light and
 High contrast; the sign-in and two-account tests from plan 1 still pass. For
 cancel: a waiting change of each kind is rolled back and never sent; one that
-is being sent is not touched; two changes of one field.
+is being sent is not touched; two changes of one field; the text comes back
+with the item on show, with another one on show, and not over newer text.
 
 ### 8. Close
 
