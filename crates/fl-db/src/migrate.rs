@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0012_repo_color.sql"),
     include_str!("../migrations/0013_search_hits.sql"),
     include_str!("../migrations/0014_reread_labels.sql"),
+    include_str!("../migrations/0015_source_state.sql"),
 ];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;

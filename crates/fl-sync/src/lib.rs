@@ -17,7 +17,7 @@ pub mod sync;
 
 pub use engine::{Config, Engine, Identity, Polled};
 
-use fl_types::CmdError;
+use fl_types::{CmdError, SyncError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -51,6 +51,18 @@ impl Error {
     /// The next source of a sync pass would fail in the same way.
     pub fn stops_the_pass(&self) -> bool {
         matches!(self, Self::Network(_) | Self::RateLimited { .. } | Self::Unauthorized | Self::Db(_))
+    }
+}
+
+impl From<&Error> for SyncError {
+    fn from(e: &Error) -> Self {
+        match e {
+            Error::Network(_) => Self::Offline,
+            Error::RateLimited { until } => Self::Limit { until: *until },
+            Error::Api { status: 403 | 451, .. } => Self::NoAccess,
+            Error::Api { status: 404 | 410, .. } => Self::NotFound,
+            e => Self::Other(e.to_string()),
+        }
     }
 }
 

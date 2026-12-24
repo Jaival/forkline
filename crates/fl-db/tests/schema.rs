@@ -186,6 +186,7 @@ fn query_plans_use_indexes() {
     ];
     let mut queries: Vec<(String, Vec<Value>)> = queries.map(|q| (q, Vec::new())).into();
     queries.extend(filters.iter().map(|f| queries::lists::issue_list_sql(f, req)));
+    queries.push((queries::sync::repo_sources_sql(), Vec::new()));
     queries.push((queries::explore::STARRED_BY_SQL.into(), vec![Value::Integer(1), Value::Integer(3)]));
     for grouped in [false, true] {
         for repo_id in [None, Some(1)] {
@@ -327,4 +328,52 @@ fn set_settings_sets_and_deletes() {
     db.write(|c| queries::layout::set_settings(c, &[("a", None), ("b", Some("3"))])).unwrap();
     assert_eq!(db.read(|c| queries::layout::setting(c, "a")).unwrap(), None);
     assert_eq!(db.read(|c| queries::layout::setting(c, "b")).unwrap().as_deref(), Some("3"));
+}
+
+/// The time of the summary is that of the source that is furthest behind; a
+/// failure does not move it.
+#[test]
+fn sync_status_of_each_source() {
+    use fl_db::sync_state::{SourceKey, State, make_due, save_failure, save_state, state};
+    use fl_types::{SourceStatus, SyncError, SyncSource};
+    let (_d, db) = fresh();
+    let status = || db.read(queries::sync::status).unwrap();
+    db.write(|c| {
+        c.execute_batch(
+            "INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1), (2,'R','o','b',0,1), (3,'R','o','c',0,0);",
+        )?;
+        save_state(c, SourceKey::Inbox, &State::synced(300))?;
+        save_state(c, SourceKey::Searches, &State::synced(200))?;
+        save_state(c, SourceKey::Repo(1), &State::synced(100))
+    })
+    .unwrap();
+    assert_eq!(status().last_synced_at, None, "o/b was not tried yet");
+    assert_eq!((status().repos_synced, status().repos_pinned), (1, 2));
+
+    db.write(|c| save_failure(c, SourceKey::Repo(2), 400, &SyncError::Other("GitHub 502: x".into()))).unwrap();
+    assert_eq!(status().last_synced_at, Some(100));
+    assert_eq!((status().repos_synced, status().repos_pinned), (2, 2));
+    let b = SourceStatus {
+        source: SyncSource::Repo { id: 2, name: "o/b".into() },
+        last_synced_at: None,
+        error: Some(SyncError::Other("GitHub 502: x".into())),
+        running: false,
+    };
+    let sources = status().sources;
+    assert_eq!(sources.last(), Some(&b));
+    assert_eq!(sources.len(), 6, "four that are always there, two pinned repos: {sources:?}");
+
+    // A failure waits like a success, but at most five minutes.
+    let of = |key| db.read(|c| state(c, key)).unwrap();
+    let failed = of(SourceKey::Repo(2));
+    assert!(!failed.is_due(699, 1800) && failed.is_due(700, 1800));
+    let synced = of(SourceKey::Repo(1));
+    assert!(!synced.is_due(1899, 1800) && synced.is_due(1900, 1800));
+    db.write(|c| make_due(c, SourceKey::Repo(1))).unwrap();
+    assert!(of(SourceKey::Repo(1)).is_due(101, 1800));
+    assert_eq!(status().last_synced_at, Some(100), "due, but still as old as it is");
+
+    db.write(|c| save_state(c, SourceKey::Repo(2), &State::synced(500))).unwrap();
+    assert_eq!(status().sources.last().unwrap().error, None);
+    assert!(!of(SourceKey::Repo(2)).is_due(799, 300));
 }

@@ -100,6 +100,7 @@ pub async fn explore(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emi
                AND NOT EXISTS (SELECT 1 FROM issues i WHERE i.repo_id = repos.id)",
             [],
         )?;
+        save_state(&tx, SourceKey::Explore, &State::synced(now))?;
         tx.commit()?;
         Ok(())
     })

@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fl_db::sync_state::{REPO_KEY_SQL, SourceKey, State, save_state, state};
-use fl_types::Scope;
+use fl_db::sync_state::{SourceKey, save_failure, state, synced_repos};
+use fl_types::{Scope, SyncError};
 
 use super::Engine;
 use crate::github::LOW_REMAINING;
@@ -48,17 +48,15 @@ impl Engine {
     pub async fn sync_once(&self) {
         let was_paused = self.paused();
         let result = self.try_sync().await;
-        let mut rt = self.rt();
-        match result {
-            Ok(()) => rt.error = None,
-            Err(e @ (Error::RateLimited { .. } | Error::Unauthorized)) => {
-                drop(rt);
-                // `try_sync` has noted a 401 with the token it used.
-                self.note_github_error(None, &e);
-                rt = self.rt();
-            }
-            Err(e) => rt.error = Some(e.to_string()),
+        if let Err(e) = &result {
+            // `try_sync` has noted a 401 with the token it used.
+            self.note_github_error(None, e);
         }
+        let mut rt = self.rt();
+        rt.error = match result {
+            Err(e @ (Error::Db(_) | Error::Invalid(_) | Error::Api { .. })) => Some(e.to_string()),
+            _ => None,
+        };
         if was_paused && !rt.paused_until.is_some_and(|t| t > now()) {
             rt.paused_until = None;
         }
@@ -87,97 +85,93 @@ impl Engine {
         result
     }
 
-    /// Sync whatever is due with `token`. Stops between stages when the user
+    /// Sync whatever is due with `token`. Stops between sources when the user
     /// signs out or in again; that sign-in wakes a new pass.
     async fn sync_due(&self, token: &str) -> Result<()> {
         let replaced = || self.rt().token.as_deref() != Some(token);
         let now = now();
         let emit = |s: Scope| self.emit(s);
-        let (repos, searches, notes, due) = read(&self.db, move |c| {
-            let repos = state(c, SourceKey::Repos)?.last_synced_at.unwrap_or(0);
-            let searches = state(c, SourceKey::Searches)?.last_synced_at.unwrap_or(0);
-            let n = state(c, SourceKey::Inbox)?;
-            let notes = n.last_synced_at.unwrap_or(0) + n.poll_interval.unwrap_or(0).max(NOTIFICATIONS_MIN);
-            let due: Vec<(i64, String)> = c
-                .prepare(&format!(
-                    "SELECT r.id, r.owner || '/' || r.name FROM repos r
-                     LEFT JOIN sync_state s ON s.key = {REPO_KEY_SQL}
-                     WHERE r.pinned = 1 AND r.sync_enabled = 1 AND COALESCE(s.last_synced_at, 0) + ?1 <= ?2"
-                ))?
-                .query_map([DEEP_EVERY, now], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            Ok((repos, searches, notes, due))
+        let (repos_due, inbox_due, searches_due, explore_due, due) = read(&self.db, move |c| {
+            let due = |key, every| Ok::<_, Error>(state(c, key)?.is_due(now, every));
+            let inbox = state(c, SourceKey::Inbox)?;
+            let inbox_due = inbox.is_due(now, inbox.poll_interval.unwrap_or(0).max(NOTIFICATIONS_MIN));
+            let mut repos = Vec::new();
+            for id in synced_repos(c)? {
+                if due(SourceKey::Repo(id), DEEP_EVERY)? {
+                    repos.push(id);
+                }
+            }
+            Ok((
+                due(SourceKey::Repos, REPOS_EVERY)?,
+                inbox_due,
+                due(SourceKey::Searches, DEEP_EVERY)?,
+                due(SourceKey::Explore, REPOS_EVERY)?,
+                repos,
+            ))
         })
         .await?;
 
-        let repos_due = repos + REPOS_EVERY <= now;
         if repos_due {
-            sync::repos(&self.gh, token, &self.db, now, &emit).await?;
-            if write(&self.db, move |c| Ok(sync::auto_pin(c, now)?)).await? > 0 {
-                emit(Scope::REPOS);
-                // The new pins are due on the next pass.
-                self.wake();
-            }
+            let run = async {
+                sync::repos(&self.gh, token, &self.db, now, &emit).await?;
+                if write(&self.db, move |c| Ok(sync::auto_pin(c, now)?)).await? > 0 {
+                    emit(Scope::REPOS);
+                    // The new pins are due on the next pass.
+                    self.wake();
+                }
+                Ok(())
+            };
+            self.run_source(SourceKey::Repos, now, run).await?;
         }
         if replaced() {
             return Ok(());
         }
-        if notes <= now {
-            sync::notifications(&self.gh, token, &self.db, now, &emit).await?;
+        if inbox_due {
+            self.run_source(SourceKey::Inbox, now, sync::notifications(&self.gh, token, &self.db, now, &emit)).await?;
         }
-        let mut repo_error = None;
-        for (repo_id, full_name) in due {
+        for id in due {
             if replaced() {
                 return Ok(());
             }
             self.check_budget()?;
-            let run = sync::deep(&self.gh, token, &self.db, repo_id, now, &emit);
-            if let Some(e) = self.run_source(SourceKey::Repo(repo_id), now, run).await? {
-                repo_error = Some(format!("{full_name}: {e}"));
-            }
+            self.run_source(SourceKey::Repo(id), now, sync::deep(&self.gh, token, &self.db, id, now, &emit)).await?;
         }
         if replaced() {
             return Ok(());
         }
-        if searches + DEEP_EVERY <= now {
+        if searches_due {
             self.check_budget()?;
-            let run = sync::searches(&self.gh, token, &self.db, now, &emit);
-            if let Some(e) = self.run_source(SourceKey::Searches, now, run).await? {
-                repo_error = repo_error.or(Some(format!("Search: {e}")));
-            }
+            self.run_source(SourceKey::Searches, now, sync::searches(&self.gh, token, &self.db, now, &emit)).await?;
         }
         if replaced() {
             return Ok(());
         }
-        // Explore goes last on the repo tick: it is the first thing to skip
-        // when the budget is low.
-        if repos_due && !self.gh.rate().is_some_and(|(remaining, _)| remaining < LOW_REMAINING) {
-            match sync::explore(&self.gh, token, &self.db, now, &emit).await {
-                Ok(()) => self.rt().note = None,
-                Err(e) if e.stops_the_pass() => return Err(e),
-                // Explore is optional (an org may block OAuth Apps): a
-                // muted note, once per launch, not a sync error.
-                Err(e) => {
-                    let note = format!("Explore: {e}");
-                    let mut rt = self.rt();
-                    rt.note = rt.noted.insert(note.clone()).then_some(note);
-                }
-            }
+        // Explore goes last: it is the first thing to skip when the budget is
+        // low.
+        if explore_due && !self.gh.rate().is_some_and(|(remaining, _)| remaining < LOW_REMAINING) {
+            let failed = self.run_source(SourceKey::Explore, now, sync::explore(&self.gh, token, &self.db, now, &emit)).await?;
+            // Explore is optional (an org may block OAuth Apps): a muted
+            // note, once per launch, not an alert.
+            let mut rt = self.rt();
+            rt.note = failed.map(|e| format!("Explore: {e}")).filter(|note| rt.noted.insert(note.clone()));
         }
-        match repo_error {
-            Some(e) => Err(Error::Invalid(e)),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
-    /// Run one source. `Ok(Some(error))`: it failed, but the others can go on
-    /// (e.g. one repo was deleted). It then waits its turn like a synced one.
+    /// Run one source and keep how it went. An error that would stop the
+    /// other sources too is not the source's: it comes back as `Err`, and the
+    /// source stays due. Any other error is `Ok(Some(error))`.
     async fn run_source(&self, key: SourceKey, now: i64, run: impl Future<Output = Result<()>>) -> Result<Option<Error>> {
-        match run.await {
+        self.rt().running = Some(key);
+        let result = run.await;
+        self.rt().running = None;
+        match result {
             Ok(()) => Ok(None),
             Err(e) if e.stops_the_pass() => Err(e),
             Err(e) => {
-                write(&self.db, move |c| Ok(save_state(c, key, &State::synced(now))?)).await?;
+                let error = SyncError::from(&e);
+                write(&self.db, move |c| Ok(save_failure(c, key, now, &error)?)).await?;
+                self.emit(Scope::SYNC);
                 Ok(Some(e))
             }
         }

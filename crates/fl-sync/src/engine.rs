@@ -15,6 +15,7 @@ mod status;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use fl_db::Db;
+use fl_db::sync_state::SourceKey;
 use fl_types::Scope;
 use tokio::sync::Notify;
 
@@ -60,7 +61,11 @@ enum Blocked {
 #[derive(Default)]
 struct Runtime {
     paused_until: Option<i64>,
+    /// Why the last pass stopped, if that was neither the connection, nor the
+    /// limit, nor the token.
     error: Option<String>,
+    /// The source that is syncing now.
+    running: Option<SourceKey>,
     /// Shown muted in the account block until the next Explore pass.
     note: Option<String>,
     /// Notes already shown this launch: each shows once.
