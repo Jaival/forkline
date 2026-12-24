@@ -61,7 +61,7 @@ fn flatten(rows: &[QueueRow], flat: bool, collapsed: &HashSet<QueueGroup>) -> Ve
     items
 }
 
-/// The footer text when only `sent` of `total` "Done all" actions went in.
+/// The notice when only `sent` of `total` "Done all" actions went in.
 fn done_failed_text(sent: usize, total: usize, error: &str) -> String {
     let failed = total - sent;
     format!("Marked {sent} of {total} done. {failed} failed: {error}")
@@ -313,7 +313,7 @@ impl Queue {
     }
 
     /// Send the pending "Done all" now. If some do not go in (e.g. sync
-    /// dropped the notification meanwhile), the footer says so and the rows
+    /// dropped the notification meanwhile), a notice says so and the rows
     /// come back.
     pub(super) fn flush_done(&mut self, cx: &mut Context<Self>) {
         self._done_timer = None;

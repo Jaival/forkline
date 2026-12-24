@@ -1,6 +1,6 @@
 //! Sign-in dialog: the GitHub device flow, or a pasted personal access token.
 //!
-//! The workspace shows it as an overlay, like the palette. The footer asks
+//! The workspace shows it as an overlay, like the palette. The account block asks
 //! for it while signed out: at launch, and again when GitHub rejects the
 //! token (`Unauthorized`; the engine then emits `sync`). The dialog never
 //! closes itself: it emits [`SignInEvent`] and the workspace closes it and

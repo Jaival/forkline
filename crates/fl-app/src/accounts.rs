@@ -311,7 +311,7 @@ impl Accounts {
     }
 
     /// Open every other signed-in account, so its engine sends its queued
-    /// actions and the footer can name its problems (D4). The databases open
+    /// actions and the account block can name its problems (D4). The databases open
     /// on a background thread; call this after the first frame.
     pub fn open_background(cx: &mut App) {
         let this = cx.global::<Self>();
