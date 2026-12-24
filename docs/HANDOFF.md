@@ -1,4 +1,4 @@
-# Handoff: visual refresh is built, sync is next (2026-12-24)
+# Handoff: visual refresh is merged, sync is next (2026-12-24)
 
 Current state only. Older notes: `docs/handoff/archive/2026-12-17.md` (G0-G5,
 multi-account steps 1-4, full "Not investigated" bench notes) and
@@ -17,6 +17,7 @@ Merged since then:
 - PR #44: CI checks and review rules.
 - PR #45: the cleanup plans that were still open, `plans/README.md`.
 - PR #46: the only account can be removed.
+- PRs #47-#49 and #51-#56: the visual refresh, all 8 steps.
 
 ## Next
 
@@ -24,24 +25,21 @@ Three phases, in this order, one thread each.
 Each plan also has a "Code quality" part: clean-up happens in the step that
 changes the code anyway, not as a phase of its own.
 
-1. `docs/design/refresh-plan.md`: new look and colours. **All 8 steps are
-   built**; what differs from the plan is in their "As built" notes. Step 1 is
-   merged (PR #47). The others wait for a merge, each on top of the one
-   before: PRs #48 (`refresh-frame`), #49 (`refresh-lists`), #51
-   (`refresh-thread`), #52 (`refresh-diff`), #53 (`refresh-comments`), #54
-   (`refresh-repo`), #55 (`refresh-rest`) and the one of step 8
-   (`refresh-close`). Merge them in this order.
-2. `docs/design/sync-plan.md`: sync, engine and interface. **Next**, when the
-   refresh is merged. Draft; S1-S3 are open.
+1. `docs/design/refresh-plan.md`: new look and colours. **Merged**; what
+   differs from the plan is in the "As built" notes. Only its bench run is
+   open, see below.
+2. `docs/design/sync-plan.md`: sync, engine and interface. **Next.** S1-S3 are
+   decided. Step 7 now has an activity tray, which the user asked for; its
+   questions T1-T3 are open and block only that step.
 3. `docs/design/motion-plan.md`: animations. Draft; starts with a prototype.
 
 ## Open: the full bench run of the refresh
 
 Step 8 asks for one full bench run against `bench/budgets-gpui.json`. The
 user put it off on 2026-12-24, while another project was building on the same
-computer. Do it on `refresh-close` (or on `main` after the merge), with
-the conditions in the 2026-12-17 archive, on a cool laptop, and write the
-result in step 8 of the plan. Steps 3, 4 and 5 were benched by themselves.
+computer. When the user asks for it, do it on `main` with the conditions in
+the 2026-12-17 archive, on a cool laptop, and write the result in step 8 of
+the plan. Steps 3, 4 and 5 were benched by themselves.
 Look at `app_startup_ms` (budget 70): the first run of a series passed with 55,
 warm runs were at 69-72 before step 5 and 75-81 after it.
 
@@ -99,8 +97,11 @@ them. If one occurs, the `foreground:` line now shows whether it was not.
 
 ## Open decisions
 
-- None. Decided 2026-12-24: the only account can be removed (built, see the
-  plan's step 6), and the untracked `audit/` and `ui/` are deleted.
+- T1-T3 in `docs/design/sync-plan.md`, step 7: the activity tray. Mockup:
+  `docs/design/mockups/activity-tray.html`.
+- Decided 2026-12-24: S1-S3 of the sync plan, all yes. The only account can be
+  removed (built, see step 6 of the multi-account plan), and the untracked
+  `audit/` and `ui/` are deleted.
 
 ## Gotchas
 

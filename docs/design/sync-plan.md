@@ -1,6 +1,7 @@
 # Plan 2 of 3: sync, engine and interface
 
-Date: 2026-12-24. Status: draft. Starts after `refresh-plan.md` is merged.
+Date: 2026-12-24. Status: ready. `refresh-plan.md` is merged; S1-S3 are
+decided. Open: the activity tray of step 7 (T1-T3), before that step starts.
 
 ## Goal
 
@@ -51,9 +52,9 @@ running app yet; each fix starts with a failing test.
   the main limit (REST best practices), so polling REST lists stays cheap.
   GraphQL has no such answer, so refreshes there need a limit.
 
-For the user to decide, when this phase starts:
+Decided by the user on 2026-12-24:
 
-| | Question | Recommendation |
+| | Question | Decision |
 |---|---|---|
 | S1 | Fetch an item again when you open it? | Yes, if it is older than 60 s. The cached one shows at once; the new one replaces it when it arrives. |
 | S2 | Fetch the issue behind a notification from a repository you did not pin? | Yes, only that one item. Then every inbox row opens. |
@@ -165,7 +166,33 @@ minute, before and after.
 
 ### 7. The sync interface
 
-First a mockup of the panel and its states, then the code.
+The user asked on 2026-12-24 for a tray that shows everything while it
+happens: sending, updating, deleting. It takes the place of the "sync panel"
+this step had before. Mockup with three places for it and every state:
+`docs/design/mockups/activity-tray.html`.
+
+For the user to decide, before this step starts:
+
+| | Question | Recommendation |
+|---|---|---|
+| T1 | Where is the tray? A: on the sidebar, as branches on a line from the avatar. B: a pill that floats over the page. C: one line in the title bar. | A. It covers nothing, is where the sync state already is, and is the line of the logo. |
+| T2 | Does the routine sync show as a task? | No. It runs every minute and would never let the tray rest. The first sync, "Sync now" and a failure do show. |
+| T3 | Can you cancel a change that still waits, for example offline? | Yes, until it is being sent. This changes the action queue, which this plan otherwise leaves alone (see "Risks"). |
+
+**What a task is:** every change in the action queue; what runs outside it
+(first sync, "Sync now", removing an account); and the 6 seconds in which
+"Done all" and Approve can be undone. The Undo beside the list and the button
+stays.
+
+**A task in the tray:** waits (small ring), runs (turning ring, or a ring that
+fills when the count is known), is over (check mark, for 3 s) or was refused
+(red cross, until `Try again` or `Discard`). Changes made in one go are one
+task: "Marking 48 as done, 31 of 48". The closed tray shows at most three and
+"2 more"; the most urgent is nearest to the avatar.
+
+**What the engine has to add:** which action is being sent now, and what was
+sent lately. A finished action leaves the queue at once, so the last ones are
+kept in memory, not in the database.
 
 **Account block** (bottom of the sidebar; in the rail, the ring and the
 tooltip):
@@ -183,13 +210,18 @@ tooltip):
 
 The most important state wins, from the bottom of the table to the top.
 
-**Sync panel** (click the line): what plan 1 only moved gets one home.
+The line has room for about 18 characters at the normal text size. Longer
+texts of the table are for the head of the opened tray; the line gets a short
+form: "1 not saved", "Offline, 3 waiting".
+
+**Opened tray** (click the tray or the line, `Ctrl+J`): what plan 1 only moved
+gets one home.
 
 - The state in one sentence, and `Sync now`.
-- Your changes: waiting ones, and refused ones with their reason, `Try again`
-  and `Discard`.
-- Sources: inbox, searches, each repository, with "2 min ago" or the reason it
-  failed.
+- The tasks: refused ones with their reason, `Try again` and `Discard`; then
+  what runs, what waits, and the last ones that are over.
+- Sources, folded: inbox, searches, each repository, with "2 min ago" or the
+  reason it failed.
 
 **In place:** a pull request that is being fetched again shows it at its
 checks, not as a spinner over the page. A repository that failed says so on
