@@ -13,6 +13,63 @@
   tests in `fl-app`; Windows 11 window conventions; state colours keep GitHub's
   meaning (green open, purple merged or done, red closed, grey draft).
 
+## Layout and colour
+
+Decision, 2026-12-24: one rounded sheet on a darker frame, no divider lines,
+and one ladder of lightness for every theme. The reasons, the numbers and what
+was built: `docs/design/refresh-plan.md`.
+
+### Frame and sheet
+
+- The **frame** (`surface`) holds the title bar, the navigation and the lists.
+  The **sheet** (`bg`, `parts::sheet`) holds what you read: an item, a
+  repository, Settings.
+- The sheet has round corners and a margin of frame to the right and below. It
+  clips to a rectangle, so its content must not fill its own corners.
+- Dialogs, menus, the reply bar and other parts over the page float: `raised`,
+  `edge` and `shadow`, from `parts::Floating`.
+
+### No lines
+
+- Space, the sheet and the fill of a row separate things. Do not draw a line
+  between two parts of a page or a dialog.
+- A box with its own fill has a border in `edge`: a faint rim in most themes,
+  a clear line in High contrast. High contrast always keeps visible edges.
+- `border` and `border_strong` are for what has no other fill: a text field on
+  the sheet, an outline button, a picture of a theme.
+- The line of the logo is not a divider. It joins things that follow each
+  other: the thread, the commits, the file list. Beside an empty pane it is
+  the picture.
+
+### Colours
+
+Views read tokens from `Palette` and never mix a colour themselves.
+`theme/derive.rs` makes each theme from a grey tint and an accent; only High
+contrast is written by hand.
+
+| Token | Use |
+|---|---|
+| `surface`, `bg`, `raised` | frame, sheet, floating |
+| `hover`, `selected` | rows on the frame and the sheet |
+| `highlight` | the hovered or picked row on `raised`, and buttons |
+| `code` | code blocks |
+| `stem` | the line of the logo, a switch that is off |
+
+- **Colour means state:** open is green, merged or done is purple, closed or
+  failed is red, pending is amber. These are the same in every theme of a mode.
+- **The accent** marks where you are, what is unread, and the main button of a
+  view.
+- A repository has a dot in its own colour, which the user can pick. The dots
+  stay away from the accent, so the two are not mixed up.
+- Contrast is tested for every theme and every hue: text 7:1, quiet text and
+  states 4.5:1, accent 3:1. If a test fails, change the palette, not the test.
+
+### Sizes
+
+Text sizes are `fl_ui::scale` (`TextScale`), and what has to grow with the text
+uses `scaled`. Shared heights and margins are constants in `theme.rs`; shared
+parts are in `parts.rs`. A shared part needs two real users.
+
 ## Icons
 
 Decision, 2026-12-12: Forkline draws all its icons itself: navigation, GitHub
@@ -65,21 +122,29 @@ toggle. Prototype with all directions: `docs/design/prototypes/tabs.html`.
 
 ### Navigation rules
 
-- **No tab strip or split panes:** the sidebar/rail holds primary views; the
-  title bar holds `Back` (`Alt+Left`), `Forward` (`Alt+Right`), and `Recent`
-  (`Ctrl+Tab`).
-- **History and breadcrumb:** opening a standalone PR or issue from a list
-  pushes onto the history stack and shows a quiet `← <Back label> /` breadcrumb
-  on the path line; `Esc` (when reply/pickers are closed) returns to the
-  previous view.
-- **Recent switcher (`Ctrl+Tab`):** opens a centered modal listing recent views
-  and PRs in MRU order, pre-selecting the previous item so `Ctrl+Tab` then
-  `Enter` bounces back. PRs with unsent inline review drafts show an amber
-  draft badge and stay pinned in the list; the sidebar also shows a subtle
-  unsent-draft indicator.
-- **PR stream and `Thread | Diff`:** in Thread mode, Checks and Commits sit as
-  inline collapsible strips aligned with the conversation column (`24 px` left
-  inset, `860 px` max width). Checks auto-expand when any check fails and stay
-  collapsed when passing; Commits stay collapsed until opened. `Diff` switches
-  to the full file diff view (`D` toggles Thread and Diff).
+Changed on 2026-12-24 by the visual refresh.
 
+- **No tab strip or split panes:** the sidebar holds the primary views. Under
+  1000 px, or when it is collapsed, a rail of icons takes its place. The title
+  bar holds collapse, `Back` (`Alt+Left`), `Forward` (`Alt+Right`), `Recent`
+  (`Ctrl+Tab`) and the command field (`Ctrl+K`).
+- **No footer:** the account block at the bottom of the sidebar says what sync
+  does, and what is pending or failed; a click opens the list. In the rail a
+  dot on the avatar stands for the most urgent of them.
+- **History and breadcrumb:** opening a pull request or an issue in its own
+  view pushes onto the history and shows `← <Back label> /` on the path line;
+  `Esc` (when reply and pickers are closed) returns to the previous view.
+- **Recent switcher (`Ctrl+Tab`):** a dialog with the recent views and items,
+  the last one first, with the previous one picked, so `Ctrl+Tab` then `Enter`
+  goes back and forth. A pull request with unsent review drafts has an amber
+  badge and stays in the list; the sidebar also has a line for them.
+- **Thread:** one line from top to bottom. Comments are text on the sheet;
+  events, commits and checks are branches of the line. Commits and checks stay
+  closed until opened; the closed row of the checks names up to two that
+  failed. The reply bar floats over the end of the thread.
+- **Diff (`D`):** the list of files takes the place of the list the item came
+  from; `D`, `Esc` or the back link brings that list back as it was. Under
+  1000 px the files open over the diff. A comment is under its line; a resolved
+  or outdated thread is one row until opened.
+- **Nothing selected:** the reading pane says what is in the list beside it and
+  which keys work there.

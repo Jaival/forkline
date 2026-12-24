@@ -37,5 +37,5 @@ cargo build --release -p fl-app -p fl-bench
 target/release/fl-bench gpui
 ```
 
-Sign in from the footer, or set `FORKLINE_GITHUB_TOKEN` in dev. See
-`docs/HANDOFF.md` for the current state.
+Sign in from the bottom of the sidebar, or set `FORKLINE_GITHUB_TOKEN` in dev.
+See `docs/HANDOFF.md` for the current state.

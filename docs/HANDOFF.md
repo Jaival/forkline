@@ -1,4 +1,4 @@
-# Handoff: visual refresh, step 8 is next (2026-12-24)
+# Handoff: visual refresh is built, sync is next (2026-12-24)
 
 Current state only. Older notes: `docs/handoff/archive/2026-12-17.md` (G0-G5,
 multi-account steps 1-4, full "Not investigated" bench notes) and
@@ -24,15 +24,38 @@ Three phases, in this order, one thread each.
 Each plan also has a "Code quality" part: clean-up happens in the step that
 changes the code anyway, not as a phase of its own.
 
-1. `docs/design/refresh-plan.md`: new look and colours. Agreed. **Steps 1
-   (Colours), 2 (Window frame), 3 (Lists), 4 (Thread), 5 (Diff), 6
-   (Repository page and empty panes) and 7 (Everything else) are done**, each
-   step on its own branch on top of the one before (`refresh-frame`,
-   `refresh-lists`, `refresh-thread`, `refresh-diff`, `refresh-comments`,
-   `refresh-repo` and `refresh-rest`); what differs from the plan is in their
-   "As built" notes. **Step 8 (Close) is next.**
-2. `docs/design/sync-plan.md`: sync, engine and interface. Draft; S1-S3 are open.
+1. `docs/design/refresh-plan.md`: new look and colours. **All 8 steps are
+   built**; what differs from the plan is in their "As built" notes. Step 1 is
+   merged (PR #47). The others wait for a merge, each on top of the one
+   before: PRs #48 (`refresh-frame`), #49 (`refresh-lists`), #51
+   (`refresh-thread`), #52 (`refresh-diff`), #53 (`refresh-comments`), #54
+   (`refresh-repo`), #55 (`refresh-rest`) and the one of step 8
+   (`refresh-close`). Merge them in this order.
+2. `docs/design/sync-plan.md`: sync, engine and interface. **Next**, when the
+   refresh is merged. Draft; S1-S3 are open.
 3. `docs/design/motion-plan.md`: animations. Draft; starts with a prototype.
+
+## Open: the full bench run of the refresh
+
+Step 8 asks for one full bench run against `bench/budgets-gpui.json`. The
+user put it off on 2026-12-24, while another project was building on the same
+computer. Do it on `refresh-close` (or on `main` after the merge), with
+the conditions in the 2026-12-17 archive, on a cool laptop, and write the
+result in step 8 of the plan. Steps 3, 4 and 5 were benched by themselves.
+Look at `app_startup_ms` (budget 70): the first run of a series passed with 55,
+warm runs were at 69-72 before step 5 and 75-81 after it.
+
+## Seen during the refresh, not changed
+
+- A background reload that fails while rows are on show is silent:
+  `Rows::read` only sets `failed`.
+- Pinned rows in the sidebar shrink in a very low window (no `flex_none`).
+- `fl_ui::Toast` draws its own box, not `parts::Floating`.
+- `fl-db` is an unused dependency of `fl-bench` and `fl-git`.
+- The kit draws lines without an option for them: around a comment in the
+  diff, under a file header, and under the palette's text field. It also
+  scrolls the first file header out of view when split and unified are
+  switched at the top of the diff.
 
 ## Not tested: two accounts on real GitHub
 
@@ -96,5 +119,6 @@ them. If one occurs, the `foreground:` line now shows whether it was not.
 ## Read first
 
 - `AGENTS.md` (Checks)
+- `DESIGN.md` (Layout and colour, Navigation rules)
 - `docs/handoff/archive/2026-12-17.md` (Not investigated, Gotchas)
 - `crates/fl-bench/src/main.rs`, `bench/budgets-gpui.json`
