@@ -13,8 +13,8 @@ use gpui_kit::{
 
 use crate::icons::{ListIcons, Mark};
 use crate::motion::hover_bg;
-use crate::parts::{Floating as _, kbd};
-use crate::theme::{ActivePalette as _, Palette, RADIUS, RADIUS_SM, TextScale as _, scaled};
+use crate::parts::{Floating as _, kbd, pill, popup_footer};
+use crate::theme::{ActivePalette as _, Palette, RADIUS, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 
 actions!(recents, [Next, Prev, Confirm, Dismiss]);
@@ -122,28 +122,17 @@ impl Focusable for Recents {
 
 fn drafts_badge(ix: usize, drafts: usize, p: &Palette) -> impl IntoElement {
     let s = if drafts == 1 { "" } else { "s" };
-    div()
-        .id(("recent-drafts", ix))
-        .test_support()
-        .flex_none()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(RADIUS_SM)
-        .bg(p.pending.fill)
-        .text_color(p.pending.on_fill)
-        .text_label()
-        .child(format!("{drafts} draft{s}"))
+    pill(format!("{drafts} draft{s}")).id(("recent-drafts", ix)).test_support().bg(p.pending.fill).text_color(p.pending.on_fill)
 }
 
 fn header(cx: &App) -> impl IntoElement {
     let p = cx.palette();
     h_flex()
-        .px(px(14.))
-        .py(px(10.))
+        .px_3()
+        .pt(px(10.))
+        .pb(px(4.))
         .gap(px(8.))
         .items_center()
-        .border_b_1()
-        .border_color(p.border)
         .child(
             div()
                 .flex_1()
@@ -153,22 +142,6 @@ fn header(cx: &App) -> impl IntoElement {
                 .child("Recent items"),
         )
         .child(kbd("Ctrl+Tab", cx))
-}
-
-fn footer(cx: &App) -> impl IntoElement {
-    let p = cx.palette();
-    h_flex()
-        .px(px(12.))
-        .py(px(6.))
-        .gap(px(8.))
-        .items_center()
-        .border_t_1()
-        .border_color(p.border)
-        .text_small()
-        .text_color(p.text_muted)
-        .child(div().flex_1().child("Enter to switch"))
-        .child(kbd("↑ ↓", cx))
-        .child(kbd("Esc", cx))
 }
 
 impl Recents {
@@ -190,12 +163,10 @@ impl Recents {
             .id(("recent-item", ix))
             .test_support()
             .h(scaled(38.))
-            .px(px(10.))
+            .px_2()
             .gap(px(10.))
             .items_center()
             .rounded(RADIUS)
-            .border_2()
-            .border_color(if selected { p.accent } else { p.raised.opacity(0.) })
             .cursor_pointer()
             .child(icon.with_size(px(15.)).flex_none().text_color(color))
             .when_some(entry.item.as_ref(), |d, item| d.child(crate::repo_color::dot(&item.repo, cx)))
@@ -244,10 +215,10 @@ impl Render for Recents {
                     .id("recents-list")
                     .max_h(px(360.))
                     .overflow_y_scroll()
-                    .p(px(6.))
+                    .p_1()
                     .gap(px(2.))
                     .children((0..self.items.len()).map(|ix| self.row(ix, cx))),
             )
-            .child(footer(cx))
+            .child(popup_footer("Enter to switch", &["↑ ↓", "Esc"], cx))
     }
 }

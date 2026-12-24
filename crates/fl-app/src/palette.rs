@@ -17,8 +17,8 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
 };
 
-use crate::parts::{Floating as _, kbd};
-use crate::theme::ActivePalette as _;
+use crate::parts::{Floating as _, kbd, popup_footer};
+use crate::theme::{ActivePalette as _, TextScale as _};
 use crate::store::Store;
 use crate::view_ref::ViewRef;
 use crate::views::{
@@ -29,7 +29,6 @@ use crate::workspace::{
     DecreaseFontSize, GoBack, GoForward, GoTo, IncreaseFontSize, OpenAppearance, OpenRecents, OpenSignIn, OpenView,
     RemoveAccount, ResetFontSize, SignOut, ToggleOpenHome, ToggleSidebar, ToggleTheme,
 };
-use crate::theme::TextScale as _;
 
 #[cfg(test)]
 mod tests;
@@ -375,17 +374,6 @@ impl Render for Palette {
             .overflow_hidden()
             .floating(&theme)
             .child(command)
-            .child(
-                h_flex()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .gap(px(8.))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_small()
-                    .text_color(theme.text_muted)
-                    .child(div().flex_1().child("Enter to run"))
-                    .child(kbd("Esc", cx)),
-            )
+            .child(popup_footer("Enter to run", &["Esc"], cx))
     }
 }

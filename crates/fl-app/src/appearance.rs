@@ -28,7 +28,7 @@ use crate::motion::hover_bg;
 use crate::icons::{self, ListIcons, Mark};
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
-use crate::parts::{DOT, Floating as _, dot, segment, segments};
+use crate::parts::{DOT, Floating as _, dialog_title, dot, segment, segments};
 use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, RADIUS_LG, RADIUS_SM, THEMES, TextScale as _, contrast};
 
 #[cfg(test)]
@@ -319,7 +319,7 @@ fn icons_card(id: &'static str, style: ListIcons, on: bool, ui: &Palette, cx: &m
         ListIcons::Branch => ("Branch", "GitHub's shapes, drawn from the Forkline logo."),
         ListIcons::Graph => ("Commit graph", "Square: pull request. Circle: issue. Solid: merged or done."),
     };
-    let list = v_flex().py(px(4.)).rounded(RADIUS).border_1().border_color(ui.border).bg(ui.surface).children(
+    let list = v_flex().py(px(4.)).rounded(RADIUS).border_1().border_color(ui.edge).bg(ui.surface).children(
         ROWS.into_iter().enumerate().map(|(ix, (mark, label))| {
             h_flex()
                 .relative()
@@ -467,7 +467,7 @@ fn sample(fonts: &Fonts, p: &Palette) -> impl IntoElement {
         .rounded(RADIUS)
         .bg(p.surface)
         .border_1()
-        .border_color(p.border)
+        .border_color(p.edge)
         .child(row)
         .child(v_flex().gap(px(10.)).p(px(12.)).rounded(RADIUS).border_1().border_color(p.edge).bg(p.bg).child(comment).child(hunk))
 }
@@ -655,7 +655,7 @@ impl Appearance {
                                     .rounded(RADIUS)
                                     .bg(ui.bg)
                                     .border_1()
-                                    .border_color(ui.border)
+                                    .border_color(ui.edge)
                                     .text_small()
                                     .text_color(ui.text_muted)
                                     .child(text),
@@ -756,7 +756,7 @@ impl Render for Appearance {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(div().text_dialog_title().font_weight(FontWeight::SEMIBOLD).text_color(ui.text_strong).child("Appearance"))
+                    .child(dialog_title("Appearance", &ui))
                     .child(div().text_color(ui.text_muted).child(match tab {
                         Tab::Colours => "One choice for dark mode and one for light. System follows Windows.",
                         Tab::Fonts => "The code font is for diffs, code in comments, commit SHAs and branch names.",

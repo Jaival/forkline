@@ -19,16 +19,15 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Task, TestSupportExt as _, Window, actions, div, px,
 };
 
 use crate::accounts::Accounts;
-use crate::parts::Floating as _;
-use crate::theme::{ActivePalette as _, RADIUS_SM};
+use crate::parts::{Floating as _, dialog_title};
 use crate::store::Store;
-use crate::theme::TextScale as _;
+use crate::theme::{ActivePalette as _, RADIUS, TextScale as _};
 
 #[cfg(test)]
 mod tests;
@@ -261,12 +260,12 @@ fn code_box(code: &DeviceCode, cx: &App) -> impl IntoElement + use<> {
                         .test_support()
                         .px_3()
                         .py_2()
-                        .rounded(RADIUS_SM)
+                        .rounded(RADIUS)
                         .border_1()
-                        .border_color(p.border)
+                        .border_color(p.edge)
                         .bg(p.bg)
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_size(crate::theme::scaled(18.)).line_height(crate::theme::scaled(26.))
+                        .text_pane_title()
                         .child(code.user_code.clone()),
                 )
                 .child(
@@ -381,13 +380,7 @@ impl Render for SignIn {
             .gap_3()
             .floating(&p)
             .text_body()
-            .child(
-                div()
-                    .text_size(crate::theme::scaled(16.))
-                    .line_height(crate::theme::scaled(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if self.auth.signed_in { "Add account" } else { "Sign in to GitHub" }),
-            )
+            .child(dialog_title(if self.auth.signed_in { "Add account" } else { "Sign in to GitHub" }, &p))
             .child(self.body(cx))
             .when_some(self.message.clone(), |d, m| d.child(div().id("signin-message").text_color(p.closed.fg).child(m)))
             .child(

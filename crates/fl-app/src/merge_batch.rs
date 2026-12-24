@@ -15,25 +15,29 @@ use std::time::Duration;
 use fl_db::queries::queue;
 use fl_types::{Action, BatchPr, IssueId, MergeMethod};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
+    App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
     actions, div, px,
 };
 
 use crate::store::Store;
-use crate::parts::Floating as _;
-use crate::theme::{ActivePalette as _, RADIUS, TextScale as _};
+use crate::parts::{Floating as _, dialog_title, segment, segments};
+use crate::theme::{ActivePalette as _, RADIUS, TextScale as _, scaled};
 
 #[cfg(test)]
 pub(crate) mod tests;
 
 actions!(merge_batch, [CloseMergeBatch, ConfirmMergeBatch]);
 
-const METHODS: [(MergeMethod, &str); 3] =
-    [(MergeMethod::Merge, "Merge commit"), (MergeMethod::Squash, "Squash"), (MergeMethod::Rebase, "Rebase")];
+/// Each method with the id and the label of its button.
+const METHODS: [(MergeMethod, &str, &str); 3] = [
+    (MergeMethod::Merge, "merge-batch-method-merge", "Merge commit"),
+    (MergeMethod::Squash, "merge-batch-method-squash", "Squash"),
+    (MergeMethod::Rebase, "merge-batch-method-rebase", "Rebase"),
+];
 
 /// How often the result toast checks whether the batch has finished.
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
@@ -244,21 +248,18 @@ impl Render for MergeBatch {
         } else {
             self.message.clone()
         };
-        let methods = h_flex().gap_1().children(METHODS.iter().map(|&(method, label)| {
-            Button::new(SharedString::from(format!("merge-batch-method-{}", method.as_str())))
-                .small()
-                .ghost()
-                .label(label)
-                .selected(self.method == method)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_method(method, cx)))
+        let methods = segments(&p).w(scaled(310.)).children(METHODS.map(|(method, id, label)| {
+            segment(id, label, self.method == method, &p, cx.listener(move |this, _, _, cx| this.set_method(method, cx)))
         }));
         let list = v_flex()
             .id("merge-batch-list")
             .max_h(px(320.))
             .overflow_y_scroll()
+            .py_1()
             .border_1()
-            .border_color(p.border)
+            .border_color(p.edge)
             .rounded(RADIUS)
+            .bg(p.surface)
             .children(self.rows.iter().map(|r| {
                 let blocked = r.blocker.is_some();
                 h_flex()
@@ -288,13 +289,7 @@ impl Render for MergeBatch {
             .gap_3()
             .floating(&p)
             .text_body()
-            .child(
-                div()
-                    .text_size(crate::theme::scaled(16.))
-                    .line_height(crate::theme::scaled(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Merge all green"),
-            )
+            .child(dialog_title("Merge all green", &p))
             .child(div().text_color(p.text_muted).child(
                 "Bot pull requests on your repos with every check passed, no conflicts and no requested changes. \
                  They merge one at a time; one that GitHub rejects does not stop the rest.",
@@ -302,26 +297,27 @@ impl Render for MergeBatch {
             .child(list)
             .when_some(status, |d, s| d.child(div().id("merge-batch-status").test_support().text_color(p.text_muted).child(s)))
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(methods)
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("merge-batch-cancel")
-                            .small()
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MergeBatchEvent::Close))),
-                    )
-                    .child(
-                        Button::new("merge-batch-confirm")
-                            .small()
-                            .primary()
-                            .label(label)
-                            .disabled(self.refreshing || count == 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-                    ),
+                // At a large text size the buttons go below the methods.
+                h_flex().flex_wrap().gap_2().child(methods.flex_none()).child(
+                    h_flex()
+                        .ml_auto()
+                        .gap_2()
+                        .child(
+                            Button::new("merge-batch-cancel")
+                                .small()
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(MergeBatchEvent::Close))),
+                        )
+                        .child(
+                            Button::new("merge-batch-confirm")
+                                .small()
+                                .primary()
+                                .label(label)
+                                .disabled(self.refreshing || count == 0)
+                                .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                        ),
+                ),
             )
     }
 }

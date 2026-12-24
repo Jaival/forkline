@@ -128,6 +128,26 @@ pub trait Floating: Styled + Sized {
 
 impl<E: Styled> Floating for E {}
 
+/// The title at the top of a dialog.
+pub fn dialog_title(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div().text_dialog_title().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child(text.into())
+}
+
+/// The last line of the palette and the recent items: what `Enter` does, and
+/// the other keys.
+pub fn popup_footer(hint: &'static str, keys: &[&'static str], cx: &App) -> Div {
+    h_flex()
+        .px_3()
+        .pt(px(2.))
+        .pb(px(8.))
+        .gap(px(8.))
+        .items_center()
+        .text_small()
+        .text_color(cx.palette().text_muted)
+        .child(div().flex_1().child(hint))
+        .children(keys.iter().map(|&key| kbd(key, cx)))
+}
+
 /// The page on the frame: `content` on a rounded sheet. The clip is square, so
 /// `content` must not fill its own corners.
 pub fn sheet(content: impl IntoElement, p: &Palette) -> Div {

@@ -249,7 +249,6 @@ impl AccountBlock {
                 .gap_2()
                 .py(px(6.))
                 .items_start()
-                .when(ix > 0, |d| d.border_t_1().border_color(p.border))
                 .child(
                     v_flex()
                         .flex_1()
