@@ -14,6 +14,7 @@ mod icons;
 mod menu_preview;
 mod merge_batch;
 mod motion;
+mod nav;
 mod overlay;
 mod palette;
 mod rail;
