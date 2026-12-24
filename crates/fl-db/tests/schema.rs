@@ -17,6 +17,25 @@ fn migrates_to_latest_and_is_idempotent() {
     assert_eq!(v, migrate::LATEST);
 }
 
+/// 0014: only the ETags whose lists may have been lost are forgotten.
+#[test]
+fn labels_and_contributors_are_read_again_after_0014() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fl_db::open_conn(&dir.path().join("t.db")).unwrap();
+    migrate::run_to(&mut conn, 13).unwrap();
+    conn.execute_batch(
+        "INSERT INTO sync_state (key, etag, cursor, last_synced_at) VALUES
+           ('repo:7:labels', 'a', NULL, 5), ('repo:7:contributors', 'b', NULL, 5),
+           ('repo:7:issues', NULL, 'c', 5), ('repos', 'd', NULL, 5), ('explore:7', 'e', NULL, 5);",
+    )
+    .unwrap();
+    migrate::run_to(&mut conn, 14).unwrap();
+    let kept: String = conn
+        .query_row("SELECT group_concat(key) FROM (SELECT key FROM sync_state WHERE COALESCE(etag, cursor) IS NOT NULL ORDER BY key)", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, "explore:7,repo:7:issues,repos");
+}
+
 #[test]
 fn pragmas_are_set() {
     let (_d, db) = fresh();

@@ -91,19 +91,37 @@ fn touched(now: i64) -> State {
     State { last_synced_at: Some(now), ..State::default() }
 }
 
-/// GET every page of a REST list. `None` when the first page is a 304 for
-/// the stored ETag. The new ETag is saved with `last_synced_at`.
-async fn list_cached(gh: &Github, token: &str, db: &Arc<Db>, key: &str, path: &str, now: i64) -> Result<Option<Vec<Value>>> {
+/// GET every page of a REST list and `save` it, unless GitHub answers 304 for
+/// the stored ETag. The new ETag goes into the same transaction: once it is
+/// stored, GitHub does not send the list again until it changes. Returns
+/// whether `save` ran.
+async fn list_cached(
+    gh: &Github,
+    token: &str,
+    db: &Arc<Db>,
+    key: &str,
+    path: &str,
+    now: i64,
+    save: impl FnOnce(&Transaction<'_>, &[Value]) -> Result<()> + Send + 'static,
+) -> Result<bool> {
     let k = key.to_owned();
     let old = read(db, move |c| Ok(state(c, &k)?)).await?;
     let headers: Vec<(&str, &str)> = old.etag.as_deref().map(|e| ("If-None-Match", e)).into_iter().collect();
     let resp = gh.rest(token, Method::GET, path, None, &headers).await?;
     let etag = resp.header("etag").map(str::to_owned);
-    let not_modified = resp.status == 304;
+    let changed = resp.status != 304;
     let items = gh.rest_all(token, resp, MAX_PAGES).await?;
     let k = key.to_owned();
-    write(db, move |c| Ok(save_state(c, &k, &State { etag, ..touched(now) })?)).await?;
-    Ok((!not_modified).then_some(items))
+    write(db, move |c| {
+        let tx = c.transaction()?;
+        if changed {
+            save(&tx, &items)?;
+        }
+        save_state(&tx, &k, &State { etag, ..touched(now) })?;
+        Ok(tx.commit()?)
+    })
+    .await?;
+    Ok(changed)
 }
 
 // ---- shared upserts ---------------------------------------------------------

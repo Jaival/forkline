@@ -24,27 +24,17 @@ const STARS_PER_USER: u32 = 30;
 /// Explore-only repos no star references any more are deleted. Stops early,
 /// without an error, when the REST budget runs low; the next run goes on.
 pub async fn explore(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emit<'_>) -> Result<()> {
-    let mut changed = false;
-    if let Some(mut users) = list_cached(gh, token, db, "following", "/user/following?per_page=100", now).await? {
-        users.truncate(MAX_FOLLOWING);
-        write(db, move |c| {
-            let tx = c.transaction()?;
-            let mut ids = Vec::with_capacity(users.len());
-            for u in &users {
-                ids.extend(user(&tx, u)?);
-            }
-            // Unfollowing cascades to the user's stars.
-            tx.execute("DELETE FROM following WHERE user_id NOT IN (SELECT value FROM json_each(?1))", [ids_json(&ids)])?;
-            tx.execute(
-                "INSERT OR IGNORE INTO following (user_id) SELECT value FROM json_each(?1)",
-                [ids_json(&ids)],
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
-        .await?;
-        changed = true;
-    }
+    let mut changed = list_cached(gh, token, db, "following", "/user/following?per_page=100", now, |tx, users| {
+        let mut ids = Vec::with_capacity(users.len());
+        for u in users.iter().take(MAX_FOLLOWING) {
+            ids.extend(user(tx, u)?);
+        }
+        // Unfollowing cascades to the user's stars.
+        tx.execute("DELETE FROM following WHERE user_id NOT IN (SELECT value FROM json_each(?1))", [ids_json(&ids)])?;
+        tx.execute("INSERT OR IGNORE INTO following (user_id) SELECT value FROM json_each(?1)", [ids_json(&ids)])?;
+        Ok(())
+    })
+    .await?;
 
     let followed: Vec<(i64, String)> = read(db, |c| {
         Ok(c.prepare("SELECT u.id, u.login FROM following f JOIN users u ON u.id = f.user_id ORDER BY u.id")?
