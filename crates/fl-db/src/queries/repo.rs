@@ -1,4 +1,4 @@
-//! Repository queries. Owner: agent 2.
+//! Repository queries: lists, the overview page, pins and sync settings.
 
 use fl_types::{
     CommitRow, ContributorRow, LanguageShare, MergeMethod, Page, PageReq, ReleaseRow, RepoFilter, RepoId,
@@ -7,6 +7,7 @@ use fl_types::{
 use rusqlite::{Connection, OptionalExtension};
 
 use super::page;
+use crate::sync_state::{SourceKey, make_due};
 
 /// The merge method last sent in this repository, if any.
 pub fn merge_method(conn: &Connection, id: RepoId) -> rusqlite::Result<Option<MergeMethod>> {
@@ -147,8 +148,7 @@ pub const SYNC_MINE_SQL: &str = "COALESCE(r.sync_scope, CASE WHEN r.open_issues 
 pub fn set_sync_mine(conn: &Connection, id: RepoId, mine: bool) -> rusqlite::Result<()> {
     conn.prepare_cached("UPDATE repos SET sync_scope = ?2 WHERE id = ?1")?
         .execute((id, if mine { "mine" } else { "all" }))?;
-    conn.prepare_cached("UPDATE sync_state SET last_synced_at = 0 WHERE key = 'repo:' || ?1")?.execute([id])?;
-    Ok(())
+    make_due(conn, SourceKey::Repo(id))
 }
 
 const OVERVIEW_COMMITS: u32 = 10;

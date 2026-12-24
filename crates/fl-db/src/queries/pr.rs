@@ -1,4 +1,4 @@
-//! PR view queries (details, reviews, threads, checks). Owner: agent 4.
+//! PR view queries (details, reviews, threads, checks).
 
 use fl_types::{
     DiffSide, IssueId, PAGE_MAX, Page, PageReq, PrCheck, PrComment, PrCommit, PrDetail,

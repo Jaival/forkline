@@ -15,9 +15,10 @@
 use std::sync::Arc;
 
 use fl_db::Db;
+use fl_db::sync_state::{SourceKey, State, save_state, state};
 use fl_types::Scope;
 use reqwest::Method;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use serde_json::{Value, json};
 
 use crate::github::Github;
@@ -44,53 +45,6 @@ pub type Emit<'a> = &'a (dyn Fn(Scope) + Send + Sync);
 /// Upper bound for one incremental run; the rest follows next run.
 pub const MAX_PAGES: usize = 30;
 
-// ---- sync_state ------------------------------------------------------------
-
-#[derive(Debug, Default, Clone)]
-pub struct State {
-    pub etag: Option<String>,
-    pub last_modified: Option<String>,
-    pub cursor: Option<String>,
-    pub last_synced_at: Option<i64>,
-    pub poll_interval: Option<i64>,
-}
-
-pub fn state(conn: &Connection, key: &str) -> rusqlite::Result<State> {
-    Ok(conn
-        .prepare_cached("SELECT etag, last_modified, cursor, last_synced_at, poll_interval FROM sync_state WHERE key = ?1")?
-        .query_row([key], |r| {
-            Ok(State {
-                etag: r.get(0)?,
-                last_modified: r.get(1)?,
-                cursor: r.get(2)?,
-                last_synced_at: r.get(3)?,
-                poll_interval: r.get(4)?,
-            })
-        })
-        .optional()?
-        .unwrap_or_default())
-}
-
-/// Upsert; `None` fields keep their stored value.
-pub fn save_state(conn: &Connection, key: &str, s: &State) -> rusqlite::Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO sync_state (key, etag, last_modified, cursor, last_synced_at, poll_interval)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(key) DO UPDATE SET
-           etag = COALESCE(excluded.etag, etag),
-           last_modified = COALESCE(excluded.last_modified, last_modified),
-           cursor = COALESCE(excluded.cursor, cursor),
-           last_synced_at = COALESCE(excluded.last_synced_at, last_synced_at),
-           poll_interval = COALESCE(excluded.poll_interval, poll_interval)",
-    )?
-    .execute(params![key, s.etag, s.last_modified, s.cursor, s.last_synced_at, s.poll_interval])?;
-    Ok(())
-}
-
-fn touched(now: i64) -> State {
-    State { last_synced_at: Some(now), ..State::default() }
-}
-
 /// GET every page of a REST list and `save` it, unless GitHub answers 304 for
 /// the stored ETag. The new ETag goes into the same transaction: once it is
 /// stored, GitHub does not send the list again until it changes. Returns
@@ -99,25 +53,23 @@ async fn list_cached(
     gh: &Github,
     token: &str,
     db: &Arc<Db>,
-    key: &str,
+    key: SourceKey,
     path: &str,
     now: i64,
     save: impl FnOnce(&Transaction<'_>, &[Value]) -> Result<()> + Send + 'static,
 ) -> Result<bool> {
-    let k = key.to_owned();
-    let old = read(db, move |c| Ok(state(c, &k)?)).await?;
+    let old = read(db, move |c| Ok(state(c, key)?)).await?;
     let headers: Vec<(&str, &str)> = old.etag.as_deref().map(|e| ("If-None-Match", e)).into_iter().collect();
     let resp = gh.rest(token, Method::GET, path, None, &headers).await?;
     let etag = resp.header("etag").map(str::to_owned);
     let changed = resp.status != 304;
     let items = gh.rest_all(token, resp, MAX_PAGES).await?;
-    let k = key.to_owned();
     write(db, move |c| {
         let tx = c.transaction()?;
         if changed {
             save(&tx, &items)?;
         }
-        save_state(&tx, &k, &State { etag, ..touched(now) })?;
+        save_state(&tx, key, &State { etag, ..State::synced(now) })?;
         Ok(tx.commit()?)
     })
     .await?;

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use fl_db::Db;
+use fl_db::sync_state::{RepoList, SourceKey, State, save_state, state};
 use fl_types::Scope;
 use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use super::items::{ISSUES_QUERY, PULLS_QUERY, complete};
 use super::searches::{fetch_hits, search_ids};
 use super::write_items::{write_commit, write_issue};
-use super::{Emit, MAX_PAGES, State, ids_json, list_cached, nodes, save_state, state, touched, user};
+use super::{Emit, MAX_PAGES, ids_json, list_cached, nodes, user};
 use crate::github::Github;
 use crate::{Result, parse_ts, read, write};
 
@@ -32,13 +33,12 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
         Ok(c.query_row(&sql, [repo_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
     })
     .await?;
-    let key = format!("repo:{repo_id}");
 
     // Labels first: issues reference them by name.
     let path = format!("/repos/{owner}/{name}/labels?per_page=100");
-    list_cached(gh, token, db, &format!("{key}:labels"), &path, now, move |tx, items| Ok(write_labels(tx, repo_id, items)?)).await?;
+    list_cached(gh, token, db, SourceKey::RepoList(repo_id, RepoList::Labels), &path, now, move |tx, items| Ok(write_labels(tx, repo_id, items)?)).await?;
     let path = format!("/repos/{owner}/{name}/contributors?per_page=100");
-    list_cached(gh, token, db, &format!("{key}:contributors"), &path, now, move |tx, items| {
+    list_cached(gh, token, db, SourceKey::RepoList(repo_id, RepoList::Contributors), &path, now, move |tx, items| {
         Ok(write_contributors(tx, repo_id, items)?)
     })
     .await?;
@@ -53,13 +53,12 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
     emit(Scope::REPOS);
 
     if mine {
-        deep_mine(gh, token, db, &key, &format!("{owner}/{name}"), now).await?;
+        deep_mine(gh, token, db, repo_id, &format!("{owner}/{name}"), now).await?;
         emit(Scope::ISSUES | Scope::PR | Scope::SEARCH);
     }
     for is_pr in [false, true].into_iter().filter(|_| !mine) {
-        let ckey = format!("{key}:{}", if is_pr { "pulls" } else { "issues" });
-        let k = ckey.clone();
-        let since = read(db, move |c| Ok(state(c, &k)?.cursor)).await?;
+        let key = SourceKey::RepoList(repo_id, if is_pr { RepoList::Pulls } else { RepoList::Issues });
+        let since = read(db, move |c| Ok(state(c, key)?.cursor)).await?;
         let max_pages = if since.is_some() { MAX_PAGES } else { FIRST_SYNC_PAGES };
         let mut newest = since.clone();
         let (query, conn) = if is_pr { (PULLS_QUERY, "pullRequests") } else { (ISSUES_QUERY, "issues") };
@@ -98,20 +97,19 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
                 break;
             }
         }
-        let s = State { cursor: newest, ..touched(now) };
-        write(db, move |c| Ok(save_state(c, &ckey, &s)?)).await?;
+        let s = State { cursor: newest, ..State::synced(now) };
+        write(db, move |c| Ok(save_state(c, key, &s)?)).await?;
     }
-    write(db, move |c| Ok(save_state(c, &key, &touched(now))?)).await?;
+    write(db, move |c| Ok(save_state(c, SourceKey::Repo(repo_id), &State::synced(now))?)).await?;
     emit(Scope::SYNC);
     Ok(())
 }
 
 /// Scope 'mine': items of the repo that involve the viewer, through search,
 /// incremental by the newest `updatedAt` seen.
-async fn deep_mine(gh: &Github, token: &str, db: &Arc<Db>, key: &str, full_name: &str, now: i64) -> Result<()> {
-    let ckey = format!("{key}:mine");
-    let k = ckey.clone();
-    let since = read(db, move |c| Ok(state(c, &k)?.cursor)).await?;
+async fn deep_mine(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, full_name: &str, now: i64) -> Result<()> {
+    let key = SourceKey::RepoList(repo_id, RepoList::Mine);
+    let since = read(db, move |c| Ok(state(c, key)?.cursor)).await?;
     let mut q = format!("repo:{full_name} involves:@me sort:updated-desc");
     if let Some(s) = &since {
         q.push_str(&format!(" updated:>={s}"));
@@ -119,8 +117,8 @@ async fn deep_mine(gh: &Github, token: &str, db: &Arc<Db>, key: &str, full_name:
     let hits = search_ids(gh, token, &q).await?;
     fetch_hits(gh, token, db, &hits).await?;
     let newest = hits.iter().map(|h| h.updated_at.clone()).max().or(since);
-    let s = State { cursor: newest, ..touched(now) };
-    write(db, move |c| Ok(save_state(c, &ckey, &s)?)).await?;
+    let s = State { cursor: newest, ..State::synced(now) };
+    write(db, move |c| Ok(save_state(c, key, &s)?)).await?;
     Ok(())
 }
 

@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use fl_db::Db;
+use fl_db::sync_state::{SourceKey, State, save_state};
 use fl_types::Scope;
 use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
 use super::items::{NODES_QUERY, complete};
 use super::write_items::write_issue;
-use super::{Emit, ids_json, repo, save_state, touched};
+use super::{Emit, ids_json, repo};
 use crate::github::Github;
 use crate::{Result, parse_ts, read, write};
 
@@ -160,6 +161,6 @@ pub async fn searches(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Em
         .await?;
         emit(Scope::ISSUES | Scope::PR | Scope::SEARCH);
     }
-    write(db, move |c| Ok(save_state(c, "search", &touched(now))?)).await?;
+    write(db, move |c| Ok(save_state(c, SourceKey::Searches, &State::synced(now))?)).await?;
     Ok(())
 }

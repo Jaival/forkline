@@ -1,4 +1,4 @@
-//! GitHub auth, GraphQL/REST client, sync engine, action queue, rate limits. Owner: Phase 1 agent 1.
+//! GitHub auth, GraphQL/REST client, sync engine, action queue, rate limits.
 //!
 //! A token is used only for the user the database belongs to: ask
 //! `Engine::verified_token`, never `auth`.
@@ -7,7 +7,7 @@
 //! - `github`: HTTP client, error classification, rate-limit headers.
 //! - `queue`: optimistic write actions (`pending_fields`), send, rollback.
 //! - `sync`: repo metadata, deep sync of pinned repos, notifications.
-//! - `engine`: background loops tying it together; the app holds one.
+//! - `engine`: background loops tying it together; the app holds one per account.
 
 pub mod auth;
 pub mod engine;
@@ -17,7 +17,7 @@ pub mod sync;
 
 pub use engine::{Config, Engine, Identity, Polled};
 
-use fl_types::CmdError;
+use fl_types::{CmdError, SyncError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -45,6 +45,23 @@ impl Error {
             Self::Network(_) | Self::RateLimited { .. } => true,
             Self::Api { status, .. } => *status >= 500,
             _ => false,
+        }
+    }
+
+    /// The next source of a sync pass would fail in the same way.
+    pub fn stops_the_pass(&self) -> bool {
+        matches!(self, Self::Network(_) | Self::RateLimited { .. } | Self::Unauthorized | Self::Db(_))
+    }
+}
+
+impl From<&Error> for SyncError {
+    fn from(e: &Error) -> Self {
+        match e {
+            Error::Network(_) => Self::Offline,
+            Error::RateLimited { until } => Self::Limit { until: *until },
+            Error::Api { status: 403 | 451, .. } => Self::NoAccess,
+            Error::Api { status: 404 | 410, .. } => Self::NotFound,
+            e => Self::Other(e.to_string()),
         }
     }
 }

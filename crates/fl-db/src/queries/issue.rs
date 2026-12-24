@@ -1,4 +1,4 @@
-//! Issue detail queries. Owner: agent 3 (basic `get` added in Phase 0).
+//! Issue detail queries.
 
 use fl_types::{
     CommentRow, EditOptions, IssueDetail, IssueId, IssueState, IssueThread, RepoId, TimelineEvent, Timestamp, User,
