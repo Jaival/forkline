@@ -19,8 +19,8 @@ use gpui_kit::{
 
 use super::FilesTab;
 use crate::motion::hover_bg;
-use crate::parts::{DOT, branch_end, dot};
-use crate::theme::{ActivePalette as _, Palette, RADIUS_LG, ROW_INSET, ROW_PADDING, STEM_LINE, TextScale as _, scaled};
+use crate::parts::{DOT, branch_end, dot, stem};
+use crate::theme::{ActivePalette as _, Palette, RADIUS_LG, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
 use crate::views::reading::ToggleDiff;
 use crate::views::rows;
 
@@ -88,7 +88,7 @@ impl FilesTab {
             .rounded(RADIUS_LG)
             .text_small()
             .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
-            .child(stem(ix > 0, ix + 1 < self.files.len(), p))
+            .child(stem(STEM, ix > 0, ix + 1 < self.files.len(), p))
             .children(mark(viewed, current, self.files.len() == 1, fill, p))
             .child(
                 div()
@@ -125,18 +125,6 @@ impl FilesTab {
         let (rest, hover) = if current { (p.selected, None) } else { (p.hover.opacity(0.), Some(p.hover)) };
         hover_bg(row, rest, hover).into_any_element()
     }
-}
-
-/// The line from the file above to the file below.
-fn stem(up: bool, down: bool, p: &Palette) -> Div {
-    div()
-        .absolute()
-        .left(px(STEM - STEM_LINE / 2.))
-        .w(px(STEM_LINE))
-        .bg(p.stem)
-        // One pixel into the row above: a row can end on part of a pixel.
-        .map(|d| if up { d.top(px(-1.)) } else { d.top_1_2() })
-        .map(|d| if down { d.bottom_0() } else { d.bottom_1_2() })
 }
 
 /// On the line: a tick (viewed) or a ring (not yet); off it, on a branch, the

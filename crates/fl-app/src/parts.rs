@@ -144,6 +144,19 @@ pub fn dot(size: f32, color: Hsla) -> Div {
     div().size(px(size)).flex_none().rounded_full().bg(color)
 }
 
+/// The line behind a row, from the row above to the row below; `center` is its
+/// middle, from the left edge of the row.
+pub fn stem(center: f32, up: bool, down: bool, p: &Palette) -> Div {
+    div()
+        .absolute()
+        .left(px(center - STEM_LINE / 2.))
+        .w(px(STEM_LINE))
+        .bg(p.stem)
+        // One pixel into the row above: a row can end on part of a pixel.
+        .map(|d| if up { d.top(px(-1.)) } else { d.top_1_2() })
+        .map(|d| if down { d.bottom_0() } else { d.bottom_1_2() })
+}
+
 /// How far a branch bends down to its line.
 pub const BRANCH_ARM: f32 = 10.;
 
@@ -167,6 +180,21 @@ pub fn branch_end(stem: f32, end: f32, middle: Rems, color: Hsla) -> [Div; 2] {
 /// A small label: a count, "drafts", "bot". The caller sets its colours.
 pub fn pill(text: impl Into<SharedString>) -> Div {
     div().flex_none().px(px(5.)).rounded(RADIUS_SM).text_label().child(text.into())
+}
+
+/// A key, as a small box.
+pub fn kbd(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let theme = *cx.palette();
+    div()
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(RADIUS_SM)
+        .border_1()
+        .border_color(theme.border)
+        .text_small()
+        .text_color(theme.text_muted)
+        .child(text.into())
+        .into_any_element()
 }
 
 /// The text being written, and under it a hint and what to do with it. Add the

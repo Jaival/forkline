@@ -13,12 +13,12 @@ use fl_types::{AuthState, PageReq, QueueKind, RepoSummary, SavedView};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{
-    Action, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
+    Action, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
 };
 
-use crate::parts::Floating as _;
-use crate::theme::{ActivePalette as _, RADIUS_SM};
+use crate::parts::{Floating as _, kbd};
+use crate::theme::ActivePalette as _;
 use crate::store::Store;
 use crate::view_ref::ViewRef;
 use crate::views::{
@@ -322,21 +322,6 @@ impl Palette {
         let Some(cmd) = self.shown.get(index.section).and_then(|group| group.get(index.row)) else { return };
         cx.emit(PaletteEvent::Run(cmd.run.clone()));
     }
-}
-
-/// A small key box, like the keys on the action bar.
-fn kbd(text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let theme = *cx.palette();
-    div()
-        .px(px(5.))
-        .py(px(1.))
-        .rounded(RADIUS_SM)
-        .border_1()
-        .border_color(theme.border)
-        .text_small()
-        .text_color(theme.text_muted)
-        .child(text.into())
-        .into_any_element()
 }
 
 impl Render for Palette {
