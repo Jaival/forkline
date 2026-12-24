@@ -4,7 +4,7 @@ use fl_types::{CheckState, IssueState, ReviewEvent};
 use rusqlite::Connection;
 
 use super::*;
-use crate::test_support::{active, click_now, open_seeded, press_now};
+use crate::test_support::{active, click_now, drop_table, open_seeded, press_now};
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
 use crate::views::queue::{Queue, UNDO_DONE};
@@ -212,6 +212,17 @@ fn a_tab_for_an_unknown_pull_request_is_missing(cx: &mut TestAppContext) {
     .unwrap();
     let reading = active_pane(cx, handle, &ws);
     wait_for(cx, "missing", |cx| cx.read(|cx| reading.read(cx).shown.missing));
+    cx.read(|cx| assert!(reading.read(cx).shown.detail.is_none()));
+}
+
+#[gpui_kit::test]
+fn a_failed_read_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, reading) = panes(cx, handle, &ws);
+    drop_table(cx, "comments");
+    select(cx, handle, &queue, "102");
+    wait_for(cx, "the failure", |cx| cx.read(|cx| reading.read(cx).empty_text() == "Could not read the local cache."));
     cx.read(|cx| assert!(reading.read(cx).shown.detail.is_none()));
 }
 

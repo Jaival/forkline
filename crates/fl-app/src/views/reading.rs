@@ -162,6 +162,8 @@ pub(super) struct Shown {
     picker: Option<pickers::Picker>,
     /// The target is not in the local database.
     missing: bool,
+    /// The last read failed.
+    failed: bool,
     /// The last view before this one: read once per item, so marking the
     /// item viewed does not move what counts as new.
     seen: Option<Seen>,
@@ -197,6 +199,7 @@ impl Shown {
             assignees: Vec::new(),
             picker: None,
             missing: false,
+            failed: false,
             seen: None,
             tab: PaneTab::Conversation,
             conversation: Conversation::new(),
@@ -309,7 +312,12 @@ impl ReadingPane {
                 if this.generation != generation {
                     return;
                 }
-                let Ok(detail) = detail else { return };
+                this.shown.failed = detail.is_err();
+                let Ok(detail) = detail else {
+                    // The details on show, if any, stay.
+                    cx.notify();
+                    return;
+                };
                 let (detail, assignees, merge_method) = match detail {
                     Some((detail, assignees, method, seen)) => {
                         this.shown.seen.get_or_insert(seen);
@@ -528,6 +536,17 @@ impl ReadingPane {
         }
     }
 
+    /// What the pane says without details.
+    fn empty_text(&self) -> &'static str {
+        match self.target {
+            None => "This notification has no cached issue or pull request.",
+            Some(_) if self.shown.failed => "Could not read the local cache.",
+            Some(_) if self.shown.missing => "This item is not in the local cache.",
+            // Loading takes a frame or two; show no text that would flash.
+            Some(_) => "",
+        }
+    }
+
     fn header_extra(&self, cx: &App) -> header::Extra<'_> {
         let back_label = self
             .standalone
@@ -578,13 +597,7 @@ impl Render for ReadingPane {
             .children(self.action_bar(cx))
             .children(self.picker_box(cx));
         let Some(detail) = &self.shown.detail else {
-            let text = match (self.target, self.shown.missing) {
-                (None, _) => "This notification has no cached issue or pull request.",
-                (Some(_), true) => "This item is not in the local cache.",
-                // Loading takes a frame or two; show no text that would flash.
-                (Some(_), false) => "",
-            };
-            return root.child(super::empty_state(&[text], cx));
+            return root.child(super::empty_state(&[self.empty_text()], cx));
         };
         bench::ready("item", window, cx);
         let body = match (self.shown.tab, detail.pr()) {

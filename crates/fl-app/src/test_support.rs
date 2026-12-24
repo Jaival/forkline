@@ -128,6 +128,12 @@ pub fn press_now(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     .unwrap();
 }
 
+/// Make the reads of `table` fail, without telling the views.
+pub fn drop_table(cx: &mut TestAppContext, table: &str) {
+    let db = cx.read(|cx| crate::accounts::Accounts::active(cx).read(cx).db().clone());
+    db.write(|c| c.execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table};"))).unwrap();
+}
+
 /// Click `id`, draw a frame, and let background reads finish.
 pub fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) {
     let id = id.into();
