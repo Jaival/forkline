@@ -545,9 +545,11 @@ impl Workspace {
                 let db = store.read(cx).db().clone();
                 let task = cx.background_spawn(async move { db.write(|c| views::delete(c, id)) });
                 cx.spawn(async move |_, cx| {
-                    if task.await.is_ok() {
-                        cx.update(|cx| Store::emit_changed(&store, Scope::VIEWS, cx));
-                    }
+                    let result = task.await;
+                    cx.update(|cx| match result {
+                        Ok(_) => Store::emit_changed(&store, Scope::VIEWS, cx),
+                        Err(e) => Store::notice(&store, format!("Cannot delete the view: {e:#}"), cx),
+                    });
                 })
                 .detach();
             }
