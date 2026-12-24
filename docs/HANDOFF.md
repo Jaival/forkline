@@ -1,4 +1,4 @@
-# Handoff: slow launch fixed (2026-12-19)
+# Handoff: no planned work open (2026-12-24)
 
 Current state only. Older notes: `docs/handoff/archive/2026-12-17.md` (G0-G5,
 multi-account steps 1-4, full "Not investigated" bench notes) and
@@ -11,11 +11,22 @@ merged on `main` (PRs #35, #36, #37, #39, #41, #42; the last two on
 2026-12-19). Each step's "As built" note is in the plan. ADR:
 `docs/adr/0002-one-database-per-account.md`.
 
-Not yet confirmed: the try by hand on real GitHub (see "Next", A).
+Merged since then:
+
+- PR #43: full CPU speed at launch (see "Slow launch").
+- PR #44: CI checks and review rules.
+- PR #45: the cleanup plans that were still open, `plans/README.md`.
+- PR #46: the only account can be removed.
 
 ## Next
 
-A. By hand, the user (needs a second GitHub account):
+Nothing is planned.
+
+## Not tested: two accounts on real GitHub
+
+Only the tests cover adding, switching and removing accounts. The user has no
+second GitHub account, so this is not a task for them. If one becomes
+available:
 
 1. Add the second account, switch between the two, sign out of each.
 2. Remove one account, add it again, then remove the other, so that the root
@@ -24,7 +35,7 @@ A. By hand, the user (needs a second GitHub account):
 3. After each removal, check that its `dev.forkline.app` / `github:<id>` entry
    is gone from Credential Manager.
 
-B. Slow launch, branch `slow-launch` (2026-12-19):
+## Slow launch (PR #43, 2026-12-19)
 
 1. Done: `fl-bench` prints whether the app window had the foreground, and the
    CPU speed a new process gets against full speed.
