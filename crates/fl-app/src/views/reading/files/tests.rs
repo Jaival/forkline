@@ -332,12 +332,12 @@ fn drafts(cx: &mut TestAppContext, tab: &Entity<FilesTab>) -> Vec<fl_types::Draf
 
 #[test]
 fn a_range_on_one_side_is_a_multi_line_draft() {
-    let d = super::draft_for(&DiffLineRange::new("a.txt", DiffSide::Modified, 4, 2), "x".into());
+    let d = super::comments::draft_for(&DiffLineRange::new("a.txt", DiffSide::Modified, 4, 2), "x".into());
     assert_eq!((d.side, d.line, d.start_line), (fl_types::DiffSide::Right, 4, Some(2)));
-    let one = super::draft_for(&DiffLineRange::new("a.txt", DiffSide::Original, 3, 3), "x".into());
+    let one = super::comments::draft_for(&DiffLineRange::new("a.txt", DiffSide::Original, 3, 3), "x".into());
     assert_eq!((one.side, one.line, one.start_line), (fl_types::DiffSide::Left, 3, None));
     // Across sides: a comment on the last line.
-    let cross = super::draft_for(
+    let cross = super::comments::draft_for(
         &DiffLineRange::new("a.txt", DiffSide::Original, 2, 3).with_end_side(DiffSide::Modified),
         "x".into(),
     );
