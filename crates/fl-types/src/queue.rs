@@ -202,24 +202,6 @@ impl RowReason {
     }
 }
 
-#[cfg(test)]
-mod reason_tests {
-    use super::*;
-
-    #[test]
-    fn the_most_urgent_reason_wins_and_read_rows_have_none() {
-        let pick = RowReason::pick;
-        assert_eq!(pick(false, Some(CheckState::Failure), None, 3, true), None);
-        assert_eq!(pick(true, Some(CheckState::Failure), Some("APPROVED"), 3, true), Some(RowReason::ChecksFailed));
-        assert_eq!(pick(true, None, Some("CHANGES_REQUESTED"), 3, true), Some(RowReason::ChangesRequested));
-        assert_eq!(pick(true, Some(CheckState::Success), Some("APPROVED"), 0, false), Some(RowReason::Approved));
-        assert_eq!(pick(true, None, Some("REVIEW_REQUIRED"), 2, true), Some(RowReason::NewComments(2)));
-        assert_eq!(pick(true, None, None, 0, true), Some(RowReason::NewCommits));
-        assert_eq!(pick(true, None, None, 0, false), None);
-        assert_eq!(RowReason::NewComments(1).label(), "1 new comment");
-    }
-}
-
 /// One row of a queue. An inbox row without a cached issue or PR (a release,
 /// a discussion) has `issue_id`, `number`, `state` and `author` unset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,4 +246,22 @@ pub struct BatchPr {
     pub author: Option<String>,
     /// Why the PR cannot go in the batch now (`None`: it is green).
     pub blocker: Option<String>,
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    #[test]
+    fn the_most_urgent_reason_wins_and_read_rows_have_none() {
+        let pick = RowReason::pick;
+        assert_eq!(pick(false, Some(CheckState::Failure), None, 3, true), None);
+        assert_eq!(pick(true, Some(CheckState::Failure), Some("APPROVED"), 3, true), Some(RowReason::ChecksFailed));
+        assert_eq!(pick(true, None, Some("CHANGES_REQUESTED"), 3, true), Some(RowReason::ChangesRequested));
+        assert_eq!(pick(true, Some(CheckState::Success), Some("APPROVED"), 0, false), Some(RowReason::Approved));
+        assert_eq!(pick(true, None, Some("REVIEW_REQUIRED"), 2, true), Some(RowReason::NewComments(2)));
+        assert_eq!(pick(true, None, None, 0, true), Some(RowReason::NewCommits));
+        assert_eq!(pick(true, None, None, 0, false), None);
+        assert_eq!(RowReason::NewComments(1).label(), "1 new comment");
+    }
 }
