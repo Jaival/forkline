@@ -521,8 +521,8 @@ impl ReadingPane {
                 .child("Thread")
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Thread view (D)").build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.set_tab(PaneTab::Conversation, cx))),
-            if !in_diff { p.control } else { p.surface },
-            in_diff.then_some(p.raised),
+            if !in_diff { p.selected } else { p.surface },
+            in_diff.then_some(p.hover),
         );
 
         let diff_tip = match drafts {
@@ -537,7 +537,7 @@ impl ReadingPane {
                     div()
                         .px(px(5.))
                         .rounded(RADIUS_SM)
-                        .bg(if in_diff { p.raised } else { p.raised.opacity(0.65) })
+                        .bg(if in_diff { p.highlight } else { p.highlight.opacity(0.65) })
                         .text_color(if in_diff { p.text } else { p.text_muted })
                         .text_label()
                         .child(files.to_string()),
@@ -558,8 +558,8 @@ impl ReadingPane {
                 })
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(diff_tip.clone()).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.set_tab(PaneTab::Files, cx))),
-            if in_diff { p.control } else { p.surface },
-            (!in_diff).then_some(p.raised),
+            if in_diff { p.selected } else { p.surface },
+            (!in_diff).then_some(p.hover),
         );
 
         Some(

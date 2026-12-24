@@ -114,7 +114,7 @@ pub(super) fn checks_strip(
         .child(div().flex_1())
         .child(div().flex_none().text_small().text_color(p.text_faint).child(if expanded { "Hide" } else { "Show" }))
         .on_click(move |_, window, cx| on_toggle(window, cx));
-    let header = hover_bg(header, p.surface, Some(p.raised));
+    let header = hover_bg(header, p.surface, Some(p.hover));
 
     let border = if failed > 0 { p.closed.fg.opacity(0.45) } else { p.border };
     let mut card = v_flex()
@@ -208,7 +208,7 @@ pub(super) fn commits_strip(
         })
         .child(div().flex_none().text_small().text_color(p.text_faint).child(if expanded { "Hide" } else { "Show" }))
         .on_click(move |_, window, cx| on_toggle(window, cx));
-    let header = hover_bg(header, p.surface, Some(p.raised));
+    let header = hover_bg(header, p.surface, Some(p.hover));
 
     let mut card = v_flex()
         .w_full()

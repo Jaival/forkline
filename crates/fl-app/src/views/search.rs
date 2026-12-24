@@ -276,6 +276,7 @@ impl Render for SearchView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::focus_bar))
             .size_full()
+            .bg(cx.palette().surface)
             .child(bar)
             .child(body);
         rows::list_keys(root, cx)

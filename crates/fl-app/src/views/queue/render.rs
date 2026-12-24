@@ -145,6 +145,7 @@ impl Render for Queue {
             .on_action(cx.listener(Self::save_view))
             .on_action(cx.listener(Self::toggle_grouped))
             .size_full()
+            .bg(cx.palette().surface)
             .child(header)
             .child(self.query_bar(cx))
             .children(undo)

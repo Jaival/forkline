@@ -1,13 +1,15 @@
+use std::sync::LazyLock;
+
 use gpui_kit::{Hsla, hsla};
 
 use super::*;
 
-/// Every built-in theme, and the accent palette for every hue in steps of 5
-/// degrees, both modes, both chroma levels and both tint settings; each with
-/// a name for failure messages.
-fn palettes() -> Vec<(String, Palette)> {
-    let mut all: Vec<_> = THEMES.iter().map(|p| (p.name.to_owned(), **p)).collect();
-    for hue in (0..360).step_by(5) {
+/// Every built-in theme, and the custom accent at all 360 hues in both modes,
+/// both chroma levels and both tint settings; each with a name for failure
+/// messages.
+static PALETTES: LazyLock<Vec<(String, Palette)>> = LazyLock::new(|| {
+    let mut all: Vec<_> = THEMES.iter().map(|p| (p.name.to_owned(), *p)).collect();
+    for hue in 0..360 {
         for muted in [false, true] {
             for tint in [false, true] {
                 for dark in [true, false] {
@@ -18,6 +20,34 @@ fn palettes() -> Vec<(String, Palette)> {
         }
     }
     all
+});
+
+/// The fills text and icons stand on, with their names.
+fn grounds(p: &Palette) -> [(Hsla, &'static str); 7] {
+    [
+        (p.bg, "bg"),
+        (p.surface, "surface"),
+        (p.hover, "hover"),
+        (p.selected, "selected"),
+        (p.raised, "raised"),
+        (p.control, "control"),
+        (p.highlight, "highlight"),
+    ]
+}
+
+/// The fills of diff lines and code blocks. A line with a review thread has
+/// the thread's tint over its own fill.
+fn code_grounds(p: &Palette) -> [(Hsla, &'static str); 7] {
+    let thread = |line: Hsla| line.blend(p.diff_thread);
+    [
+        (p.bg, "a line"),
+        (p.diff_add_bg, "an added line"),
+        (p.diff_del_bg, "a removed line"),
+        (thread(p.bg), "a line with a thread"),
+        (thread(p.diff_add_bg), "an added line with a thread"),
+        (thread(p.diff_del_bg), "a removed line with a thread"),
+        (p.code, "a code block"),
+    ]
 }
 
 #[track_caller]
@@ -28,25 +58,26 @@ fn at_least(min: f32, fg: Hsla, bg: Hsla, what: &str, who: &str) {
 
 #[test]
 fn text_passes_on_every_surface() {
-    for (who, p) in palettes() {
-        let who = who.as_str();
-        for (bg, name) in [(p.bg, "bg"), (p.surface, "surface"), (p.selected, "selected"), (p.raised, "raised")] {
+    for (who, p) in PALETTES.iter() {
+        for (bg, name) in grounds(p) {
+            at_least(7., p.text_strong, bg, &format!("strong text on {name}"), who);
             at_least(7., p.text, bg, &format!("text on {name}"), who);
-            at_least(4.5, p.text_muted, bg, &format!("muted text on {name}"), who);
+            at_least(7., p.text_body, bg, &format!("body text on {name}"), who);
             at_least(4.5, p.text_read, bg, &format!("read title on {name}"), who);
+            at_least(4.5, p.text_muted, bg, &format!("muted text on {name}"), who);
+            // Not used there; see `Palette::text_faint`.
+            if name != "highlight" {
+                at_least(4.5, p.text_faint, bg, &format!("faint text on {name}"), who);
+            }
         }
-        for (bg, name) in [(p.bg, "bg"), (p.surface, "surface"), (p.control, "control")] {
-            at_least(4.5, p.text_faint, bg, &format!("faint text on {name}"), who);
-        }
-        at_least(7., p.text_body, p.bg, "comment body", who);
+        at_least(7., p.text_body, p.code, "inline code", who);
     }
 }
 
 #[test]
 fn accent_passes() {
-    for (who, p) in palettes() {
-        let who = who.as_str();
-        for (bg, name) in [(p.bg, "bg"), (p.surface, "surface"), (p.selected, "selected")] {
+    for (who, p) in PALETTES.iter() {
+        for (bg, name) in grounds(p) {
             at_least(3., p.accent, bg, &format!("accent on {name}"), who);
             at_least(4.5, p.accent_text, bg, &format!("accent text on {name}"), who);
         }
@@ -56,29 +87,28 @@ fn accent_passes() {
 }
 
 #[test]
-fn state_and_diff_colours_pass() {
-    for (who, p) in palettes() {
-        let who = who.as_str();
-        for (s, name) in [(p.open, "open"), (p.merged, "merged"), (p.closed, "closed"), (p.pending, "pending"), (p.neutral, "neutral")] {
-            for (bg, bg_name) in [(p.bg, "bg"), (p.surface, "surface"), (p.selected, "selected")] {
-                at_least(3., s.fg, bg, &format!("{name} on {bg_name}"), who);
+fn state_colours_pass() {
+    for (who, p) in PALETTES.iter() {
+        for (s, state) in [(p.open, "open"), (p.merged, "merged"), (p.closed, "closed"), (p.pending, "pending"), (p.neutral, "neutral")] {
+            for (bg, name) in grounds(p) {
+                at_least(4.5, s.fg, bg, &format!("{state} on {name}"), who);
             }
-            at_least(4.5, s.on_fill, s.fill, &format!("{name} pill"), who);
+            at_least(4.5, s.on_fill, s.fill, &format!("{state} pill"), who);
         }
-        at_least(3., p.added, p.bg, "added count", who);
-        at_least(3., p.removed, p.bg, "removed count", who);
-        at_least(4.5, p.diff_add_fg, p.diff_add_bg, "added line", who);
-        at_least(4.5, p.diff_del_fg, p.diff_del_bg, "removed line", who);
-        at_least(3., p.diff_gutter, p.bg, "line numbers", who);
+        for (bg, name) in grounds(p) {
+            at_least(4.5, p.added, bg, &format!("added count on {name}"), who);
+            at_least(4.5, p.removed, bg, &format!("removed count on {name}"), who);
+            at_least(3., p.star, bg, &format!("star on {name}"), who);
+        }
     }
 }
 
 #[test]
-fn syntax_colours_read_on_every_diff_background() {
-    for (who, p) in palettes() {
-        let who = who.as_str();
+fn code_reads_on_every_diff_background() {
+    for (who, p) in PALETTES.iter() {
         let s = &p.syntax;
         let colours = [
+            (p.text, "text"),
             (s.keyword, "keyword"),
             (s.string, "string"),
             (s.comment, "comment"),
@@ -88,18 +118,21 @@ fn syntax_colours_read_on_every_diff_background() {
             (s.property, "property"),
             (s.punctuation, "punctuation"),
         ];
-        for (c, name) in colours {
-            for (bg, bg_name) in [(p.bg, "bg"), (p.diff_add_bg, "added"), (p.diff_del_bg, "removed"), (p.raised, "code block")] {
-                at_least(3., c, bg, &format!("{name} on {bg_name}"), who);
+        for (bg, name) in code_grounds(p) {
+            for (c, what) in colours {
+                at_least(4.5, c, bg, &format!("{what} on {name}"), who);
             }
+            at_least(3., p.diff_gutter, bg, &format!("line numbers on {name}"), who);
         }
+        at_least(4.5, p.diff_add_fg, p.diff_add_bg, "added line", who);
+        at_least(4.5, p.diff_del_fg, p.diff_del_bg, "removed line", who);
+        at_least(4.5, p.text_muted, p.diff_hunk_bg, "hunk header", who);
     }
 }
 
 #[test]
 fn avatars_and_labels_pass_for_every_hue() {
-    for (who, p) in palettes() {
-        let who = who.as_str();
+    for (who, p) in PALETTES.iter() {
         for login in ["jaival", "lena-dev", "m-hoff", "sophie-k", "zed-industries", "longbridge", "a", "bot[bot]", ""] {
             let (bg, fg) = p.avatar(login);
             at_least(4.5, fg, bg, &format!("avatar of {login:?}"), who);
@@ -115,13 +148,15 @@ fn avatars_and_labels_pass_for_every_hue() {
 
 #[test]
 fn every_repo_colour_passes_on_every_theme() {
-    for (who, p) in palettes() {
-        let who = who.as_str();
+    for (who, p) in PALETTES.iter() {
         let accent = p.accent.h * 360.;
         for (i, (_, name)) in REPO_HUES.iter().enumerate() {
             let c = p.repo(i as u8);
-            for (bg, bg_name) in [(p.bg, "bg"), (p.surface, "surface"), (p.selected, "selected"), (p.control, "menu")] {
+            for (bg, bg_name) in grounds(p) {
                 at_least(3., c, bg, &format!("repo {name} on {bg_name}"), who);
+            }
+            if !p.accent_has_hue() {
+                continue;
             }
             let d = ((c.h * 360. - accent + 540.) % 360. - 180.).abs();
             assert!(d >= REPO_ACCENT_GAP - 0.01, "{who}: repo {name} is {d:.1} degrees from the accent");
@@ -156,17 +191,22 @@ fn an_avatar_colour_is_stable() {
     // FNV-1a, not std's randomly seeded hasher.
     assert_eq!(stable_hash("jaival"), stable_hash("jaival"));
     assert_eq!(stable_hash(""), 0x811c_9dc5);
-    assert_eq!(MIDNIGHT.avatar("lena-dev"), MIDNIGHT.avatar("lena-dev"));
+    assert_eq!(THEMES[0].avatar("lena-dev"), THEMES[0].avatar("lena-dev"));
 }
 
 #[test]
-fn every_theme_has_a_unique_name_and_two_are_light() {
-    let mut names: Vec<_> = THEMES.iter().map(|p| p.name).collect();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), THEMES.len());
-    let light: Vec<_> = THEMES.iter().filter(|p| !p.dark).map(|p| p.name).collect();
-    assert_eq!(light, ["daylight", "paper"]);
+fn three_themes_are_dark_and_two_are_light() {
+    let names = |dark: bool| THEMES.iter().filter(|p| p.dark == dark).map(|p| p.name).collect::<Vec<_>>();
+    assert_eq!(names(true), ["midnight", "graphite", "high-contrast"]);
+    assert_eq!(names(false), ["daylight", "paper"]);
+}
+
+/// White and ink, not a colour: only these two themes let a repository dot
+/// take any hue.
+#[test]
+fn only_graphite_and_paper_have_an_accent_without_a_hue() {
+    let grey: Vec<_> = PALETTES.iter().filter(|(_, p)| !p.accent_has_hue()).map(|(who, _)| who.as_str()).collect();
+    assert_eq!(grey, ["graphite", "paper"]);
 }
 
 #[test]
@@ -174,7 +214,7 @@ fn saved_theme_choices_parse_and_fall_back_to_the_defaults() {
     let theme = |name: &str| format!(r#"{{"kind":"theme","name":"{name}"}}"#);
     let c = Choices::from_settings(Some(&theme("graphite")), Some(&theme("paper")), None);
     assert_eq!((c.dark.name, c.light.name), ("graphite", "paper"));
-    for p in THEMES {
+    for p in THEMES.iter() {
         let c = Choices::from_settings(Some(&theme(p.name)), Some(&theme(p.name)), None);
         let picked = if p.dark { c.dark } else { c.light };
         assert_eq!(picked.name, p.name);
@@ -184,7 +224,17 @@ fn saved_theme_choices_parse_and_fall_back_to_the_defaults() {
         assert_eq!(Choices::from_settings(bad, bad, None), defaults, "{bad:?}");
     }
     // A theme of the other mode is ignored.
-    assert_eq!(Choices::from_settings(Some(&theme("paper")), Some(&theme("forest")), None), defaults);
+    assert_eq!(Choices::from_settings(Some(&theme("paper")), Some(&theme("graphite")), None), defaults);
+}
+
+#[test]
+fn a_saved_theme_that_no_longer_exists_loads_as_the_default() {
+    for gone in ["fjord", "forest", "rose"] {
+        let saved = format!(r#"{{"kind":"theme","name":"{gone}"}}"#);
+        let c = Choices::from_settings(Some(&saved), None, None);
+        assert_eq!((c.dark.name, c.light.name), ("midnight", "daylight"), "{gone}");
+        assert_eq!(c, Choices::default(), "{gone}");
+    }
 }
 
 #[test]
@@ -199,7 +249,7 @@ fn the_accent_choice_loads_the_derived_palette() {
     // Without an `accent` setting: indigo.
     let c = Choices::from_settings(kind, None, None);
     assert_eq!(c.dark, derive(Accent::default(), true));
-    assert_eq!(c.light, DAYLIGHT);
+    assert_eq!(c.light, Choices::default().light);
 }
 
 #[test]
@@ -245,13 +295,17 @@ fn the_derived_accent_keeps_the_chosen_hue() {
 fn apply_uses_the_chosen_theme_for_each_mode(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(Choices { dark: FJORD, light: PAPER, ..Choices::default() });
-        apply(Some(ThemeMode::Dark), None, cx);
-        assert_eq!(cx.palette().name, "fjord");
-        assert_eq!(Theme::global(cx).background, FJORD.bg);
-        apply(Some(ThemeMode::Light), None, cx);
-        assert_eq!(cx.palette().name, "paper");
-        assert_eq!(Theme::global(cx).background, PAPER.bg);
+        let mut choices = Choices::default();
+        choices.set(true, Pick::Theme("graphite"));
+        choices.set(false, Pick::Theme("paper"));
+        cx.set_global(choices);
+        for (mode, p) in [(ThemeMode::Dark, choices.dark), (ThemeMode::Light, choices.light)] {
+            apply(Some(mode), None, cx);
+            assert_eq!(cx.palette().name, p.name);
+            assert_eq!(Theme::global(cx).background, p.bg);
+            // Menus stand off the page.
+            assert_eq!(Theme::global(cx).popover, p.raised);
+        }
     });
 }
 
@@ -268,13 +322,13 @@ fn saved_mode_parses_and_falls_back_to_system() {
 fn choices_round_trip_through_their_settings() {
     let mut c = Choices::default();
     assert_eq!((c.pick(true), c.pick(false)), (Pick::Theme("midnight"), Pick::Theme("daylight")));
-    c.set(true, Pick::Theme("forest"));
-    c.set(false, Pick::Theme("forest")); // a dark theme: the light choice stays
+    c.set(true, Pick::Theme("graphite"));
+    c.set(false, Pick::Theme("graphite")); // a dark theme: the light choice stays
     assert_eq!(c.light.name, "daylight");
     c.set(false, Pick::Accent);
     c.set_accent(Accent { hue: 25, muted: true, tint: false });
     assert_eq!(c.light, derive(Accent { hue: 25, muted: true, tint: false }, false));
-    assert_eq!(c.dark.name, "forest");
+    assert_eq!(c.dark.name, "graphite");
     c.mode = Some(ThemeMode::Light);
     let rows = c.settings();
     let get = |key: &str| rows.iter().find(|(k, _)| *k == key).and_then(|(_, v)| v.clone());

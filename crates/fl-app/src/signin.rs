@@ -264,7 +264,9 @@ impl Render for SignIn {
                                 .px_3()
                                 .py_2()
                                 .rounded(RADIUS_SM)
-                                .bg(theme.raised)
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.bg)
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(crate::theme::scaled(18.)).line_height(crate::theme::scaled(26.))
                                 .child(code.user_code.clone()),

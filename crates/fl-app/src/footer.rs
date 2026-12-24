@@ -26,6 +26,7 @@ use gpui_kit::{
 
 use crate::accounts::Accounts;
 use crate::motion::hover_bg;
+use crate::overlay::DialogSurface as _;
 use crate::store::{self, Notice, Store};
 use crate::theme::{ActivePalette as _, FOOTER_HEIGHT, RADIUS, RADIUS_SM, TextScale as _, scaled};
 
@@ -452,13 +453,9 @@ fn popover_box(id: &'static str, cx: &Context<Footer>) -> gpui_kit::Stateful<gpu
         .absolute()
         .bottom(px(30.))
         .p_2()
+        .dialog_surface(p)
         .rounded(RADIUS)
-        .border_1()
-        .border_color(p.border_strong)
-        .bg(p.control)
-        .text_color(p.text)
         .text_small()
-        .shadow_lg()
 }
 
 impl Render for Footer {

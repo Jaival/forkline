@@ -5,15 +5,16 @@
 //!
 //! [`apply`] picks the palette for a mode and writes it over the
 //! gpui-component theme too, so kit widgets (inputs, menus, buttons, the dock)
-//! match. Values: `docs/design/mockups/` ("Forkline after", "Theme options").
+//! match. Every theme is worked out in [`derive`](mod@derive) except High
+//! contrast, which is written by hand here.
 
 mod derive;
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::highlighter::{HighlightTheme, ThemeStyle};
-use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Rgba, Window, hsla};
+use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
+use gpui_kit::{App, BoxShadow, Global, Hsla, Rgba, Window, hsla, px};
 
 use fl_ui::color::{hsl, hsl_a};
 
@@ -58,20 +59,31 @@ pub struct Palette {
     pub dark: bool,
 
     // Surfaces.
-    /// Panes: queue, reading pane, active tab.
+    /// The sheet: the reading pane, comment bodies, cards.
     pub bg: Hsla,
-    /// Chrome: title bar, rail, tab bar, footer.
+    /// The frame: title bar, rail, sidebar, lists, footer.
     pub surface: Hsla,
-    /// Chips, count badges, the rail's active button, menus.
+    /// What stands off the page: menus, dialogs, chips, count badges.
     pub raised: Hsla,
+    /// The hovered or picked row, chip or button on `raised`.
+    pub highlight: Hsla,
     /// Buttons and inputs.
     pub control: Hsla,
+    /// The hovered row or button on `surface`.
     pub hover: Hsla,
-    /// The selected row.
+    /// The selected row on `surface`, a pressed toggle.
     pub selected: Hsla,
+    /// Code blocks and inline code.
+    pub code: Hsla,
     pub border: Hsla,
     /// Borders of buttons and inputs.
     pub border_strong: Hsla,
+    /// The line that joins the entries of a conversation, and the track of a switch that is off.
+    pub stem: Hsla,
+    /// The 1 px rim of what floats over the page.
+    pub edge: Hsla,
+    /// The colour of its shadow; see [`Palette::shadows`].
+    pub shadow: Hsla,
     /// Behind a modal dialog.
     pub backdrop: Hsla,
 
@@ -84,8 +96,8 @@ pub struct Palette {
     /// Titles of read rows.
     pub text_read: Hsla,
     pub text_muted: Hsla,
-    /// Counts, key hints, quiet labels. Reads on `bg`, `surface` and `control`;
-    /// where the fill can be `raised` or `selected`, use `text_muted`.
+    /// Counts, key hints, quiet labels. Where the fill can be `highlight`, use
+    /// `text_muted`.
     pub text_faint: Hsla,
 
     // Accent.
@@ -132,330 +144,6 @@ const fn state(fg: Hsla, fill: Hsla, on_fill: Hsla) -> StateColor {
     StateColor { fg, fill, on_fill }
 }
 
-/// Dark default: cool slate, indigo accent.
-pub const MIDNIGHT: Palette = Palette {
-    name: "midnight",
-    dark: true,
-    bg: hsl(225., 12., 10.),
-    surface: hsl(225., 13., 7.5),
-    raised: hsl(225., 10., 15.),
-    control: hsl(225., 10., 13.),
-    hover: hsl(225., 10., 13.5),
-    selected: hsl(228., 38., 17.5),
-    border: hsl(225., 9., 16.5),
-    border_strong: hsl(225., 9., 20.),
-    backdrop: hsl_a(225., 30., 3., 0.55),
-    text_strong: hsl(220., 14., 95.),
-    text: hsl(220., 14., 92.),
-    text_body: hsl(220., 14., 84.),
-    text_read: hsl(220., 14., 76.),
-    text_muted: hsl(222., 8., 60.),
-    text_faint: hsl(222., 8., 54.5),
-    accent: hsl(228., 92., 69.),
-    accent_text: hsl(228., 92., 74.),
-    accent_fill: hsl(228., 72., 57.),
-    accent_fill_hover: hsl(228., 72., 52.),
-    on_accent: hsl(0., 0., 100.),
-    star: hsl(42., 95., 58.),
-    open: state(hsl(142., 65., 58.), hsl(142., 55., 20.), hsl(142., 70., 72.)),
-    merged: state(hsl(270., 85., 72.), hsl(270., 40., 24.), hsl(270., 90., 82.)),
-    closed: state(hsl(0., 80., 68.), hsl(0., 45., 22.), hsl(0., 85., 80.)),
-    pending: state(hsl(42., 95., 58.), hsl(42., 60., 20.), hsl(42., 95., 70.)),
-    neutral: state(hsl(222., 8., 60.), hsl(225., 10., 18.), hsl(222., 8., 76.)),
-    added: hsl(142., 65., 60.),
-    removed: hsl(0., 80., 68.),
-    diff_add_bg: hsl(142., 40., 14.),
-    diff_add_fg: hsl(142., 60., 76.),
-    diff_del_bg: hsl(0., 45., 16.),
-    diff_del_fg: hsl(0., 70., 80.),
-    diff_hunk_bg: hsl(228., 25., 14.),
-    diff_gutter: hsl(222., 8., 52.),
-    diff_thread: hsl_a(42., 95., 58., 0.12),
-    syntax: Syntax {
-        keyword: hsl(270., 75., 77.),
-        string: hsl(95., 45., 68.),
-        comment: hsl(222., 8., 52.),
-        function: hsl(212., 85., 74.),
-        type_: hsl(178., 45., 64.),
-        number: hsl(25., 85., 70.),
-        property: hsl(200., 50., 76.),
-        punctuation: hsl(222., 8., 66.),
-    },
-    scrollbar_thumb: hsl_a(222., 8., 60., 0.35),
-    repo: (70., 62.),
-    avatar: (45., 24., 85., 82.),
-};
-
-/// Light default: white with the same indigo accent.
-pub const DAYLIGHT: Palette = Palette {
-    name: "daylight",
-    dark: false,
-    bg: hsl(0., 0., 100.),
-    surface: hsl(225., 25., 97.),
-    raised: hsl(225., 20., 92.5),
-    control: hsl(0., 0., 100.),
-    hover: hsl(225., 25., 95.),
-    selected: hsl(228., 95., 95.),
-    border: hsl(225., 14., 90.),
-    border_strong: hsl(225., 14., 84.),
-    backdrop: hsl_a(225., 25., 12., 0.35),
-    text_strong: hsl(225., 30., 8.),
-    text: hsl(225., 25., 12.),
-    text_body: hsl(225., 15., 22.),
-    text_read: hsl(225., 12., 30.),
-    text_muted: hsl(222., 10., 42.),
-    text_faint: hsl(222., 8., 45.5),
-    accent: hsl(228., 78., 56.),
-    accent_text: hsl(228., 78., 50.),
-    accent_fill: hsl(228., 78., 56.),
-    accent_fill_hover: hsl(228., 78., 50.),
-    on_accent: hsl(0., 0., 100.),
-    star: hsl(38., 95., 46.),
-    open: state(hsl(137., 66., 32.), hsl(137., 60., 92.), hsl(137., 70., 24.)),
-    merged: state(hsl(262., 60., 52.), hsl(262., 80., 95.), hsl(262., 55., 40.)),
-    closed: state(hsl(356., 72., 46.), hsl(356., 85., 95.), hsl(356., 70., 36.)),
-    pending: state(hsl(40., 100., 30.), hsl(45., 95., 90.), hsl(36., 100., 26.)),
-    neutral: state(hsl(222., 10., 42.), hsl(225., 20., 93.), hsl(222., 12., 32.)),
-    added: hsl(137., 66., 32.),
-    removed: hsl(356., 72., 46.),
-    diff_add_bg: hsl(137., 60., 94.),
-    diff_add_fg: hsl(137., 55., 20.),
-    diff_del_bg: hsl(356., 85., 96.),
-    diff_del_fg: hsl(356., 60., 32.),
-    diff_hunk_bg: hsl(228., 60., 96.),
-    diff_gutter: hsl(222., 8., 50.),
-    diff_thread: hsl_a(42., 95., 50., 0.14),
-    syntax: Syntax {
-        keyword: hsl(270., 55., 45.),
-        string: hsl(130., 55., 27.),
-        comment: hsl(222., 8., 44.),
-        function: hsl(212., 75., 40.),
-        type_: hsl(180., 70., 26.),
-        number: hsl(25., 85., 36.),
-        property: hsl(200., 70., 32.),
-        punctuation: hsl(222., 10., 38.),
-    },
-    scrollbar_thumb: hsl_a(222., 10., 42., 0.3),
-    repo: (75., 33.),
-    avatar: (60., 90., 50., 29.),
-};
-
-/// Dark: neutral warm grey, amber accent.
-pub const GRAPHITE: Palette = Palette {
-    name: "graphite",
-    dark: true,
-    bg: hsl(30., 4., 10.),
-    surface: hsl(30., 4., 7.5),
-    raised: hsl(30., 4., 15.5),
-    control: hsl(30., 4., 13.),
-    hover: hsl(30., 4., 13.5),
-    selected: hsl(36., 32., 16.),
-    border: hsl(30., 4., 17.),
-    border_strong: hsl(30., 4., 21.),
-    backdrop: hsl_a(30., 10., 3., 0.55),
-    text_strong: hsl(40., 10., 95.),
-    text: hsl(40., 10., 91.),
-    text_body: hsl(40., 8., 83.),
-    text_read: hsl(40., 6., 75.),
-    text_muted: hsl(35., 5., 61.),
-    text_faint: hsl(35., 4., 53.),
-    accent: hsl(36., 92., 60.),
-    accent_text: hsl(36., 92., 64.),
-    accent_fill: hsl(36., 92., 60.),
-    accent_fill_hover: hsl(36., 92., 55.),
-    on_accent: hsl(30., 40., 10.),
-    star: hsl(48., 95., 60.),
-    open: state(hsl(142., 60., 56.), hsl(142., 45., 19.), hsl(142., 65., 72.)),
-    merged: state(hsl(270., 80., 74.), hsl(270., 35., 24.), hsl(270., 85., 84.)),
-    closed: state(hsl(0., 78., 67.), hsl(0., 40., 22.), hsl(0., 85., 81.)),
-    pending: state(hsl(45., 95., 58.), hsl(42., 55., 20.), hsl(45., 95., 72.)),
-    neutral: state(hsl(35., 5., 61.), hsl(30., 4., 19.), hsl(35., 6., 78.)),
-    added: hsl(142., 60., 58.),
-    removed: hsl(0., 78., 67.),
-    diff_add_bg: hsl(142., 35., 13.),
-    diff_add_fg: hsl(142., 55., 76.),
-    diff_del_bg: hsl(0., 40., 15.),
-    diff_del_fg: hsl(0., 70., 80.),
-    diff_hunk_bg: hsl(36., 20., 14.),
-    diff_gutter: hsl(35., 5., 52.),
-    diff_thread: hsl_a(48., 95., 60., 0.12),
-    syntax: Syntax {
-        keyword: hsl(15., 75., 70.),
-        string: hsl(85., 45., 66.),
-        comment: hsl(35., 5., 54.),
-        function: hsl(42., 85., 68.),
-        type_: hsl(175., 40., 62.),
-        number: hsl(280., 55., 76.),
-        property: hsl(200., 45., 74.),
-        punctuation: hsl(35., 6., 66.),
-    },
-    scrollbar_thumb: hsl_a(35., 5., 61., 0.35),
-    repo: (65., 64.),
-    avatar: (40., 24., 80., 82.),
-};
-
-/// Dark, softer: lighter blue-grey, frosty cyan accent.
-pub const FJORD: Palette = Palette {
-    name: "fjord",
-    dark: true,
-    bg: hsl(218., 22., 15.),
-    surface: hsl(220., 23., 12.),
-    raised: hsl(218., 20., 20.5),
-    control: hsl(218., 20., 18.),
-    hover: hsl(218., 20., 18.5),
-    selected: hsl(205., 35., 23.),
-    border: hsl(218., 18., 22.),
-    border_strong: hsl(218., 18., 27.),
-    backdrop: hsl_a(220., 30., 5., 0.55),
-    text_strong: hsl(215., 25., 94.),
-    text: hsl(215., 25., 90.),
-    text_body: hsl(215., 20., 84.),
-    text_read: hsl(215., 16., 78.),
-    text_muted: hsl(215., 14., 68.),
-    text_faint: hsl(215., 10., 58.5),
-    accent: hsl(193., 60., 62.),
-    accent_text: hsl(193., 65., 68.),
-    accent_fill: hsl(193., 60., 62.),
-    accent_fill_hover: hsl(193., 60., 56.),
-    on_accent: hsl(218., 30., 12.),
-    star: hsl(40., 85., 66.),
-    open: state(hsl(142., 50., 62.), hsl(142., 35., 24.), hsl(142., 55., 78.)),
-    merged: state(hsl(270., 70., 78.), hsl(270., 30., 29.), hsl(270., 80., 86.)),
-    closed: state(hsl(0., 70., 72.), hsl(0., 35., 27.), hsl(0., 75., 84.)),
-    pending: state(hsl(40., 85., 64.), hsl(40., 40., 24.), hsl(42., 90., 76.)),
-    neutral: state(hsl(215., 14., 68.), hsl(218., 18., 24.), hsl(215., 16., 82.)),
-    added: hsl(142., 50., 64.),
-    removed: hsl(0., 70., 72.),
-    diff_add_bg: hsl(150., 28., 19.),
-    diff_add_fg: hsl(142., 50., 80.),
-    diff_del_bg: hsl(0., 30., 21.),
-    diff_del_fg: hsl(0., 65., 84.),
-    diff_hunk_bg: hsl(205., 30., 20.),
-    diff_gutter: hsl(215., 12., 58.),
-    diff_thread: hsl_a(40., 85., 66., 0.12),
-    syntax: Syntax {
-        keyword: hsl(270., 60., 80.),
-        string: hsl(95., 40., 72.),
-        comment: hsl(215., 12., 62.),
-        function: hsl(193., 60., 70.),
-        type_: hsl(170., 40., 70.),
-        number: hsl(25., 75., 74.),
-        property: hsl(210., 55., 80.),
-        punctuation: hsl(215., 14., 72.),
-    },
-    scrollbar_thumb: hsl_a(215., 14., 68., 0.35),
-    repo: (60., 67.),
-    avatar: (35., 28., 75., 84.),
-};
-
-/// Dark: deep green-black, emerald accent.
-pub const FOREST: Palette = Palette {
-    name: "forest",
-    dark: true,
-    bg: hsl(160., 14., 9.),
-    surface: hsl(160., 16., 6.5),
-    raised: hsl(160., 12., 14.5),
-    control: hsl(160., 12., 12.),
-    hover: hsl(160., 12., 12.5),
-    selected: hsl(155., 35., 16.),
-    border: hsl(160., 10., 16.),
-    border_strong: hsl(160., 10., 20.),
-    backdrop: hsl_a(160., 30., 3., 0.55),
-    text_strong: hsl(150., 12., 95.),
-    text: hsl(150., 12., 91.),
-    text_body: hsl(150., 10., 83.),
-    text_read: hsl(150., 8., 75.),
-    text_muted: hsl(155., 7., 61.),
-    text_faint: hsl(155., 6., 52.),
-    accent: hsl(152., 60., 52.),
-    accent_text: hsl(152., 60., 58.),
-    accent_fill: hsl(152., 60., 52.),
-    accent_fill_hover: hsl(152., 60., 46.),
-    on_accent: hsl(160., 40., 8.),
-    star: hsl(45., 90., 60.),
-    open: state(hsl(130., 60., 60.), hsl(130., 45., 19.), hsl(130., 65., 76.)),
-    merged: state(hsl(270., 80., 75.), hsl(270., 35., 24.), hsl(270., 85., 84.)),
-    closed: state(hsl(0., 78., 68.), hsl(0., 40., 21.), hsl(0., 85., 81.)),
-    pending: state(hsl(42., 92., 58.), hsl(42., 55., 19.), hsl(42., 95., 72.)),
-    neutral: state(hsl(155., 7., 61.), hsl(160., 10., 18.), hsl(155., 8., 78.)),
-    added: hsl(130., 60., 62.),
-    removed: hsl(0., 78., 68.),
-    diff_add_bg: hsl(140., 40., 13.),
-    diff_add_fg: hsl(135., 55., 78.),
-    diff_del_bg: hsl(0., 40., 15.),
-    diff_del_fg: hsl(0., 70., 80.),
-    diff_hunk_bg: hsl(160., 25., 13.),
-    diff_gutter: hsl(155., 6., 52.),
-    diff_thread: hsl_a(45., 90., 60., 0.12),
-    syntax: Syntax {
-        keyword: hsl(280., 60., 78.),
-        string: hsl(75., 50., 66.),
-        comment: hsl(155., 6., 54.),
-        function: hsl(195., 70., 70.),
-        type_: hsl(165., 50., 62.),
-        number: hsl(30., 80., 68.),
-        property: hsl(140., 35., 74.),
-        punctuation: hsl(155., 7., 66.),
-    },
-    scrollbar_thumb: hsl_a(155., 7., 61., 0.35),
-    repo: (65., 64.),
-    avatar: (40., 22., 80., 82.),
-};
-
-/// Dark: plum-tinted, pink accent.
-pub const ROSE: Palette = Palette {
-    name: "rose",
-    dark: true,
-    bg: hsl(300., 10., 10.),
-    surface: hsl(300., 11., 7.5),
-    raised: hsl(300., 9., 15.5),
-    control: hsl(300., 9., 13.),
-    hover: hsl(300., 9., 13.5),
-    selected: hsl(330., 35., 18.),
-    border: hsl(300., 8., 17.),
-    border_strong: hsl(300., 8., 21.),
-    backdrop: hsl_a(300., 25., 3., 0.55),
-    text_strong: hsl(320., 15., 95.),
-    text: hsl(320., 15., 92.),
-    text_body: hsl(320., 12., 84.),
-    text_read: hsl(315., 9., 76.),
-    text_muted: hsl(310., 7., 63.),
-    text_faint: hsl(310., 6., 54.5),
-    accent: hsl(336., 85., 70.),
-    accent_text: hsl(336., 85., 74.),
-    accent_fill: hsl(336., 85., 70.),
-    accent_fill_hover: hsl(336., 80., 64.),
-    on_accent: hsl(336., 50., 12.),
-    star: hsl(42., 95., 62.),
-    open: state(hsl(142., 60., 58.), hsl(142., 45., 19.), hsl(142., 65., 74.)),
-    merged: state(hsl(270., 85., 76.), hsl(270., 38., 25.), hsl(270., 90., 85.)),
-    closed: state(hsl(5., 80., 66.), hsl(5., 42., 22.), hsl(5., 85., 80.)),
-    pending: state(hsl(42., 95., 60.), hsl(42., 55., 20.), hsl(42., 95., 72.)),
-    neutral: state(hsl(310., 7., 63.), hsl(300., 8., 19.), hsl(310., 8., 79.)),
-    added: hsl(142., 60., 60.),
-    removed: hsl(5., 80., 67.),
-    diff_add_bg: hsl(142., 35., 13.),
-    diff_add_fg: hsl(142., 55., 76.),
-    diff_del_bg: hsl(355., 40., 16.),
-    diff_del_fg: hsl(355., 70., 81.),
-    diff_hunk_bg: hsl(330., 22., 15.),
-    diff_gutter: hsl(310., 6., 54.),
-    diff_thread: hsl_a(42., 95., 62., 0.12),
-    syntax: Syntax {
-        keyword: hsl(336., 75., 76.),
-        string: hsl(85., 45., 68.),
-        comment: hsl(310., 6., 55.),
-        function: hsl(265., 75., 80.),
-        type_: hsl(185., 45., 66.),
-        number: hsl(25., 85., 72.),
-        property: hsl(210., 55., 78.),
-        punctuation: hsl(310., 8., 68.),
-    },
-    scrollbar_thumb: hsl_a(310., 7., 63., 0.35),
-    repo: (65., 64.),
-    avatar: (40., 24., 82., 83.),
-};
-
 /// Dark, accessible: pure black, white text, yellow accent, strong borders.
 pub const HIGH_CONTRAST: Palette = Palette {
     name: "high-contrast",
@@ -463,11 +151,16 @@ pub const HIGH_CONTRAST: Palette = Palette {
     bg: hsl(0., 0., 0.),
     surface: hsl(0., 0., 0.),
     raised: hsl(0., 0., 16.),
+    highlight: hsl(0., 0., 25.),
     control: hsl(0., 0., 8.),
     hover: hsl(0., 0., 14.),
-    selected: hsl(55., 100., 16.),
+    selected: hsl(55., 100., 10.),
+    code: hsl(0., 0., 8.),
     border: hsl(0., 0., 55.),
     border_strong: hsl(0., 0., 70.),
+    stem: hsl(0., 0., 70.),
+    edge: hsl(0., 0., 70.),
+    shadow: hsl_a(0., 0., 0., 0.45),
     backdrop: hsl_a(0., 0., 0., 0.7),
     text_strong: hsl(0., 0., 100.),
     text: hsl(0., 0., 100.),
@@ -483,11 +176,11 @@ pub const HIGH_CONTRAST: Palette = Palette {
     star: hsl(55., 100., 55.),
     open: state(hsl(142., 75., 62.), hsl(142., 70., 16.), hsl(142., 85., 82.)),
     merged: state(hsl(270., 100., 80.), hsl(270., 55., 22.), hsl(270., 100., 88.)),
-    closed: state(hsl(0., 100., 72.), hsl(0., 70., 20.), hsl(0., 100., 86.)),
+    closed: state(hsl(0., 100., 77.), hsl(0., 70., 20.), hsl(0., 100., 86.)),
     pending: state(hsl(40., 100., 62.), hsl(40., 80., 17.), hsl(40., 100., 78.)),
     neutral: state(hsl(0., 0., 82.), hsl(0., 0., 18.), hsl(0., 0., 92.)),
     added: hsl(142., 75., 62.),
-    removed: hsl(0., 100., 72.),
+    removed: hsl(0., 100., 77.),
     diff_add_bg: hsl(142., 60., 12.),
     diff_add_fg: hsl(142., 80., 82.),
     diff_del_bg: hsl(0., 60., 14.),
@@ -508,60 +201,6 @@ pub const HIGH_CONTRAST: Palette = Palette {
     scrollbar_thumb: hsl_a(0., 0., 82., 0.5),
     repo: (100., 78.),
     avatar: (50., 22., 90., 88.),
-};
-
-/// Light, warm: off-white, deep teal accent.
-pub const PAPER: Palette = Palette {
-    name: "paper",
-    dark: false,
-    bg: hsl(40., 30., 98.),
-    surface: hsl(40., 22., 94.),
-    raised: hsl(40., 16., 88.),
-    control: hsl(40., 30., 99.),
-    hover: hsl(40., 22., 95.),
-    selected: hsl(178., 40., 90.),
-    border: hsl(40., 14., 86.),
-    border_strong: hsl(40., 14., 79.),
-    backdrop: hsl_a(30., 20., 10., 0.35),
-    text_strong: hsl(30., 18., 9.),
-    text: hsl(30., 15., 14.),
-    text_body: hsl(30., 12., 21.),
-    text_read: hsl(30., 10., 28.),
-    text_muted: hsl(30., 8., 35.),
-    text_faint: hsl(30., 6., 42.5),
-    accent: hsl(178., 65., 30.),
-    accent_text: hsl(178., 65., 26.),
-    accent_fill: hsl(178., 65., 30.),
-    accent_fill_hover: hsl(178., 65., 25.),
-    on_accent: hsl(0., 0., 100.),
-    star: hsl(36., 95., 42.),
-    open: state(hsl(137., 66., 29.), hsl(137., 45., 88.), hsl(137., 70., 21.)),
-    merged: state(hsl(262., 55., 48.), hsl(262., 60., 92.), hsl(262., 55., 36.)),
-    closed: state(hsl(356., 72., 43.), hsl(356., 70., 92.), hsl(356., 70., 33.)),
-    pending: state(hsl(36., 100., 28.), hsl(42., 85., 86.), hsl(34., 100., 23.)),
-    neutral: state(hsl(30., 8., 35.), hsl(40., 16., 89.), hsl(30., 12., 26.)),
-    added: hsl(137., 66., 29.),
-    removed: hsl(356., 72., 43.),
-    diff_add_bg: hsl(120., 40., 91.),
-    diff_add_fg: hsl(137., 55., 18.),
-    diff_del_bg: hsl(356., 65., 94.),
-    diff_del_fg: hsl(356., 60., 30.),
-    diff_hunk_bg: hsl(178., 30., 92.),
-    diff_gutter: hsl(30., 6., 44.),
-    diff_thread: hsl_a(42., 95., 50., 0.14),
-    syntax: Syntax {
-        keyword: hsl(320., 55., 38.),
-        string: hsl(110., 50., 25.),
-        comment: hsl(30., 8., 40.),
-        function: hsl(210., 70., 36.),
-        type_: hsl(178., 70., 23.),
-        number: hsl(20., 85., 34.),
-        property: hsl(195., 70., 29.),
-        punctuation: hsl(30., 10., 34.),
-    },
-    scrollbar_thumb: hsl_a(30., 8., 35., 0.3),
-    repo: (70., 33.),
-    avatar: (55., 85., 50., 26.),
 };
 
 impl Global for Palette {}
@@ -644,8 +283,16 @@ pub(crate) fn stable_hash(s: &str) -> u32 {
     s.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
-/// Every built-in theme: the dark ones, then the light ones.
-pub const THEMES: [&Palette; 8] = [&MIDNIGHT, &GRAPHITE, &FJORD, &FOREST, &ROSE, &HIGH_CONTRAST, &DAYLIGHT, &PAPER];
+/// Every built-in theme: the dark ones, then the light ones. The first of each
+/// mode is its default. Worked out once, on first use.
+pub static THEMES: LazyLock<[Palette; 5]> = LazyLock::new(|| {
+    [derive::MIDNIGHT.palette(), derive::GRAPHITE.palette(), HIGH_CONTRAST, derive::DAYLIGHT.palette(), derive::PAPER.palette()]
+});
+
+/// The built-in theme `name`, if it is one of the mode.
+fn theme(name: &str, dark: bool) -> Option<Palette> {
+    THEMES.iter().find(|p| p.dark == dark && p.name == name).copied()
+}
 
 /// One mode's choice: a built-in theme (by `name`) or the custom accent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -667,7 +314,8 @@ pub struct Choices {
 
 impl Default for Choices {
     fn default() -> Self {
-        Self { dark: MIDNIGHT, light: DAYLIGHT, accent: Accent::default(), mode: None }
+        let first = |dark| *THEMES.iter().find(|p| p.dark == dark).expect("each mode has a theme");
+        Self { dark: first(true), light: first(false), accent: Accent::default(), mode: None }
     }
 }
 
@@ -677,15 +325,15 @@ impl Choices {
     /// From the saved `colors_dark` / `colors_light` values, for example
     /// `{"kind":"theme","name":"graphite"}` or `{"kind":"accent"}` (the
     /// palette derived from `accent`, see [`Accent::from_setting`]). Missing,
-    /// malformed or unknown values, and a theme of the other mode, load as the
-    /// default. `mode` stays `None`; see [`mode_from_setting`].
+    /// malformed or unknown values (also a theme that no longer exists), and a
+    /// theme of the other mode, load as the default. `mode` stays `None`; see [`mode_from_setting`].
     pub fn from_settings(dark: Option<&str>, light: Option<&str>, accent: Option<&str>) -> Self {
         let accent = Accent::from_setting(accent);
         let pick = |value: Option<&str>, is_dark: bool, default: Palette| {
             let v: serde_json::Value = value.and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
             match v["kind"].as_str() {
                 Some("accent") => derive(accent, is_dark),
-                Some("theme") => THEMES.into_iter().find(|p| p.dark == is_dark && v["name"] == p.name).copied().unwrap_or(default),
+                Some("theme") => v["name"].as_str().and_then(|name| theme(name, is_dark)).unwrap_or(default),
                 _ => default,
             }
         };
@@ -700,7 +348,7 @@ impl Choices {
     /// What the mode's palette is: a built-in theme or the accent.
     pub fn pick(&self, dark: bool) -> Pick {
         let name = self.palette(dark).name;
-        THEMES.into_iter().find(|p| p.name == name).map_or(Pick::Accent, |p| Pick::Theme(p.name))
+        THEMES.iter().find(|p| p.name == name).map_or(Pick::Accent, |p| Pick::Theme(p.name))
     }
 
     /// Use `pick` in the dark or light mode. An unknown or other-mode theme
@@ -708,8 +356,8 @@ impl Choices {
     pub fn set(&mut self, dark: bool, pick: Pick) {
         let palette = match pick {
             Pick::Accent => derive(self.accent, dark),
-            Pick::Theme(name) => match THEMES.into_iter().find(|p| p.dark == dark && p.name == name) {
-                Some(p) => *p,
+            Pick::Theme(name) => match theme(name, dark) {
+                Some(p) => p,
                 None => return,
             },
         };
@@ -749,9 +397,6 @@ impl Palette {
         match self.name {
             "midnight" => "Midnight",
             "graphite" => "Graphite",
-            "fjord" => "Fjord",
-            "forest" => "Forest",
-            "rose" => "Rosé",
             "high-contrast" => "High contrast",
             "daylight" => "Daylight",
             "paper" => "Paper",
@@ -759,10 +404,19 @@ impl Palette {
         }
     }
 
+    /// Whether the accent is a colour. White and ink accents have a hue only
+    /// on paper; no repository dot can be mistaken for them.
+    fn accent_has_hue(&self) -> bool {
+        self.accent.s >= 0.1
+    }
+
     /// Colour of repo hue `index` (see [`REPO_HUES`]) in this theme, moved
     /// away from the accent's hue when it is too close.
     pub fn repo(&self, index: u8) -> Hsla {
         let mut hue = REPO_HUES[index as usize % REPO_HUES.len()].0;
+        if !self.accent_has_hue() {
+            return hsl(hue, self.repo.0, self.repo.1);
+        }
         let accent = self.accent.h * 360.;
         let d = (hue - accent + 540.) % 360. - 180.;
         if d.abs() < REPO_ACCENT_GAP {
@@ -782,6 +436,15 @@ impl Palette {
             l = if self.dark { l.max(accent_l + step).min(92.) } else { l.min(accent_l - step).max(15.) };
         }
         hsl(hue, s, l)
+    }
+
+    /// The shadow under what floats over the page: a wide soft one and a
+    /// tight one that grounds the edge.
+    pub fn shadows(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow::new(px(0.), px(12.), self.shadow).blur_radius(px(16.)),
+            BoxShadow::new(px(0.), px(2.), self.shadow.opacity(0.7)).blur_radius(px(3.)),
+        ]
     }
 
     /// Avatar fill and initials colour for `login`.
@@ -852,7 +515,15 @@ impl Palette {
         t.radius_lg = RADIUS_LG;
         t.shadow = false;
         t.highlight_theme = self.highlight_theme();
-        let c = &mut t.colors;
+        self.write_base(&mut t.colors);
+        self.write_buttons(&mut t.colors);
+        self.write_lists(&mut t.colors);
+        self.write_frame(&mut t.colors);
+        self.write_controls(&mut t.colors);
+    }
+
+    /// The page: text, borders, focus, links and the shared fills.
+    fn write_base(&self, c: &mut ThemeColor) {
         c.background = self.bg;
         c.foreground = self.text;
         c.border = self.border;
@@ -863,48 +534,65 @@ impl Palette {
         c.muted = self.raised;
         c.muted_foreground = self.text_muted;
         // The kit's "accent" is the hover fill of menu and list items.
-        c.accent = self.hover;
+        c.accent = self.highlight;
         c.accent_foreground = self.text;
+        c.link = self.accent_text;
+        c.link_hover = self.accent_text;
+        c.link_active = self.accent_text;
+        c.drag_border = self.accent;
+        c.drop_target = self.accent.opacity(0.15);
+    }
+
+    /// Buttons of every kind.
+    fn write_buttons(&self, c: &mut ThemeColor) {
         c.primary = self.accent_fill;
         c.primary_hover = self.accent_fill_hover;
         c.primary_active = self.accent_fill;
         c.primary_foreground = self.on_accent;
         c.secondary = self.control;
-        c.secondary_hover = self.hover;
-        c.secondary_active = self.raised;
+        c.secondary_hover = self.raised;
+        c.secondary_active = self.highlight;
         c.secondary_foreground = self.text;
         c.button = self.control;
-        c.button_hover = self.hover;
-        c.button_active = self.raised;
+        c.button_hover = self.raised;
+        c.button_active = self.highlight;
         c.button_foreground = self.text;
         c.button_primary = self.accent_fill;
         c.button_primary_hover = self.accent_fill_hover;
         c.button_primary_active = self.accent_fill;
         c.button_primary_foreground = self.on_accent;
         c.button_secondary = self.control;
-        c.button_secondary_hover = self.hover;
-        c.button_secondary_active = self.raised;
+        c.button_secondary_hover = self.raised;
+        c.button_secondary_active = self.highlight;
         c.button_secondary_foreground = self.text;
-        c.popover = if self.dark { self.control } else { self.bg };
+    }
+
+    /// Menus, lists and tables.
+    fn write_lists(&self, c: &mut ThemeColor) {
+        c.popover = self.raised;
         c.popover_foreground = self.text;
         c.list = self.bg;
         c.list_even = self.bg;
         c.list_head = self.bg;
-        c.list_hover = self.hover;
-        c.list_active = self.selected;
+        c.list_hover = self.raised;
+        c.list_active = self.highlight;
         c.list_active_border = self.accent;
         c.table = self.bg;
         c.table_even = self.bg;
         c.table_head = self.bg;
         c.table_head_foreground = self.text_muted;
-        c.table_hover = self.hover;
-        c.table_active = self.selected;
+        c.table_hover = self.raised;
+        c.table_active = self.highlight;
         c.table_active_border = self.accent;
         c.table_row_border = self.border;
+    }
+
+    /// What frames the page: sidebar, tab, title and status bars.
+    fn write_frame(&self, c: &mut ThemeColor) {
         c.sidebar = self.surface;
         c.sidebar_foreground = self.text;
         c.sidebar_border = self.border;
-        c.sidebar_accent = self.raised;
+        c.sidebar_accent = self.hover;
         c.sidebar_accent_foreground = self.text;
         c.sidebar_primary = self.accent_fill;
         c.sidebar_primary_foreground = self.on_accent;
@@ -918,12 +606,13 @@ impl Palette {
         c.title_bar_border = self.border;
         c.status_bar = self.surface;
         c.status_bar_border = self.border;
+    }
+
+    /// Scrollbars, state colours and the small controls.
+    fn write_controls(&self, c: &mut ThemeColor) {
         c.scrollbar = hsla(0., 0., 0., 0.);
         c.scrollbar_thumb = self.scrollbar_thumb;
         c.scrollbar_thumb_hover = self.text_muted.opacity(0.55);
-        c.link = self.accent_text;
-        c.link_hover = self.accent_text;
-        c.link_active = self.accent_text;
         c.success = self.open.fg;
         c.success_foreground = self.on_accent;
         c.danger = self.closed.fg;
@@ -931,9 +620,7 @@ impl Palette {
         c.warning = self.pending.fg;
         c.info = self.accent_text;
         c.magenta = self.merged.fg;
-        c.drag_border = self.accent;
-        c.drop_target = self.accent.opacity(0.15);
-        c.switch = self.border_strong;
+        c.switch = self.stem;
         // The kit falls back to the background: a dark knob on the accent.
         c.switch_thumb = self.on_accent;
         c.slider_bar = self.accent;

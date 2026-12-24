@@ -61,6 +61,7 @@ impl Render for SettingsView {
         v_flex()
             .track_focus(&self.focus)
             .size_full()
+            .bg(p.bg)
             .p(px(24.))
             .gap(px(16.))
             .text_body()

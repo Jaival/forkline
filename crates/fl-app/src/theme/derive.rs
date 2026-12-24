@@ -1,24 +1,24 @@
-//! The custom accent: one hue, from which a whole [`Palette`] is worked out.
+//! The computed themes: every built-in one except High contrast, and the
+//! custom accent.
 //!
-//! Surfaces, text and the accent come from per-mode lightness targets in
-//! OKLCH (values: the "Custom accent" board, `docs/design/mockups/`). Then a
+//! They are one design. A [`Look`] is all that differs between them; the rest
+//! comes from the ladder of its mode ([`DARK`], [`LIGHT`]), in OKLCH. Then a
 //! contrast pass moves any token that misses its rule away from the
-//! backgrounds: text >= 7:1, muted and faint text >= 4.5:1, accent >= 3:1 (accent
-//! text >= 4.5:1), button text on the accent >= 4.5:1. GitHub state, diff and
-//! syntax colours keep the hues of Midnight / Daylight and are lifted the same
-//! way until they read on the derived backgrounds.
+//! backgrounds: 7:1 for text; 4.5:1 for muted and faint text, accent text and
+//! GitHub states; 3:1 for the accent and the repository dots. The reasons are
+//! in `docs/design/refresh-plan.md`.
 
-use fl_ui::color::{Lch, contrast, fit, fit_hsla, hsl};
+use fl_ui::color::{Lch, contrast, fit, hsl};
 use gpui_kit::Hsla;
 
-use super::{DAYLIGHT, MIDNIGHT, Palette, REPO_HUES, StateColor};
+use super::{Palette, REPO_HUES, StateColor, Syntax};
 
 /// The saved `accent` setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Accent {
     /// 0-359 degrees (OKLCH hue).
     pub hue: u16,
-    /// `"chroma": "muted"`: a calmer accent and less tinted selection.
+    /// `"chroma": "muted"`: a calmer accent.
     pub muted: bool,
     /// Tint backgrounds and text with the accent's hue (off = neutral grey).
     pub tint: bool,
@@ -63,97 +63,282 @@ pub fn swatch(hue: u16) -> Hsla {
 
 /// The full palette for `accent` in dark or light mode.
 pub fn derive(accent: Accent, dark: bool) -> Palette {
-    let h = f32::from(accent.hue);
-    let k = if accent.tint { 1. } else { 0. };
-    // Accent chroma and the selection's tint, normal / muted.
-    let (ac, sel_c) = match (dark, accent.muted) {
-        (true, false) => (0.16, 0.06),
-        (true, true) => (0.09, 0.035),
-        (false, false) => (0.17, 0.035),
-        (false, true) => (0.10, 0.02),
+    let hue = f32::from(accent.hue);
+    let (l, chroma) = match (dark, accent.muted) {
+        (true, false) => (0.70, 0.16),
+        (true, true) => (0.70, 0.09),
+        (false, false) => (0.55, 0.17),
+        (false, true) => (0.55, 0.10),
     };
-    let tone = |l: f32, c: f32| Lch(l, c * k, h);
-    let base = if dark { &MIDNIGHT } else { &DAYLIGHT };
-    let mut p = *base;
-    p.name = "accent";
+    let tint = if accent.tint { 0.015 } else { 0. };
+    Look { name: "accent", dark, tint: (tint, hue), accent: Lch(l, chroma, hue) }.palette()
+}
 
-    // Surfaces.
-    let alpha = |c: Lch, a: f32| Hsla { a, ..c.hsla() };
-    if dark {
-        p.bg = tone(0.19, 0.014).hsla();
-        p.surface = tone(0.165, 0.014).hsla();
-        p.raised = tone(0.245, 0.016).hsla();
-        p.control = tone(0.225, 0.014).hsla();
-        p.hover = tone(0.23, 0.014).hsla();
-        p.border = tone(0.27, 0.014).hsla();
-        p.border_strong = tone(0.32, 0.014).hsla();
-        p.backdrop = alpha(tone(0.08, 0.02), 0.55);
-    } else {
-        p.bg = tone(0.995, 0.002).hsla();
-        p.surface = tone(0.972, 0.008).hsla();
-        p.raised = tone(0.935, 0.012).hsla();
-        p.control = p.bg;
-        p.hover = tone(0.96, 0.01).hsla();
-        p.border = tone(0.91, 0.01).hsla();
-        p.border_strong = tone(0.86, 0.012).hsla();
-        p.backdrop = alpha(tone(0.2, 0.02), 0.35);
-    }
-    p.selected = Lch(if dark { 0.29 } else { 0.95 }, sel_c, h).hsla();
+/// All that tells one computed theme from another.
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    name: &'static str,
+    dark: bool,
+    /// Chroma and hue (OKLCH) of the backgrounds and the text.
+    tint: (f32, f32),
+    accent: Lch,
+}
 
-    // Text: the board's targets, then the contrast pass.
-    let panes = [p.bg, p.surface, p.selected, p.raised];
-    let t = |dark_l: f32, light_l: f32, c: f32| tone(if dark { dark_l } else { light_l }, c);
-    p.text_strong = fit(t(0.96, 0.18, 0.006), &panes, 7., dark);
-    p.text = fit(t(0.94, 0.22, 0.006), &panes, 7., dark);
-    p.text_body = fit(t(0.87, 0.30, 0.008), &[p.bg], 7., dark);
-    p.text_read = fit(t(0.81, 0.36, 0.01), &panes, 4.5, dark);
-    p.text_muted = fit(t(0.71, 0.50, 0.014), &panes, 4.5, dark);
-    p.text_faint = fit(t(0.58, 0.62, 0.012), &[p.bg, p.surface, p.control], 4.5, dark);
+/// Dark default: cool, indigo accent.
+pub(super) const MIDNIGHT: Look = Look { name: "midnight", dark: true, tint: (0.009, 275.), accent: Lch(0.68, 0.165, 277.) };
+/// Dark: neutral grey, white accent.
+pub(super) const GRAPHITE: Look = Look { name: "graphite", dark: true, tint: (0., 0.), accent: Lch(0.93, 0., 0.) };
+/// Light default: the same indigo.
+pub(super) const DAYLIGHT: Look = Look { name: "daylight", dark: false, tint: (0.010, 275.), accent: Lch(0.53, 0.20, 277.) };
+/// Light: warm, black ink accent.
+pub(super) const PAPER: Look = Look { name: "paper", dark: false, tint: (0.006, 85.), accent: Lch(0.25, 0.004, 85.) };
 
-    // Accent.
-    let lines = [p.bg, p.surface, p.selected];
-    let (al, atl) = if dark { (0.70, 0.78) } else { (0.55, 0.50) };
-    p.accent = fit(Lch(al, ac, h), &lines, 3., dark);
-    p.accent_text = fit(Lch(atl, ac * if dark { 0.8 } else { 1. }, h), &lines, 4.5, dark);
-    // Button: white text on a deep enough fill, else near-black text.
-    let white = hsl(0., 0., 100.);
-    let ink = Lch(0.2, 0.03, h).hsla();
-    if dark {
-        p.accent_fill = fit(Lch(al, ac, h), &[ink], 4.5, true);
-        p.accent_fill_hover = fit(Lch(al + 0.05, ac, h), &[ink], 4.5, true);
-        p.on_accent = ink;
-    } else {
-        p.accent_fill = fit(Lch(al, ac, h), &[white], 4.5, false);
-        p.accent_fill_hover = fit(Lch(al - 0.05, ac, h), &[white], 4.5, false);
-        p.on_accent = white;
-    }
+/// Below this chroma (OKLCH) an accent is a grey, not a hue.
+const GREY: f32 = 0.02;
 
-    // Fixed hues, lifted until they read on the derived backgrounds.
-    let up = |c: Hsla, against: &[Hsla], min: f32| fit_hsla(c, against, min, dark);
-    p.star = up(p.star, &lines, 3.);
-    for s in [&mut p.open, &mut p.merged, &mut p.closed, &mut p.pending] {
-        *s = StateColor { fg: up(s.fg, &lines, 3.), ..*s };
-    }
-    p.neutral = StateColor { fg: p.text_muted, fill: p.raised, on_fill: p.text_body };
-    p.added = up(p.added, &[p.bg], 3.);
-    p.removed = up(p.removed, &[p.bg], 3.);
-    p.diff_hunk_bg = Lch(if dark { 0.24 } else { 0.97 }, 0.03, h).hsla();
-    p.diff_gutter = fit(t(0.62, 0.55, 0.012), &[p.bg, p.diff_hunk_bg], 3., dark);
-    let code_bgs = [p.bg, p.diff_add_bg, p.diff_del_bg, p.raised];
-    let s = &mut p.syntax;
-    for c in [&mut s.keyword, &mut s.string, &mut s.function, &mut s.type_, &mut s.number, &mut s.property] {
-        *c = up(*c, &code_bgs, 3.);
-    }
-    s.comment = fit(t(0.64, 0.52, 0.012), &code_bgs, 3., dark);
-    s.punctuation = fit(t(0.74, 0.45, 0.012), &code_bgs, 3., dark);
-    p.scrollbar_thumb = Hsla { a: if dark { 0.35 } else { 0.3 }, ..p.text_muted };
+/// Lightness (OKLCH) and the share of the look's tint it takes.
+type Tone = (f32, f32);
 
-    // Repo dots: the base lightness, moved until every hue passes.
-    let dots = [p.bg, p.surface, p.selected, p.control];
-    let step = if dark { 1. } else { -1. };
-    let passes = |p: &Palette| (0..REPO_HUES.len() as u8).all(|i| dots.iter().all(|bg| contrast(p.repo(i), *bg) >= 3.));
-    while !passes(&p) && (0. ..=100.).contains(&(p.repo.1 + step)) {
-        p.repo.1 += step;
+/// What the computed themes of one mode share. Tokens: see [`Palette`].
+struct Mode {
+    surface: Tone,
+    code: Tone,
+    hover: Tone,
+    bg: Tone,
+    selected: Tone,
+    raised: Tone,
+    highlight: Tone,
+    border: Tone,
+    border_strong: Tone,
+    stem: Tone,
+    /// Tone and alpha.
+    backdrop: (Tone, f32),
+    /// Alpha of `edge` (white on dark, ink on light) and `shadow` (black, ink).
+    edge: f32,
+    shadow: f32,
+    scrollbar_thumb: f32,
+
+    text_strong: Tone,
+    text: Tone,
+    text_body: Tone,
+    text_read: Tone,
+    text_muted: Tone,
+    text_faint: Tone,
+
+    /// Added to the accent's lightness for accent text and for a hovered button.
+    accent_text: f32,
+    accent_hover: f32,
+
+    open: State,
+    merged: State,
+    closed: State,
+    pending: State,
+    /// Alpha of the `pending` tint on lines that hold a review thread.
+    thread: f32,
+    /// `0xrrggbb`: background and text of an added and a removed line.
+    add: (u32, u32),
+    del: (u32, u32),
+    keyword: u32,
+    string: u32,
+    function: u32,
+    type_: u32,
+    number: u32,
+    property: u32,
+    /// As in [`Palette`].
+    avatar: (f32, f32, f32, f32),
+    repo: (f32, f32),
+}
+
+/// A GitHub state: the icon, and the pill's fill and text.
+struct State(Lch, Hsla, Hsla);
+
+const DARK: Mode = Mode {
+    surface: (0.165, 1.),
+    code: (0.188, 1.),
+    hover: (0.205, 1.),
+    bg: (0.222, 1.),
+    selected: (0.261, 1.4),
+    raised: (0.262, 1.1),
+    highlight: (0.299, 1.1),
+    border: (0.299, 1.1),
+    border_strong: (0.350, 1.1),
+    stem: (0.452, 1.2),
+    backdrop: ((0.08, 1.3), 0.55),
+    edge: 0.05,
+    shadow: 0.45,
+    scrollbar_thumb: 0.35,
+    text_strong: (0.960, 0.45),
+    text: (0.923, 0.5),
+    text_body: (0.870, 0.6),
+    text_read: (0.810, 0.65),
+    text_muted: (0.710, 0.9),
+    text_faint: (0.648, 0.9),
+    accent_text: 0.08,
+    accent_hover: 0.05,
+    open: State(Lch(0.789, 0.173, 152.), hsl(142., 55., 20.), hsl(142., 70., 72.)),
+    merged: State(Lch(0.695, 0.179, 306.), hsl(270., 40., 24.), hsl(270., 90., 82.)),
+    closed: State(Lch(0.690, 0.162, 22.), hsl(0., 45., 22.), hsl(0., 85., 80.)),
+    pending: State(Lch(0.832, 0.160, 83.), hsl(42., 60., 20.), hsl(42., 95., 70.)),
+    thread: 0.12,
+    add: (0x10291f, 0x9fe5b9),
+    del: (0x2c1a1d, 0xf3aeae),
+    keyword: 0xc99bf0,
+    string: 0xe3b98a,
+    function: 0x7fb8f5,
+    type_: 0x6fd6c4,
+    number: 0xf0a37a,
+    property: 0xa3cbe0,
+    avatar: (45., 24., 85., 82.),
+    repo: (70., 62.),
+};
+
+const LIGHT: Mode = Mode {
+    surface: (0.952, 0.6),
+    code: (0.965, 0.55),
+    hover: (0.930, 0.75),
+    bg: (0.998, 0.1),
+    selected: (0.998, 0.1),
+    raised: (0.965, 0.55),
+    highlight: (0.930, 0.75),
+    border: (0.900, 0.75),
+    border_strong: (0.840, 0.75),
+    stem: (0.769, 1.),
+    backdrop: ((0.20, 1.3), 0.35),
+    edge: 0.08,
+    shadow: 0.14,
+    scrollbar_thumb: 0.3,
+    text_strong: (0.187, 1.),
+    text: (0.246, 1.),
+    text_body: (0.327, 1.),
+    text_read: (0.388, 1.),
+    text_muted: (0.489, 1.),
+    text_faint: (0.502, 1.2),
+    accent_text: -0.04,
+    accent_hover: -0.05,
+    open: State(Lch(0.485, 0.133, 147.), hsl(137., 60., 92.), hsl(137., 70., 24.)),
+    merged: State(Lch(0.500, 0.201, 292.), hsl(262., 80., 95.), hsl(262., 55., 40.)),
+    closed: State(Lch(0.537, 0.190, 22.), hsl(356., 85., 95.), hsl(356., 70., 36.)),
+    pending: State(Lch(0.551, 0.116, 75.), hsl(45., 95., 90.), hsl(36., 100., 26.)),
+    thread: 0.14,
+    add: (0xe4f6e9, 0x17552d),
+    del: (0xfdebed, 0x8c2430),
+    keyword: 0x7434b2,
+    string: 0x8a4b08,
+    function: 0x1859a4,
+    type_: 0x0a6b60,
+    number: 0x9a3f12,
+    property: 0x18658b,
+    avatar: (60., 90., 50., 29.),
+    repo: (75., 33.),
+};
+
+impl Look {
+    pub(super) fn palette(self) -> Palette {
+        let Look { name, dark, accent, .. } = self;
+        let m = if dark { &DARK } else { &LIGHT };
+        let tone = |(l, share): Tone| Lch(l, self.tint.0 * share, self.tint.1);
+        let fill = |t: Tone| tone(t).hsla();
+        let (surface, hover, bg) = (fill(m.surface), fill(m.hover), fill(m.bg));
+        let (selected, raised, highlight) = (fill(m.selected), fill(m.raised), fill(m.highlight));
+
+        // What text and icons stand on; `text_faint` stays off `highlight`.
+        let grounds = [surface, hover, bg, selected, raised, highlight];
+        let text = |t: Tone, min: f32| fit(tone(t), &grounds, min, dark);
+        let text_strong = text(m.text_strong, 7.);
+        let text_body = text(m.text_body, 7.);
+        let text_muted = text(m.text_muted, 4.5);
+        let text_faint = fit(tone(m.text_faint), &grounds[..5], 4.5, dark);
+
+        // Text on the accent: near-black in dark mode, white in light mode.
+        let grey = accent.1 < GREY;
+        let on_accent = if dark { Lch(0.2, if grey { 0. } else { 0.03 }, accent.2).hsla() } else { WHITE };
+        let button = |lift: f32| fit(Lch(accent.0 + lift, accent.1, accent.2), &[on_accent], 4.5, dark);
+        // An ink button has no room to get darker.
+        let accent_hover = if accent.0 < 0.3 { 0.08 } else { m.accent_hover };
+        let accent_text = if grey { accent } else { Lch(accent.0 + m.accent_text, accent.1 * if dark { 0.8 } else { 1. }, accent.2) };
+
+        let state = |s: &State| StateColor { fg: fit(s.0, &grounds, 4.5, dark), fill: s.1, on_fill: s.2 };
+        let (open, merged, closed, pending) = (state(&m.open), state(&m.merged), state(&m.closed), state(&m.pending));
+        let ink = if dark { WHITE } else { text_strong };
+
+        let mut p = Palette {
+            name,
+            dark,
+            bg,
+            surface,
+            raised,
+            highlight,
+            control: bg,
+            hover,
+            selected,
+            code: fill(m.code),
+            border: fill(m.border),
+            border_strong: fill(m.border_strong),
+            stem: fill(m.stem),
+            edge: ink.opacity(m.edge),
+            shadow: if dark { BLACK } else { ink }.opacity(m.shadow),
+            backdrop: fill(m.backdrop.0).opacity(m.backdrop.1),
+            text_strong,
+            text: text(m.text, 7.),
+            text_body,
+            text_read: text(m.text_read, 4.5),
+            text_muted,
+            text_faint,
+            accent: fit(accent, &grounds, 3., dark),
+            accent_text: fit(accent_text, &grounds, 4.5, dark),
+            accent_fill: button(0.),
+            accent_fill_hover: button(accent_hover),
+            on_accent,
+            star: pending.fg,
+            open,
+            merged,
+            closed,
+            pending,
+            neutral: StateColor { fg: text_muted, fill: raised, on_fill: text_body },
+            added: open.fg,
+            removed: closed.fg,
+            diff_add_bg: hex(m.add.0),
+            diff_add_fg: hex(m.add.1),
+            diff_del_bg: hex(m.del.0),
+            diff_del_fg: hex(m.del.1),
+            diff_hunk_bg: raised,
+            diff_gutter: text_faint,
+            diff_thread: pending.fg.opacity(m.thread),
+            syntax: Syntax {
+                keyword: hex(m.keyword),
+                string: hex(m.string),
+                comment: text_muted,
+                function: hex(m.function),
+                type_: hex(m.type_),
+                number: hex(m.number),
+                property: hex(m.property),
+                punctuation: text(m.text_read, 4.5),
+            },
+            scrollbar_thumb: text_muted.opacity(m.scrollbar_thumb),
+            avatar: m.avatar,
+            repo: m.repo,
+        };
+        p.fit_repo_dots(&grounds);
+        p
     }
-    p
+}
+
+impl Palette {
+    /// Move the lightness of the repository dots until every hue reaches 3:1
+    /// on `grounds`.
+    fn fit_repo_dots(&mut self, grounds: &[Hsla]) {
+        let step = if self.dark { 1. } else { -1. };
+        let passes = |p: &Palette| (0..REPO_HUES.len() as u8).all(|i| grounds.iter().all(|bg| contrast(p.repo(i), *bg) >= 3.));
+        while !passes(self) && (0. ..=100.).contains(&(self.repo.1 + step)) {
+            self.repo.1 += step;
+        }
+    }
+}
+
+const WHITE: Hsla = hsl(0., 0., 100.);
+const BLACK: Hsla = hsl(0., 0., 0.);
+
+/// `0xrrggbb` as a colour.
+fn hex(rgb: u32) -> Hsla {
+    gpui_kit::rgb(rgb).into()
 }

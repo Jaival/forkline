@@ -1,0 +1,215 @@
+# Plan 2 of 3: sync, engine and interface
+
+Date: 2026-12-24. Status: draft. Starts after `refresh-plan.md` is merged.
+
+## Goal
+
+1. What you look at is fresh: opening a pull request shows its current checks.
+2. Forkline tells the truth about sync: what is current, what failed, and what
+   still waits to be sent.
+3. Sync does less work when nothing happens.
+4. The sync code is easier to change: see "Code quality".
+
+Not in this phase: GitHub Enterprise, a combined inbox, sync while the app is
+closed, webhooks.
+
+## How it works today
+
+`Engine::run_sync` (`crates/fl-sync/src/engine.rs`) wakes every 10 s and runs
+whatever is due, one after the other: repositories and stars (30 min),
+notifications (60 s or GitHub's `X-Poll-Interval`), each pinned repository
+(5 min), searches (5 min), Explore (30 min). `run_actions` sends the user's
+own changes in its own loop. The footer (after plan 1: `SyncWatch`) shows one
+line of status.
+
+## What is wrong
+
+Found by reading the code on 2026-12-24. Nothing here was reproduced in the
+running app yet; each fix starts with a failing test.
+
+| # | Problem | Cause |
+|---|---|---|
+| 1 | **Checks and "can be merged" go stale.** | A finished check run does not move a pull request's `updatedAt`, and the pull request sync only takes items whose `updatedAt` is newer (`sync/deep.rs`). `Engine::refresh` solves this, but only the batch merge calls it. |
+| 2 | **Labels or contributors can stay missing.** | `list_cached` saves the ETag before the caller saves the data. If the next request fails, the data is lost, and GitHub answers "304 not modified" from then on, until the list changes. All callers of `list_cached` have this: labels, contributors, own and starred repositories, following. |
+| 3 | **A repository's error disappears after about 10 s.** | A failed repository is stamped as synced, and the next pass, with nothing due, clears the error. The same for a failed search. |
+| 4 | **"Synced 12 s ago" says too much.** | It is the newest of all timestamps, usually the notification poll. Pull requests can be 5 minutes old. |
+| 5 | **Some inbox rows cannot be opened.** | A notification is linked to its issue only at the moment the notification list is fetched. On a first run that is before the issues arrive. Nothing links it later, unless the list changes. For a repository that is not pinned, the issue is never fetched for the notification. |
+| 6 | **No way to sync now.** | `wake()` only starts a pass; it makes nothing due. |
+| 7 | **A long first sync blocks the inbox.** | All sources share one loop, and repositories go in no useful order. |
+| 8 | **One number for separate limits.** | GitHub counts REST and GraphQL separately. `Github.rate` keeps only the last answer, so a low REST budget can pause GraphQL and the other way round. |
+| 9 | **Work without a reason.** | Every 10 s a pass reports a change even if there was none, and the footer redraws the window every second. In a first sync every page reloads every open view. |
+| 10 | **Raw error text; no offline state.** | Errors go to the screen as `network: …`. |
+
+## Decisions
+
+- Each source has its own state: last success, last failure, reason. The
+  summary is worked out from those, never stored.
+- Requests stay one at a time within a source. GitHub asks clients not to send
+  many requests at once. Only the inbox gets its own loop (step 5).
+- Migrations only add (`0014`), as before.
+- GitHub answers a conditional request with 304 without counting it against
+  the main limit (REST best practices), so polling REST lists stays cheap.
+  GraphQL has no such answer, so refreshes there need a limit.
+
+For the user to decide, when this phase starts:
+
+| | Question | Recommendation |
+|---|---|---|
+| S1 | Fetch an item again when you open it? | Yes, if it is older than 60 s. The cached one shows at once; the new one replaces it when it arrives. |
+| S2 | Fetch the issue behind a notification from a repository you did not pin? | Yes, only that one item. Then every inbox row opens. |
+| S3 | Key for "Sync now"? | `F5`, the Windows habit. It is free today. Also in Ctrl+K and in the sync panel. |
+
+## Code quality
+
+Clean-up happens in the step that changes the code anyway, as its own commit
+before the behaviour change, so a review can tell the two apart. The existing
+tests must pass unchanged after a clean-up commit.
+
+| | Today | After | Step |
+|---|---|---|---|
+| Q1 | The keys of `sync_state` are strings written in 4 files and 2 SQL queries (`"search"`, `"notifications"`, `'repo:' \|\| id`). A typo gives an empty state, not an error. | One `SourceKey` type in `fl-db` with the only `state` / `save_state`. | 2 |
+| Q2 | `sync_due` (96 lines) repeats the same block for repositories, searches and Explore: run, stop the pass on four error kinds, else note the error and stamp the source (`engine.rs:533`, `552`, `570`). | One `run_source(key, future)` and `Error::stops_the_pass()`. `sync_due` only lists what runs, in which order. | 2 |
+| Q3 | `list_cached` splits one fact (data and ETag) over two writes. It caused problem 2. | The caller cannot save one without the other: `list_cached` takes the write as a closure and runs it in the same transaction. | 1 |
+| Q4 | `Engine` (735 lines) does sign-in, the action worker, the sync loop and the status. | `engine/auth.rs`, `engine/actions.rs`, `engine/schedule.rs`, `engine/status.rs`. Move only, no change of behaviour. | 2, first commit |
+| Q5 | `write_pr` (162 lines) writes details, reviews, threads, checks and commits in one function. | One function for each table. | 3 |
+| Q6 | The status is one struct with a text error. | `SourceStatus` with an error kind; the text is made in one place in `fl-app`. | 2 |
+| Q7 | 26 module comments in 20 files name the "agent" that wrote the file in Phase 1 ("Owner: agent 3"). | Say what the module is for. | 2 for `fl-sync` and `fl-db`, 8 for the rest |
+
+Not worth it: a general job scheduler, a trait for sources, a mock clock for
+the whole engine. There are five sources and one loop.
+
+## Steps
+
+One pull request per step. Each fix starts with a failing test in
+`crates/fl-sync/tests/sync.rs` against the mock server.
+
+### 1. Save the ETag with its data (problem 2)
+
+`list_cached` writes the items and the new state in one transaction (Q3). Five
+callers. Data that is already missing: clear the saved
+`labels` and `contributors` ETags once in migration `0014`.
+
+**Verify:** a test where the overview request fails once; the labels are there
+after the next pass.
+
+### 2. State per source (problems 3, 4, 10)
+
+- `sync_state` gets `failed_at` and `error`. A failure no longer touches
+  `last_synced_at`; "due" uses the later of the two, so a broken repository is
+  still tried only every 5 minutes. A success clears the error.
+- `SyncStatus` gets `sources: Vec<SourceStatus>` (inbox, searches, Explore,
+  and each pinned repository; name, last success, error, running). At most 100
+  rows, as every query.
+- The summary time is the **oldest** of inbox, searches and pinned
+  repositories.
+- Error kinds instead of text: offline, limit, no access, not found, other.
+  The interface chooses the words. Offline comes from a failed connection, not
+  from a separate network check.
+
+**Verify:** tests: the error stays until that source succeeds; one broken
+repository does not change the state of the others; offline and back.
+
+### 3. Fresh when you look (problems 1, 6)
+
+- Opening an item calls `Engine::refresh([id])` if it was fetched more than
+  60 s ago. `issues` gets `fetched_at` (`0014`); `write_issue` sets it.
+- While an open pull request has running checks, refresh it every 30 s, and
+  stop when it closes, the checks end, or the window is not visible.
+- When the window becomes active after 60 s or more, run a pass.
+- `sync_now()`: makes every source due and wakes the loop. The inbox still
+  respects `X-Poll-Interval`.
+- Two calls for the same item at once become one.
+
+Measure the GraphQL cost of one refresh with `rateLimit { cost }` and write it
+here before choosing the 30 s.
+
+**Verify:** tests with a check that finishes while `updatedAt` stays the same;
+no request while the window is hidden; `open_cached_item_ms` stays under 30.
+
+### 4. Every inbox row opens (problem 5)
+
+- `write_issue` links waiting notifications of the same repository and number.
+  Migration `0014` stores the number (`subject_number`) and links existing
+  rows once.
+- After the notification poll, fetch the items that are still unknown, in
+  batches of 10 through the existing `fetch_nodes`, newest first, at most 50 a
+  poll. An item GitHub refuses is marked, so it is not asked for again.
+- Releases, discussions and other subjects have no page in Forkline. Their row
+  offers "Open on GitHub", as today.
+
+**Verify:** tests: notification first and issue later; an unpinned repository;
+a deleted item is asked for once.
+
+### 5. The inbox does not wait (problems 7, 8)
+
+- Notifications get their own loop, so at most two requests run at a time.
+- Order of repositories: never synced first, then the one on screen, then the
+  oldest.
+- `Github.rate` holds one entry per `x-ratelimit-resource`. A low budget
+  pauses only that API. A `retry-after` (secondary limit) still pauses
+  everything.
+
+**Verify:** tests: the inbox updates during a long first sync; an empty REST
+budget does not stop GraphQL.
+
+### 6. Quiet when idle (problem 9)
+
+- A pass reports a change only when something changed.
+- `Store` joins changes within 200 ms into one, so a first sync does not
+  reload every view for every page.
+- The status line redraws each second only while it shows seconds, then each
+  minute. It redraws itself, not the window, if GPUI allows it.
+
+**Verify:** a test that an idle pass emits nothing; frames drawn in one idle
+minute, before and after.
+
+### 7. The sync interface
+
+First a mockup of the panel and its states, then the code.
+
+**Account block** (bottom of the sidebar; in the rail, the ring and the
+tooltip):
+
+| State | Line under the name | Ring round the avatar |
+|---|---|---|
+| All current | Up to date | none |
+| First sync | Syncing 2 of 5 | fills by repository |
+| Your changes on the way | Sending 3 changes | none |
+| No connection | Offline. Showing saved data | grey |
+| GitHub limit | Paused until 14:20 | amber |
+| A source failed | 1 repository did not sync | amber |
+| A change was refused | 1 change was not saved | red |
+| Signed out | Sign in to sync | red |
+
+The most important state wins, from the bottom of the table to the top.
+
+**Sync panel** (click the line): what plan 1 only moved gets one home.
+
+- The state in one sentence, and `Sync now`.
+- Your changes: waiting ones, and refused ones with their reason, `Try again`
+  and `Discard`.
+- Sources: inbox, searches, each repository, with "2 min ago" or the reason it
+  failed.
+
+**In place:** a pull request that is being fetched again shows it at its
+checks, not as a spinner over the page. A repository that failed says so on
+its own page.
+
+Error messages say what happened and what to do, for example: "GitHub does not
+let you see tidepool/relay any more. Unpin it or ask for access."
+
+**Verify:** a UI test for each row of the table; captures in dark, light and
+High contrast; the sign-in and two-account tests from plan 1 still pass.
+
+### 8. Close
+
+`DESIGN.md` (states and words), a bench run, `docs/HANDOFF.md`, new thread for
+plan 3.
+
+## Risks
+
+- **GraphQL budget.** Steps 3 and 4 add requests. Stop and ask if a normal day
+  of use would take more than half of the hourly limit.
+- **Lost changes.** `run_actions` and its queue stay as they are. If a step
+  seems to need a change there, stop and ask.
+- **Not testable here:** two real accounts. The tests cover it.

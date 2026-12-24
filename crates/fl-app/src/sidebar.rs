@@ -35,7 +35,6 @@ pub fn render(
         let ws = ws.clone();
         // A filtered Pulls tab or a Search tab with a query still lights its row.
         let selected = active.is_some_and(|a| a.same_kind(&view_ref));
-        // Selected: the accent-tinted row colour; hover: the neutral raised one.
         let (bg, fg) = if selected { (p.selected, p.text_strong) } else { (p.surface, p.text_muted) };
         let count = (count > 0).then(|| {
             let text = crate::text::count(count);
@@ -55,7 +54,7 @@ pub fn render(
             .child(div().flex_1().min_w_0().truncate().child(view_ref.title()))
             .children(count)
             .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.go_to(view_ref.clone(), window, cx)));
-        crate::motion::hover_bg(row, bg, (!selected).then_some(p.raised))
+        crate::motion::hover_bg(row, bg, (!selected).then_some(p.hover))
     };
     let heading = |text: &'static str| {
         h_flex()
@@ -69,7 +68,7 @@ pub fn render(
             .child(div().flex_1().child(text))
     };
     let icon_button = |id: &'static str, icon: IconName, tip: &str| {
-        let style = ButtonCustomVariant::new(cx).color(p.surface).foreground(p.text_muted).hover(p.raised).active(p.raised);
+        let style = ButtonCustomVariant::new(cx).color(p.surface).foreground(p.text_muted).hover(p.hover).active(p.hover);
         Button::new(id).custom(style).small().icon(Icon::new(icon).with_size(px(16.))).tooltip(tip.to_string())
     };
 
@@ -96,7 +95,7 @@ pub fn render(
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .child(div().text_small().child(counts))
             .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.open(ViewRef::Repo { repo_id }, window, cx)));
-        crate::motion::hover_bg(row, p.raised.opacity(0.), Some(p.raised))
+        crate::motion::hover_bg(row, p.hover.opacity(0.), Some(p.hover))
     });
     let colours: Vec<(String, i64)> = pinned.iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect();
     let pinned_heading = heading("Pinned").when(!colours.is_empty(), |h| {
@@ -104,7 +103,7 @@ pub fn render(
     });
 
     let account = login.map(|login| {
-        let style = ButtonCustomVariant::new(cx).color(p.surface).foreground(p.text).hover(p.raised).active(p.raised);
+        let style = ButtonCustomVariant::new(cx).color(p.surface).foreground(p.text).hover(p.hover).active(p.hover);
         Button::new("nav-account")
             .custom(style)
             .flex_1()
@@ -158,7 +157,7 @@ pub fn render(
                 Some(id) => ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id }, window, cx)),
                 None => window.dispatch_action(Box::new(OpenRecents), cx),
             });
-        crate::motion::hover_bg(row, p.surface, Some(p.raised))
+        crate::motion::hover_bg(row, p.surface, Some(p.hover))
     });
 
     v_flex()

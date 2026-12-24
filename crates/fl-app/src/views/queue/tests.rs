@@ -749,7 +749,7 @@ fn switching_theme_keeps_the_selection(cx: &mut TestAppContext) {
     cx.read(|cx| {
         assert!(!cx.palette().dark, "the palette follows the mode");
         assert!(!gpui_kit::component::Theme::global(cx).is_dark());
-        assert_eq!(gpui_kit::component::Theme::global(cx).background, crate::theme::DAYLIGHT.bg);
+        assert_eq!(gpui_kit::component::Theme::global(cx).background, crate::theme::Choices::default().light.bg);
     });
     assert_eq!(selected(cx, &queue), before);
 }

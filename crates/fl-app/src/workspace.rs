@@ -1306,7 +1306,7 @@ impl Render for Workspace {
                 cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
             )
             .size_full()
-            .bg(cx.palette().bg)
+            .bg(cx.palette().surface)
             .text_color(cx.palette().text)
             .text_body()
             .child(crate::titlebar::render(titlebar_nav, cx))

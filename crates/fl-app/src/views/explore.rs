@@ -144,6 +144,7 @@ impl Render for ExploreView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle_pin))
             .size_full()
+            .bg(cx.palette().surface)
             .child(header)
             .child(body);
         rows::list_keys(root, cx)
