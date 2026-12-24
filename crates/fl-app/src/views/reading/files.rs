@@ -339,13 +339,9 @@ impl FilesTab {
         self.notice = None;
         let store = self.store.read(cx);
         let engine = store.sync().clone();
-        let task = store.run(cx, async move { engine.enqueue(action).await });
+        let task = store.try_run(cx, async move { engine.enqueue(action).await });
         cx.spawn(async move |this, cx| {
-            let error = match task.await {
-                Ok(Ok(_)) => return,
-                Ok(Err(e)) => e.to_string(),
-                Err(e) => e.to_string(),
-            };
+            let Err(error) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
                 this.notice = Some(error.into());
                 cx.notify();

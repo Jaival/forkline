@@ -1,8 +1,8 @@
-//! Header of the reading pane: repo and number, title, state and meta line.
+//! Header of the reading pane: where the item is and the actions on it, its
+//! title, the facts and the people.
 
 use fl_types::{IssueState, Label, QueueRow, User};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,127 +11,87 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rgb,
 };
 
-use super::Detail;
+use super::{Detail, SHEET_PADDING};
 use crate::icons::{ListIcons, Mark};
 use crate::motion::hover_bg;
-use crate::theme::{ActivePalette as _, Palette, RADIUS_SM, StateColor, TextScale as _, scaled};
+use crate::parts::{DOT, dot};
+use crate::theme::{ActivePalette as _, Palette, RADIUS_SM, TextScale as _, scaled};
 use crate::workspace::GoBack;
 
-/// What the header shows beside the detail: the item's GitHub page, assignees
-/// and pending markers.
+/// What the header shows beside the detail.
 pub(super) struct Extra<'a> {
-    pub url: Option<String>,
     pub assignees: &'a [User],
     pub labels_pending: bool,
     pub assignees_pending: bool,
     pub back_label: Option<SharedString>,
+    /// The buttons at the right end of the path line.
+    pub actions: AnyElement,
 }
 
-/// `row` is the selected queue row (absent in an item tab); `detail` arrives a
-/// moment later. Render from `detail` when it is there, else from `row`.
-pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Extra<'_>, cx: &App) -> AnyElement {
-    let p = cx.palette();
-    let mono = cx.theme().mono_font_family.clone();
-    let block = v_flex().flex_none().pt(px(18.)).px(px(24.)).pb(px(14.)).gap(px(8.));
-    let (repo, number, title, state, author) = match (detail, row) {
-        (Some(detail), _) => {
+/// What a queue row and the detail both know.
+struct Item<'a> {
+    repo: &'a str,
+    number: Option<i64>,
+    title: &'a str,
+    state: Option<IssueState>,
+    author: Option<&'a str>,
+    mark: Mark,
+}
+
+impl<'a> Item<'a> {
+    /// `row` is the selected queue row (absent in an item tab); `detail`
+    /// arrives a moment later and wins.
+    fn new(row: Option<&'a QueueRow>, detail: Option<&'a Detail>) -> Option<Self> {
+        if let Some(detail) = detail {
             let item = detail.row();
-            (&item.repo, Some(item.number), &item.title, Some(item.state), Some(&item.author))
+            let draft = detail.pr().map_or_else(|| row.is_some_and(|r| r.draft), |pr| pr.is_draft);
+            return Some(Self {
+                repo: &item.repo,
+                number: Some(item.number),
+                title: &item.title,
+                state: Some(item.state),
+                author: Some(&item.author),
+                mark: Mark::new(item.is_pr, Some(item.state), draft),
+            });
         }
-        (None, Some(row)) => (&row.repo, row.number, &row.title, row.state, row.author.as_ref()),
-        (None, None) => return block.into_any_element(),
-    };
-
-    let pr = detail.and_then(Detail::pr);
-    let is_pr = pr.is_some() || row.is_some_and(|r| r.is_pr);
-    let is_draft = pr.map_or_else(|| row.is_some_and(|r| r.draft), |pr| pr.is_draft);
-    let badge = state.map(|state| {
-        let mark = Mark::new(is_pr, Some(state), is_draft);
-        let text = match (state, mark) {
-            (_, Mark::PrDraft) => "Draft",
-            (IssueState::Open, _) => "Open",
-            (IssueState::Merged, _) => "Merged",
-            (IssueState::Closed, _) => "Closed",
-        };
-        (text, mark.icon(ListIcons::get(cx)), mark.color(p))
-    });
-    let labels: &[Label] = match detail {
-        Some(Detail::Issue { detail, .. }) => &detail.labels,
-        Some(Detail::Pr(pr)) => &pr.labels,
-        None => &[],
-    };
-    let person = |login: &str| {
-        h_flex()
-            .gap(px(6.))
-            .items_center()
-            .child(fl_ui::avatar(login, 18., p.avatar(login)))
-            .child(div().text_color(p.text).child(login.to_owned()))
-    };
-
-    let meta = h_flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(10.))
-        .text_secondary()
-        .text_color(p.text_muted)
-        .children(badge.map(|(text, icon, color)| state_pill(text, icon, color)))
-        .when_some(pr, |d, pr| {
-            d.child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(person(&pr.row.author))
-                    .child("wants to merge into")
-                    .child(branch(&pr.base_ref, &mono, p)),
-            )
-            .child({
-                let head = pr.head_ref.clone();
-                h_flex().min_w_0().gap(px(6.)).items_center().child("from").child(
-                    branch(&head, &mono, p)
-                        .id("head-branch")
-                        .test_support()
-                        .cursor_pointer()
-                        .tooltip(|window, cx| Tooltip::new("Copy branch name").build(window, cx))
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(head.clone()))),
-                )
-            })
-            .child(
-                h_flex()
-                    .gap(px(4.))
-                    .child(div().text_color(p.added).child(format!("+{}", pr.additions)))
-                    .child(div().text_color(p.removed).child(format!("\u{2212}{}", pr.deletions))),
-            )
+        row.map(|row| Self {
+            repo: &row.repo,
+            number: row.number,
+            title: &row.title,
+            state: row.state,
+            author: row.author.as_deref(),
+            mark: Mark::new(row.is_pr, row.state, row.draft),
         })
-        .when_some(detail, |d, detail| match detail {
-            Detail::Issue { detail, .. } => d
-                .child(h_flex().gap(px(6.)).child(person(&detail.row.author)).child("opened this issue"))
-                .child(format!("{} comments", detail.row.comments)),
-            Detail::Pr(_) => d,
-        })
-        .when(detail.is_none(), |d| d.children(author.map(|a| person(a))))
-        .children(labels.iter().map(|label| {
-            let (border, text) = p.label(parse_color(&label.color).unwrap_or(p.text_muted));
+    }
+}
+
+pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Extra<'_>, cx: &App) -> AnyElement {
+    let Some(item) = Item::new(row, detail) else { return div().into_any_element() };
+    let p = cx.palette();
+    let people = people(detail, &extra, p);
+    v_flex()
+        .flex_none()
+        .pt(px(11.))
+        .pb(px(12.))
+        .child(path(&item, extra.back_label, extra.actions, cx))
+        .child(
             div()
-                .px(px(8.))
-                .rounded_full()
-                .border_1()
-                .border_color(border)
-                .text_color(text)
-                .child(label.name.clone())
-        }))
-        .when(extra.labels_pending, |d| d.child(pending("labels-pending", "labels pending", p)))
-        .when(detail.is_some() && !extra.assignees.is_empty(), |d| {
-            let logins: Vec<&str> = extra.assignees.iter().map(|u| u.login.as_str()).collect();
-            d.child(format!("Assigned: {}", logins.join(", ")))
-        })
-        .when(extra.assignees_pending, |d| d.child(pending("assignees-pending", "assignees pending", p)));
+                .px(px(SHEET_PADDING))
+                .pt(px(11.))
+                .text_reading_title()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_strong)
+                .child(item.title.to_owned()),
+        )
+        .child(facts(&item, detail, cx).px(px(SHEET_PADDING)).pt(px(7.)))
+        .children(people.map(|d| d.px(px(SHEET_PADDING)).pt(px(6.))))
+        .into_any_element()
+}
 
-    let mut path = h_flex()
-        .gap(px(6.))
-        .items_center()
-        .text_secondary()
-        .text_color(p.text_muted);
-    if let Some(back_label) = extra.back_label {
+/// The way back, repository and number, and the actions.
+fn path(item: &Item<'_>, back_label: Option<SharedString>, actions: AnyElement, cx: &App) -> Div {
+    let p = cx.palette();
+    let back = back_label.map(|label| {
         let back = h_flex()
             .id("reading-back")
             .test_support()
@@ -141,71 +101,138 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
             .gap(px(4.))
             .items_center()
             .rounded(RADIUS_SM)
-            .text_color(p.text_muted)
             .cursor_pointer()
             .child(Icon::new(IconName::ArrowLeft).with_size(px(12.)))
-            .child(div().max_w(px(160.)).truncate().child(back_label))
+            .child(div().max_w(px(160.)).truncate().child(label))
             .tooltip(|window, cx| Tooltip::new("Back (Alt+Left / Esc)").build(window, cx))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(GoBack), cx));
-        path = path
-            .child(hover_bg(back, p.bg, Some(p.raised)))
-            .child(div().text_color(p.text_faint).child("/"));
-    }
-    path = path.child(div().font_family(mono).text_small().child(repo.clone()));
-    if let Some(number) = number {
-        path = path.child(format!("#{number}"));
-    }
-    if let Some(url) = extra.url {
-        path = path.child(div().flex_1()).child(
-            Button::new("open-on-github")
-                .ghost()
-                .small()
-                .icon(IconName::ExternalLink)
-                .tooltip("Open on GitHub (O)")
-                .on_click(move |_, _, cx| cx.open_url(&url)),
-        );
-    }
-    block
-        .child(path)
-        .child(
-            div()
-                .text_reading_title()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text_strong)
-                .child(title.clone()),
-        )
-        .child(meta)
-        .into_any_element()
-}
-
-/// A branch name on its chip.
-fn branch(name: &str, mono: &SharedString, p: &Palette) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
-        .px(px(6.))
-        .rounded(RADIUS_SM)
-        .bg(p.raised)
-        .text_color(p.accent_text)
-        .font_family(mono.clone())
-        .text_label()
-        .child(name.to_owned())
-}
-
-/// The state with its icon, on the state's fill.
-fn state_pill(text: &'static str, icon: Icon, color: StateColor) -> Div {
+        hover_bg(back, p.bg, Some(p.raised))
+    });
+    let full: SharedString = item.repo.to_owned().into();
+    let name = item.repo.rsplit('/').next().unwrap_or(item.repo).to_owned();
     h_flex()
-        .h(scaled(22.))
-        .pl(px(7.))
-        .pr(px(9.))
-        .gap(px(5.))
+        // With and without the `Thread | Diff` buttons.
+        .h(scaled(29.))
+        .pl(px(SHEET_PADDING))
+        .pr(px(12.))
+        .gap(px(8.))
         .items_center()
-        .rounded_full()
-        .bg(color.fill)
-        .text_color(color.on_fill)
-        .font_weight(FontWeight::MEDIUM)
-        .child(icon.with_size(px(13.)))
-        .child(text)
+        .text_secondary()
+        .text_color(p.text_muted)
+        .when_some(back, |d, back| d.child(back).child(div().text_color(p.text_faint).child("/")))
+        .when(!item.repo.is_empty(), |d| {
+            d.child(crate::repo_color::dot(item.repo, cx)).child(
+                div()
+                    .id("reading-repo")
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .child(name),
+            )
+        })
+        .children(item.number.map(|number| div().flex_none().child(format!("#{number}"))))
+        .child(div().flex_1())
+        .child(actions)
+}
+
+/// One line: the state, who wants what, and how much changes.
+fn facts(item: &Item<'_>, detail: Option<&Detail>, cx: &App) -> Div {
+    let p = cx.palette();
+    let state = item.state.map(|state| {
+        let text = match (state, item.mark) {
+            (_, Mark::PrDraft) => "Draft",
+            (IssueState::Open, _) => "Open",
+            (IssueState::Merged, _) => "Merged",
+            (IssueState::Closed, _) => "Closed",
+        };
+        h_flex()
+            .flex_none()
+            .mr(px(3.))
+            .gap(px(6.))
+            .items_center()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(item.mark.color(p).fg)
+            .child(item.mark.icon(ListIcons::get(cx)).with_size(px(15.)))
+            .child(text)
+    });
+    let line = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(8.))
+        .text_secondary()
+        .text_color(p.text_muted)
+        .children(state)
+        .children(item.author.map(|author| {
+            div().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(author.to_owned())
+        }));
+    let pr = match detail {
+        None => return line,
+        Some(Detail::Issue { detail, .. }) => {
+            return line.child(format!("opened this issue \u{b7} {} comments", detail.row.comments));
+        }
+        Some(Detail::Pr(pr)) => pr,
+    };
+    let branch = |name: &str| {
+        div()
+            .min_w_0()
+            .truncate()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_color(p.accent_text)
+            .child(name.to_owned())
+    };
+    let head = pr.head_ref.clone();
+    line.child("wants to merge")
+        .child(
+            branch(&head)
+                .id("head-branch")
+                .test_support()
+                .cursor_pointer()
+                .tooltip(|window, cx| Tooltip::new("Copy branch name").build(window, cx))
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(head.clone()))),
+        )
+        .child("into")
+        .child(branch(&pr.base_ref))
+        .child(
+            h_flex()
+                .flex_none()
+                .gap(px(5.))
+                .child(div().text_color(p.added).child(format!("+{}", pr.additions)))
+                .child(div().text_color(p.removed).child(format!("\u{2212}{}", pr.deletions))),
+        )
+}
+
+/// Labels, reviewers and assignees; `None` when there are none.
+fn people(detail: Option<&Detail>, extra: &Extra<'_>, p: &Palette) -> Option<Div> {
+    let detail = detail?;
+    let (labels, reviewers): (&[Label], &[String]) = match detail {
+        Detail::Issue { detail, .. } => (&detail.labels, &[]),
+        Detail::Pr(pr) => (&pr.labels, &pr.review_requests),
+    };
+    let assignees: Vec<&str> = extra.assignees.iter().map(|u| u.login.as_str()).collect();
+    if labels.is_empty() && reviewers.is_empty() && assignees.is_empty() && !extra.labels_pending && !extra.assignees_pending {
+        return None;
+    }
+    let names = |what: &'static str, names: String| {
+        h_flex().gap(px(5.)).child(what).child(div().text_color(p.text).child(names))
+    };
+    let row = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(14.))
+        .gap_y(px(3.))
+        .text_secondary()
+        .text_color(p.text_muted)
+        .children(labels.iter().map(|label| {
+            let color = parse_color(&label.color).unwrap_or(p.text_muted);
+            h_flex().gap(px(6.)).items_center().child(dot(DOT, p.label(color).1)).child(label.name.clone())
+        }))
+        .when(extra.labels_pending, |d| d.child(pending("labels-pending", "labels pending", p)))
+        .when(!reviewers.is_empty(), |d| d.child(names("Reviewers", reviewers.join(", "))))
+        .when(!assignees.is_empty(), |d| d.child(names("Assigned", assignees.join(", "))))
+        .when(extra.assignees_pending, |d| d.child(pending("assignees-pending", "assignees pending", p)));
+    Some(row)
 }
 
 /// A change GitHub has not confirmed yet.

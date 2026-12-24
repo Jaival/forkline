@@ -258,6 +258,22 @@ impl Store {
         cx.background_spawn(handle)
     }
 
+    /// [`run`](Self::run) for an engine call that can fail, with its error as
+    /// text.
+    pub fn try_run<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
+        &self,
+        cx: &App,
+        fut: impl Future<Output = Result<T, E>> + Send + 'static,
+    ) -> Task<Result<T, String>> {
+        let task = self.run(cx, fut);
+        cx.background_spawn(async move {
+            match task.await {
+                Ok(result) => result.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+    }
+
     /// Run a short engine call to its end on this thread: a local write that
     /// must be in the database before the next step (or before the app exits).
     pub fn run_now<T>(&self, fut: impl Future<Output = T>) -> T {

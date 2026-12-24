@@ -1,4 +1,4 @@
-# Handoff: visual refresh, step 4 is next (2026-12-24)
+# Handoff: visual refresh, step 5 is next (2026-12-24)
 
 Current state only. Older notes: `docs/handoff/archive/2026-12-17.md` (G0-G5,
 multi-account steps 1-4, full "Not investigated" bench notes) and
@@ -25,10 +25,10 @@ Each plan also has a "Code quality" part: clean-up happens in the step that
 changes the code anyway, not as a phase of its own.
 
 1. `docs/design/refresh-plan.md`: new look and colours. Agreed. **Steps 1
-   (Colours), 2 (Window frame) and 3 (Lists) are done**, each step on its own
-   branch on top of the one before (`refresh-frame`, `refresh-lists`); what
-   differs from the plan is in their "As built" notes.
-   **Step 4 (Thread) is next.**
+   (Colours), 2 (Window frame), 3 (Lists) and 4 (Thread) are done**, each step
+   on its own branch on top of the one before (`refresh-frame`,
+   `refresh-lists`, `refresh-thread`); what differs from the plan is in their
+   "As built" notes. **Step 5 (Diff) is next.**
 2. `docs/design/sync-plan.md`: sync, engine and interface. Draft; S1-S3 are open.
 3. `docs/design/motion-plan.md`: animations. Draft; starts with a prototype.
 

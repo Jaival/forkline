@@ -355,13 +355,12 @@ impl Queue {
         let engine = store.sync().clone();
         let total = ids.len();
         let actions = ids.into_iter().map(|id| Action::NotificationDone { id }).collect();
-        let task = store.run(cx, async move { engine.enqueue_all(actions).await });
+        let task = store.try_run(cx, async move { engine.enqueue_all(actions).await });
         cx.spawn(async move |this, cx| {
             let text = match task.await {
-                Ok(Ok(done)) if done.failed == 0 => return,
-                Ok(Ok(done)) => done_failed_text(done.ids.len(), total, done.first_error.as_deref().unwrap_or("")),
-                Ok(Err(e)) => done_failed_text(0, total, &e.to_string()),
-                Err(e) => done_failed_text(0, total, &e.to_string()),
+                Ok(done) if done.failed == 0 => return,
+                Ok(done) => done_failed_text(done.ids.len(), total, done.first_error.as_deref().unwrap_or("")),
+                Err(e) => done_failed_text(0, total, &e),
             };
             cx.update(|cx| Store::notice(&owner, text, cx));
             let _ = this.update(cx, |this, cx| this.reload(cx));

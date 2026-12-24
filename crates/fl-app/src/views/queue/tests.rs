@@ -2,7 +2,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, Focusable as _, TestAppContext};
 
 use super::*;
-use crate::test_support::{active, press_now, start, tabs, type_text};
+use crate::test_support::{active, drop_table, press_now, start, tabs, type_text};
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
 use crate::workspace::Workspace;
@@ -887,10 +887,4 @@ fn a_failed_next_page_shows_a_notice(cx: &mut TestAppContext) {
         q.rows.load_more(cx);
         assert!(!q.rows.is_loading(), "no second try before a reload");
     });
-}
-
-/// Make the reads of `table` fail, without telling the views.
-fn drop_table(cx: &mut TestAppContext, table: &str) {
-    let db = cx.read(|cx| crate::accounts::Accounts::active(cx).read(cx).db().clone());
-    db.write(|c| c.execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table};"))).unwrap();
 }

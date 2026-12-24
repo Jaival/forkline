@@ -71,7 +71,7 @@ fn ready(cx: &mut TestAppContext, tab: &Entity<FilesTab>) -> bool {
 }
 
 fn files_tab(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> Entity<FilesTab> {
-    cx.read(|cx| reading.read(cx).files.clone().expect("files tab"))
+    cx.read(|cx| reading.read(cx).shown.files.clone().expect("files tab"))
 }
 
 /// Open PR 3 beside the Inbox and show its Files tab once loaded.
@@ -214,7 +214,7 @@ fn file_keys_do_nothing_outside_the_files_tab(cx: &mut TestAppContext) {
     press_now(cx, handle, "[");
     press_now(cx, handle, "v");
     cx.run_until_parked();
-    cx.read(|cx| assert!(reading.read(cx).files.is_none()));
+    cx.read(|cx| assert!(reading.read(cx).shown.files.is_none()));
     assert!(viewed_rows(cx).is_empty());
 
     // After a visit to Files, the keys stay quiet on another tab.
@@ -375,7 +375,7 @@ fn drafts_go_with_the_next_review(cx: &mut TestAppContext) {
     assert!(drafts(cx, &tab).is_empty());
     // Applied at once: the draft is a thread in the rail now.
     wait_for(cx, "new thread", |cx| cx.read(|cx| tab.read(cx).threads.iter().any(|t| t.path == "b.txt")));
-    cx.read(|cx| assert!(reading.read(cx).reply.is_none()));
+    cx.read(|cx| assert!(reading.read(cx).shown.reply.is_none()));
 }
 
 #[gpui_kit::test]
@@ -469,7 +469,7 @@ fn drafts_stay_with_the_pr_across_an_item_switch(cx: &mut TestAppContext) {
 
     // Another item: no dialog, the drafts stay in the store.
     select(cx, handle, &queue, "102");
-    wait_for(cx, "issue detail", |cx| cx.read(|cx| reading.read(cx).files.is_none()));
+    wait_for(cx, "issue detail", |cx| cx.read(|cx| reading.read(cx).shown.files.is_none()));
     assert_eq!(store_count(cx, 3), 1);
     assert_eq!(marks(cx), 1);
 

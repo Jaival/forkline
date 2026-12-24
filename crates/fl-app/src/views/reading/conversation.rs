@@ -1,25 +1,42 @@
-//! Conversation tab: the description, comments, reviews and timeline events
-//! of one item, oldest first, with markdown bodies. A divider marks what is
-//! new since the last view; the tab opens scrolled to it.
+//! The thread: one line with the description, comments, reviews and events of
+//! an item on it, oldest first; a pull request's commits and checks come
+//! before them. A divider marks what is new since the last view; the thread
+//! opens scrolled to it.
+
+mod branches;
 
 use std::rc::Rc;
 
-use fl_types::Timestamp;
+use fl_types::{PrCheck, PrCommit, Timestamp};
 use fl_ui::SmoothWheel;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement as _, ListAlignment, ListOffset, ListState,
+    AnyElement, App, Div, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement as _, ListAlignment, ListOffset, ListState,
     ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, div, list, px,
 };
 
-use super::{Detail, Seen};
-use crate::theme::{ActivePalette as _, LINE_CODE, Palette, RADIUS_LG, TEXT_CODE, TextScale as _, scaled};
+use self::branches::{AVATAR, BRANCH_TOP, TEXT_LEFT};
+use super::{Detail, SHEET_PADDING, Seen};
+use crate::theme::{ActivePalette as _, LINE_CODE, Palette, TEXT_CODE, TextScale as _, scaled};
 
-/// The widest column: about 100 characters on a line.
-const COLUMN: f32 = 860.;
+/// The widest column: about 85 characters on a line.
+pub(super) const COLUMN: f32 = 690.;
+/// The gap above a comment.
+const COMMENT_GAP: f32 = 15.;
+/// The air between an author's picture and the line.
+const RING: f32 = 5.;
+/// Below the last entry: the reply bar floats over this much of the thread.
+const END_GAP: f32 = 104.;
+
+/// A part of the line that opens on a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Group {
+    Commits,
+    Checks,
+}
 
 enum Body {
     Markdown(SharedString),
@@ -40,8 +57,19 @@ enum Tone {
     Muted,
 }
 
+impl Tone {
+    fn color(self, p: &Palette) -> Hsla {
+        match self {
+            Self::Success => p.open.fg,
+            Self::Danger => p.closed.fg,
+            Self::Muted => p.text_muted,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Kind {
+    Group(Group),
     Description,
     Comment,
     /// A review: what the reviewer did, e.g. `approved`.
@@ -71,6 +99,15 @@ fn body_style(p: &Palette) -> TextViewStyle {
     TextViewStyle::default().code_block(block).inline_code(inline)
 }
 
+/// The colour of an event's dot: that of the state it brought, else the line's.
+fn event_color(kind: &str, p: &Palette) -> Hsla {
+    match kind {
+        "reopened" => p.open.fg,
+        "closed" | "merged" => p.merged.fg,
+        _ => p.stem,
+    }
+}
+
 fn review_verb(state: &str) -> (&'static str, Tone) {
     match state {
         "APPROVED" => ("approved", Tone::Success),
@@ -95,7 +132,7 @@ fn new_text(comments: usize, reviews: usize, commits: usize) -> String {
         .join(", ")
 }
 
-/// Description first, then comments, reviews and events by time (entries
+/// Commits, checks and the description first, then comments, reviews and events by time (entries
 /// without a time last), then the count of comments not cached. The divider
 /// goes before the first new comment or review (events do not move it), or
 /// last when only commits are new; there is none when nothing is new.
@@ -163,7 +200,18 @@ fn entries(detail: &Detail, seen: &Seen) -> Vec<Entry> {
         rest.insert(at, Entry { key: "new".into(), kind: Kind::Divider(text), author: String::new(), at: None, body: None });
     }
 
-    let mut out = Vec::with_capacity(rest.len() + 2);
+    let mut out = Vec::with_capacity(rest.len() + 4);
+    if let Some(pr) = detail.pr() {
+        let mut group = |key: &'static str, group| {
+            out.push(Entry { key: key.into(), kind: Kind::Group(group), author: String::new(), at: None, body: None });
+        };
+        if !pr.commits.is_empty() {
+            group("commits", Group::Commits);
+        }
+        if !pr.checks.is_empty() {
+            group("checks", Group::Checks);
+        }
+    }
     out.push(description);
     out.extend(rest);
     let more = (row.comments as usize).saturating_sub(loaded);
@@ -173,8 +221,21 @@ fn entries(detail: &Detail, seen: &Seen) -> Vec<Entry> {
     out
 }
 
+/// What the two groups show.
+#[derive(Default)]
+struct Groups {
+    commits: Vec<PrCommit>,
+    checks: Vec<PrCheck>,
+    /// Something in them is new since the last view.
+    new_commits: bool,
+    new_checks: bool,
+}
+
 pub(super) struct Conversation {
     entries: Rc<Vec<Entry>>,
+    groups: Rc<Groups>,
+    commits_open: bool,
+    checks_open: bool,
     state: ListState,
     wheel: SmoothWheel,
 }
@@ -183,16 +244,42 @@ impl Conversation {
     pub(super) fn new() -> Self {
         Self {
             entries: Rc::default(),
+            groups: Rc::default(),
+            commits_open: false,
+            checks_open: false,
             state: ListState::new(0, ListAlignment::Top, px(800.)),
             wheel: SmoothWheel::default(),
         }
     }
 
-    /// Forget the item (the pane shows another one next).
-    pub(super) fn clear(&mut self) {
-        self.entries = Rc::default();
-        self.state.reset(0);
-        self.wheel.stop();
+    fn index_of(&self, group: Group) -> Option<usize> {
+        self.entries.iter().position(|e| e.kind == Kind::Group(group))
+    }
+
+    /// Open `group`, or close it when it is open.
+    pub(super) fn toggle(&mut self, group: Group) {
+        let open = match group {
+            Group::Commits => &mut self.commits_open,
+            Group::Checks => &mut self.checks_open,
+        };
+        *open = !*open;
+        if let Some(ix) = self.index_of(group) {
+            self.state.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    /// Open `group` and scroll to it.
+    pub(super) fn reveal(&mut self, group: Group) {
+        let open = match group {
+            Group::Commits => self.commits_open,
+            Group::Checks => self.checks_open,
+        };
+        if !open {
+            self.toggle(group);
+        }
+        if let Some(item_ix) = self.index_of(group) {
+            self.state.scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+        }
     }
 
     /// Index of the "New since your last view" entry.
@@ -213,11 +300,17 @@ impl Conversation {
     }
 
     /// Show `detail`. Called again with fresh data for the same item (keep
-    /// the scroll position), and after `clear` for a new item (start at the
+    /// the scroll position), and once for a new item (start at the
     /// divider, else at the top).
     pub(super) fn set(&mut self, detail: &Detail, seen: &Seen, cx: &mut App) {
         let refresh = !self.entries.is_empty();
         self.entries = Rc::new(entries(detail, seen));
+        self.groups = Rc::new(detail.pr().map_or_else(Groups::default, |pr| Groups {
+            new_commits: pr.commits.iter().any(|c| seen.is_new(c.author.as_deref(), c.authored_at)),
+            new_checks: pr.checks.iter().any(|c| seen.is_new(None, c.at)),
+            commits: pr.commits.clone(),
+            checks: pr.checks.clone(),
+        }));
         let top = self.state.logical_scroll_top();
         self.state.reset(self.entries.len());
         if refresh {
@@ -228,100 +321,55 @@ impl Conversation {
         crate::bench::conversation_shown(&self.state, cx);
     }
 
-    pub(super) fn render(&self, _cx: &App) -> AnyElement {
-        let entries = self.entries.clone();
+    /// `toggle`: a click on a group.
+    pub(super) fn render(&self, toggle: impl Fn(Group, &mut App) + 'static) -> AnyElement {
+        let (entries, groups, toggle) = (self.entries.clone(), self.groups.clone(), Rc::new(toggle));
+        let (commits_open, checks_open) = (self.commits_open, self.checks_open);
         let list = list(self.state.clone(), move |ix, _, cx| {
-            let p = *cx.palette();
+            let p = cx.palette();
             let entry = &entries[ix];
             let when = entry.at.map(|at| crate::text::ago(fl_sync::now() - at));
-            let item = div()
-                .px(px(24.))
-                .pt(px(if ix == 0 { 20. } else { 14. }))
-                .when(ix + 1 == entries.len(), |d| d.pb(px(20.)));
-            // Lines without a card sit under the cards' text, past the avatar.
-            let aside = |text: String| {
-                div()
-                    .pl(px(42.))
-                    .text_small()
-                    .text_color(p.text_muted)
-                    .child(text)
-                    .into_any_element()
+            let toggle = |group| -> Box<dyn Fn(&mut App)> {
+                let toggle = toggle.clone();
+                Box::new(move |cx| toggle(group, cx))
             };
+            let mut top = BRANCH_TOP;
             let content = match &entry.kind {
-                Kind::More(n) => aside(format!("{n} more comments on GitHub")),
-                Kind::Divider(text) => {
-                    let rule = || div().flex_1().h(px(1.)).bg(p.accent);
-                    h_flex()
-                        .id("new-since")
-                        .test_support()
-                        .gap(px(10.))
-                        .text_small()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.accent_text)
-                        .child(rule())
-                        .child(text.clone())
-                        .child(rule())
-                        .into_any_element()
+                Kind::Group(Group::Commits) => {
+                    branches::commits(&groups.commits, commits_open, groups.new_commits, toggle(Group::Commits), cx)
                 }
-                Kind::Event(kind) => aside(format!("{} {kind} {}", entry.author, when.unwrap_or_default())),
-                kind => {
-                    let verb = match kind {
-                        Kind::Review(verb, tone) => Some((
-                            *verb,
-                            match tone {
-                                Tone::Success => p.open.fg,
-                                Tone::Danger => p.closed.fg,
-                                Tone::Muted => p.text_muted,
-                            },
-                        )),
-                        _ => None,
-                    };
-                    let body = match &entry.body {
-                        Some(Body::Markdown(text)) => {
-                            Some(TextView::markdown(entry.key.clone(), text.clone()).style(body_style(cx.palette())).selectable(true).into_any_element())
-                        }
-                        Some(Body::Html(text)) => {
-                            Some(TextView::html(entry.key.clone(), text.clone()).style(body_style(cx.palette())).selectable(true).into_any_element())
-                        }
-                        None if *kind == Kind::Description => {
-                            Some(div().text_color(p.text_muted).child("No description.").into_any_element())
-                        }
-                        None => None,
-                    };
-                    h_flex()
-                        .items_start()
-                        .gap(px(12.))
-                        .child(fl_ui::avatar(&entry.author, 30., p.avatar(&entry.author)))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(6.))
-                                .pt(px(10.))
-                                .px(px(14.))
-                                .pb(px(12.))
-                                .border_1()
-                                .border_color(p.border)
-                                .rounded(RADIUS_LG)
-                                .child(
-                                    h_flex()
-                                        .gap(px(6.))
-                                        .text_secondary()
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text)
-                                                .child(entry.author.clone()),
-                                        )
-                                        .when_some(verb, |d, (verb, color)| d.child(div().text_color(color).child(verb)))
-                                        .children(when.map(|w| div().text_color(p.text_muted).child(format!("\u{b7} {w}")))),
-                                )
-                                .when_some(body, |d, body| d.child(div().text_color(p.text_body).child(body))),
-                        )
-                        .into_any_element()
+                Kind::Group(Group::Checks) => {
+                    branches::checks(&groups.checks, checks_open, groups.new_checks, toggle(Group::Checks), cx)
+                }
+                Kind::Event(kind) => {
+                    branches::event(&entry.author, div().child(kind.clone()), when, event_color(kind, p), p)
+                }
+                // Only a verdict: nothing to read under it.
+                Kind::Review(verb, tone) if entry.body.is_none() => {
+                    let color = tone.color(p);
+                    let dot = if *tone == Tone::Muted { p.stem } else { color };
+                    branches::event(&entry.author, div().text_color(color).child(*verb), when, dot, p)
+                }
+                Kind::More(n) => aside(p).child(format!("{n} more comments on GitHub")),
+                Kind::Divider(text) => divider(text, p),
+                Kind::Description | Kind::Comment | Kind::Review(..) => {
+                    top = COMMENT_GAP;
+                    comment(entry, when, p)
                 }
             };
-            item.child(div().id("conversation-item").test_support().w_full().max_w(scaled(COLUMN)).child(content)).into_any_element()
+            let column = div()
+                .id("conversation-item")
+                .test_support()
+                .relative()
+                .w_full()
+                .max_w(scaled(COLUMN))
+                .child(branches::stem((ix == 0).then_some(top), p))
+                .child(content);
+            div()
+                .px(px(SHEET_PADDING))
+                .when(ix + 1 == entries.len(), |d| d.pb(scaled(END_GAP)))
+                .child(column)
+                .into_any_element()
         })
         .size_full();
         div()
@@ -334,6 +382,72 @@ impl Conversation {
             .vertical_scrollbar(&self.state)
             .into_any_element()
     }
+}
+
+/// A line of text beside the line, without a mark on it.
+fn aside(p: &Palette) -> Div {
+    div().pt(scaled(COMMENT_GAP)).pl(px(TEXT_LEFT)).text_small().text_color(p.text_muted)
+}
+
+/// "New since your last view".
+fn divider(text: &str, p: &Palette) -> Div {
+    let rule = || div().flex_1().h(px(1.)).bg(p.accent);
+    let line = h_flex()
+        .id("new-since")
+        .test_support()
+        .gap(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.accent_text)
+        .child(rule())
+        .child(text.to_owned())
+        .child(rule());
+    aside(p).child(line)
+}
+
+/// The author's picture on the line, and their text beside it.
+fn comment(entry: &Entry, when: Option<String>, p: &Palette) -> Div {
+    let verb = match &entry.kind {
+        Kind::Review(verb, tone) => Some(div().text_color(tone.color(p)).child(*verb)),
+        _ => None,
+    };
+    let body = match &entry.body {
+        Some(Body::Markdown(text)) => {
+            Some(TextView::markdown(entry.key.clone(), text.clone()).style(body_style(p)).selectable(true).into_any_element())
+        }
+        Some(Body::Html(text)) => {
+            Some(TextView::html(entry.key.clone(), text.clone()).style(body_style(p)).selectable(true).into_any_element())
+        }
+        None if entry.kind == Kind::Description => {
+            Some(div().text_color(p.text_muted).child("No description.").into_any_element())
+        }
+        None => None,
+    };
+    // A ring in the sheet's colour keeps the line off the picture.
+    let ring = div().absolute().top(px(-RING)).left(px(-RING)).size(px(AVATAR + 2. * RING)).rounded_full().bg(p.bg);
+    let picture = div().relative().flex_none().child(ring).child(fl_ui::avatar(&entry.author, AVATAR, p.avatar(&entry.author)).relative());
+    h_flex()
+        .pt(scaled(COMMENT_GAP))
+        .pb(scaled(5.))
+        .items_start()
+        .gap(px(TEXT_LEFT - AVATAR))
+        .child(picture)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .min_h(px(AVATAR))
+                        .gap(px(7.))
+                        .items_center()
+                        .text_secondary()
+                        .text_color(p.text_muted)
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child(entry.author.clone()))
+                        .children(verb)
+                        .children(when),
+                )
+                .children(body.map(|body| div().text_color(p.text_body).child(body))),
+        )
 }
 
 #[cfg(test)]
@@ -496,7 +610,7 @@ mod tests {
             authored_at: Some(at),
         };
         d.commits = vec![commit("a", "bob", 30), commit("b", "me", 40), commit("c", "bob", 50)];
-        assert_eq!(keys_seen(&detail, &seen(20)), ["desc", "c1", "new"]);
+        assert_eq!(keys_seen(&detail, &seen(20)), ["commits", "desc", "c1", "new"]);
         assert_eq!(divider_text(&detail, &seen(20)).unwrap(), "New since your last view \u{b7} 2 commits");
     }
 }

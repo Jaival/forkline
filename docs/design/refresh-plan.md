@@ -371,6 +371,25 @@ is written four times (`files.rs:341`, `action_bar.rs:131`, `:355`,
 (200 events) scrolls at the display rate; captures with failed checks, a
 draft, a merged pull request and an issue.
 
+**As built (2026-12-24):**
+
+- Sizes in the code are the mockup's divided by 1.1: column 690, title 23.
+- `Thread | Diff`, Done, Snooze and open on GitHub are on the path line.
+  Labels, Assignees and Close / Reopen are in its "..." menu; their keys did
+  not change. In a window under 1150 px, Done and Snooze are icons only.
+- Failed checks do not open the list by themselves any more. The closed row
+  names up to two of them, with links.
+- Commits and checks scroll with the thread. The result of the checks beside
+  Merge is an icon with a tooltip.
+- A review without a text is an event on the line.
+- While a merge waits for its confirm, the bar shows only that. In a narrow
+  pane the bar's buttons wrap. In Diff the bar takes its own room.
+- `segment` is not a shared part: the two toggles have different sizes and
+  looks. `composer` waits for its second user in step 5.
+- A thread that cannot be read says so (B4).
+- Bench, one run on a pull request with 220 comments: both conversation
+  scroll values 240 fps, the display's rate.
+
 ### 5. Diff
 
 Files: `reading/files.rs`, `views/list_view.rs`, `vendor` only if the kit's
