@@ -69,7 +69,7 @@ impl Approval {
 impl ReadingPane {
     /// The open pull request on show, if any.
     pub(super) fn open_pr(&self) -> Option<i64> {
-        let pr = self.detail.as_ref().and_then(Detail::pr)?;
+        let pr = self.shown.detail.as_ref().and_then(Detail::pr)?;
         (pr.row.state == IssueState::Open).then_some(pr.row.id)
     }
 
@@ -79,12 +79,12 @@ impl ReadingPane {
     }
 
     pub(crate) fn approve(&mut self, _: &Approve, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.detail.as_ref().and_then(Detail::pr).map(|pr| &pr.row) else { return };
+        let Some(row) = self.shown.detail.as_ref().and_then(Detail::pr).map(|pr| &pr.row) else { return };
         if row.state != IssueState::Open || self.approval.is_some() {
             return;
         }
         let (pr_id, name) = (row.id, format!("{}#{}", row.repo, row.number));
-        self.notice = None;
+        self.shown.notice = None;
         self.approval = Some(Approval {
             store: self.store.clone(),
             pr_id,
@@ -111,14 +111,10 @@ impl ReadingPane {
         cx.notify();
         let store = approval.store.read(cx);
         let (engine, action) = (store.sync().clone(), approval.action());
-        let task = store.run(cx, async move { engine.enqueue(action).await });
+        let task = store.try_run(cx, async move { engine.enqueue(action).await });
         // Not bound to the pane: it may show another item, or be gone.
         cx.spawn(async move |_, cx| {
-            let error = match task.await {
-                Ok(Ok(_)) => return,
-                Ok(Err(e)) => e.to_string(),
-                Err(e) => e.to_string(),
-            };
+            let Err(error) = task.await else { return };
             cx.update(|cx| approval.failed(&error, cx));
         })
         .detach();
@@ -136,7 +132,7 @@ impl ReadingPane {
 
     /// Inline comments drafted for the PR on show, waiting for the review.
     pub(super) fn draft_count(&self, cx: &gpui_kit::App) -> usize {
-        let Some(pr) = self.detail.as_ref().and_then(Detail::pr) else { return 0 };
+        let Some(pr) = self.shown.detail.as_ref().and_then(Detail::pr) else { return 0 };
         self.store.read(cx).drafts().read(cx).count(pr.row.id)
     }
 
@@ -154,7 +150,7 @@ impl ReadingPane {
 
     /// `X`: close an open item, reopen a closed one. A merged PR has neither.
     pub(crate) fn toggle_state(&mut self, _: &ToggleState, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.detail.as_ref().map(Detail::row) else { return };
+        let Some(row) = self.shown.detail.as_ref().map(Detail::row) else { return };
         let state = match row.state {
             IssueState::Open => IssueState::Closed,
             IssueState::Closed => IssueState::Open,
@@ -191,7 +187,7 @@ impl ReadingPane {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(_) => Store::emit_changed(&this.store, Scope::INBOX, cx),
                 Err(e) => {
-                    this.notice = Some(e.to_string().into());
+                    this.shown.notice = Some(e.to_string().into());
                     cx.notify();
                 }
             });
@@ -213,19 +209,15 @@ impl ReadingPane {
         cx: &mut Context<Self>,
         on_error: impl FnOnce(&mut App) + 'static,
     ) {
-        self.notice = None;
+        self.shown.notice = None;
         let store = self.store.read(cx);
         let engine = store.sync().clone();
-        let task = store.run(cx, async move { engine.enqueue(action).await });
+        let task = store.try_run(cx, async move { engine.enqueue(action).await });
         cx.spawn(async move |this, cx| {
-            let error = match task.await {
-                Ok(Ok(_)) => return,
-                Ok(Err(e)) => e.to_string(),
-                Err(e) => e.to_string(),
-            };
+            let Err(error) = task.await else { return };
             cx.update(on_error);
             let _ = this.update(cx, |this, cx| {
-                this.notice = Some(error.into());
+                this.shown.notice = Some(error.into());
                 cx.notify();
             });
         })
@@ -235,12 +227,12 @@ impl ReadingPane {
     /// The buttons that apply to the item on show; `None` when none does.
     pub(super) fn action_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let approve = self.open_pr().is_some();
-        let reply = self.detail.is_some();
+        let reply = self.shown.detail.is_some();
         let triage = self.notification().is_some();
         if !(approve || reply || triage) {
             return None;
         }
-        let state_button = match self.detail.as_ref().map(|d| d.row().state) {
+        let state_button = match self.shown.detail.as_ref().map(|d| d.row().state) {
             Some(IssueState::Open) => Some(("action-close", "Close")),
             Some(IssueState::Closed) => Some(("action-reopen", "Reopen")),
             _ => None,
@@ -256,7 +248,7 @@ impl ReadingPane {
                 .label(label)
                 .when(!key.is_empty(), |b| b.child(div().text_label().text_color(p.text_muted).child(key)))
         };
-        let has_stream_bar = self.detail.as_ref().and_then(Detail::pr).is_some();
+        let has_stream_bar = self.shown.detail.as_ref().and_then(Detail::pr).is_some();
         Some(
             h_flex()
                 .flex_none()
@@ -331,7 +323,7 @@ impl ReadingPane {
                 })
                 .children(merge)
                 .child(div().flex_1())
-                .when_some(self.notice.clone(), |d, notice: SharedString| {
+                .when_some(self.shown.notice.clone(), |d, notice: SharedString| {
                     d.child(div().truncate().min_w_0().text_small().text_color(p.closed.fg).child(notice))
                 })
                 .children(mode_toggle)
@@ -341,10 +333,10 @@ impl ReadingPane {
 
     /// The `Thread | Diff` segmented toggle on a PR.
     fn mode_toggle(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let pr = self.detail.as_ref()?.pr()?;
+        let pr = self.shown.detail.as_ref()?.pr()?;
         let p = *cx.palette();
-        let in_diff = self.tab == PaneTab::Files;
-        let files = self.files.as_ref().and_then(|f| f.read(cx).file_count()).unwrap_or(pr.changed_files as usize);
+        let in_diff = self.shown.tab == PaneTab::Files;
+        let files = self.shown.files.as_ref().and_then(|f| f.read(cx).file_count()).unwrap_or(pr.changed_files as usize);
         let drafts = self.draft_count(cx);
 
         let segment = |id: &'static str, active: bool| {

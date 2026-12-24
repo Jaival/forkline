@@ -38,7 +38,7 @@ pub(super) enum MergeState {
 
 impl ReadingPane {
     pub(super) fn merge_state(&self) -> MergeState {
-        let Some(pr) = self.detail.as_ref().and_then(Detail::pr) else { return MergeState::None };
+        let Some(pr) = self.shown.detail.as_ref().and_then(Detail::pr) else { return MergeState::None };
         if pr.row.state != IssueState::Open {
             return MergeState::None;
         }
@@ -56,28 +56,28 @@ impl ReadingPane {
 
     /// A method picked from the Merge menu; the bar then asks to confirm.
     pub(super) fn pick_merge(&mut self, method: MergeMethod, cx: &mut Context<Self>) {
-        self.merge_confirm = Some(method);
+        self.shown.merge_confirm = Some(method);
         cx.notify();
     }
 
     /// "Merge…" in the palette: the button's click. It only asks to confirm.
     pub(crate) fn start_merge(&mut self, _: &StartMerge, _: &mut Window, cx: &mut Context<Self>) {
         if self.merge_state() == MergeState::Ready {
-            self.pick_merge(self.merge_method, cx);
+            self.pick_merge(self.shown.merge_method, cx);
         }
     }
 
     pub(super) fn confirm_merge(&mut self, cx: &mut Context<Self>) {
-        let Some(method) = self.merge_confirm.take() else { return };
+        let Some(method) = self.shown.merge_confirm.take() else { return };
         cx.notify();
         if self.merge_state() != MergeState::Ready {
             return;
         }
         let Some(pr_id) = self.open_pr() else { return };
-        let Some(repo_id) = self.detail.as_ref().map(|d| d.row().repo_id) else { return };
+        let Some(repo_id) = self.shown.detail.as_ref().map(|d| d.row().repo_id) else { return };
         self.send_approval_now(cx);
         // Remember it for the repo now, not on GitHub's answer.
-        self.merge_method = method;
+        self.shown.merge_method = method;
         let db = self.store.read(cx).db().clone();
         cx.background_spawn(async move { db.write(|c| repo::set_merge_method(c, repo_id, method)) }).detach();
         self.enqueue(Action::Merge { pr_id, method }, cx);
@@ -85,7 +85,7 @@ impl ReadingPane {
 
     /// The PR's combined check state, beside Merge.
     pub(super) fn check_state(&self) -> Option<CheckState> {
-        let pr = self.detail.as_ref().and_then(Detail::pr)?;
+        let pr = self.shown.detail.as_ref().and_then(Detail::pr)?;
         CheckState::parse(pr.check_state.as_deref()?)
     }
 
@@ -110,7 +110,7 @@ impl ReadingPane {
                 .child(Icon::new(icon).with_size(px(12.)))
                 .child(text)
         });
-        let el = match (self.merge_state(), self.merge_confirm) {
+        let el = match (self.merge_state(), self.shown.merge_confirm) {
             (MergeState::None, _) => return None,
             (MergeState::Blocked(reason), _) => h_flex()
                 .gap(px(6.))
@@ -134,14 +134,14 @@ impl ReadingPane {
                         .ghost()
                         .label("Cancel")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.merge_confirm = None;
+                            this.shown.merge_confirm = None;
                             cx.notify();
                         })),
                 )
                 .into_any_element(),
             (MergeState::Ready, None) => {
                 let pane = cx.weak_entity();
-                let current = self.merge_method;
+                let current = self.shown.merge_method;
                 h_flex()
                     .items_center()
                     .child(

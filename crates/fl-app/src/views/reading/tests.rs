@@ -77,15 +77,15 @@ fn actions(cx: &mut TestAppContext) -> Vec<(String, String)> {
 }
 
 pub(super) fn detail_id(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> Option<i64> {
-    cx.read(|cx| reading.read(cx).detail.as_ref().map(|d| d.row().id))
+    cx.read(|cx| reading.read(cx).shown.detail.as_ref().map(|d| d.row().id))
 }
 
 pub(super) fn is_pr_detail(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> bool {
-    cx.read(|cx| matches!(reading.read(cx).detail, Some(Detail::Pr(_))))
+    cx.read(|cx| matches!(reading.read(cx).shown.detail, Some(Detail::Pr(_))))
 }
 
 fn comment_count(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> Option<usize> {
-    cx.read(|cx| match &reading.read(cx).detail {
+    cx.read(|cx| match &reading.read(cx).shown.detail {
         Some(Detail::Issue { thread, .. }) => Some(thread.comments.len()),
         _ => None,
     })
@@ -107,7 +107,7 @@ fn selecting_a_pull_request_loads_its_detail(cx: &mut TestAppContext) {
     select(cx, handle, &queue, "101");
     wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
     assert_eq!(detail_id(cx, &reading), Some(3));
-    cx.read(|cx| assert_eq!(reading.read(cx).tab, PaneTab::Conversation));
+    cx.read(|cx| assert_eq!(reading.read(cx).shown.tab, PaneTab::Conversation));
 }
 
 #[gpui_kit::test]
@@ -211,8 +211,8 @@ fn a_tab_for_an_unknown_pull_request_is_missing(cx: &mut TestAppContext) {
     })
     .unwrap();
     let reading = active_pane(cx, handle, &ws);
-    wait_for(cx, "missing", |cx| cx.read(|cx| reading.read(cx).missing));
-    cx.read(|cx| assert!(reading.read(cx).detail.is_none()));
+    wait_for(cx, "missing", |cx| cx.read(|cx| reading.read(cx).shown.missing));
+    cx.read(|cx| assert!(reading.read(cx).shown.detail.is_none()));
 }
 
 #[gpui_kit::test]
@@ -223,7 +223,7 @@ fn a_pull_request_without_details_shows_as_its_conversation(cx: &mut TestAppCont
     select(cx, handle, &queue, "106");
     wait_for(cx, "issue detail", |cx| comment_count(cx, &reading).is_some());
     assert_eq!(detail_id(cx, &reading), Some(5));
-    cx.read(|cx| assert!(!reading.read(cx).missing));
+    cx.read(|cx| assert!(!reading.read(cx).shown.missing));
 }
 
 #[gpui_kit::test]
@@ -237,7 +237,7 @@ fn a_row_without_a_cached_item_has_no_detail(cx: &mut TestAppContext) {
         let pane = reading.read(cx);
         assert!(pane.item.is_some());
         assert!(pane.target.is_none());
-        assert!(pane.detail.is_none());
+        assert!(pane.shown.detail.is_none());
     });
 }
 
@@ -261,13 +261,13 @@ fn another_item_returns_to_the_conversation_tab(cx: &mut TestAppContext) {
     select(cx, handle, &queue, "101");
     // Let the reload after the unread mark settle: a reload keeps the tab.
     wait_for(cx, "PR read after viewing", |cx| {
-        cx.read(|cx| reading.read(cx).detail.as_ref().is_some_and(|d| !d.row().unread))
+        cx.read(|cx| reading.read(cx).shown.detail.as_ref().is_some_and(|d| !d.row().unread))
     });
     reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Commits, cx));
     cx.run_until_parked();
-    cx.read(|cx| assert_eq!(reading.read(cx).tab, PaneTab::Commits));
+    cx.read(|cx| assert_eq!(reading.read(cx).shown.tab, PaneTab::Commits));
     select(cx, handle, &queue, "102");
-    cx.read(|cx| assert_eq!(reading.read(cx).tab, PaneTab::Conversation));
+    cx.read(|cx| assert_eq!(reading.read(cx).shown.tab, PaneTab::Conversation));
 }
 
 #[gpui_kit::test]
@@ -280,7 +280,7 @@ fn files_of_a_pull_request_without_a_clone_fail(cx: &mut TestAppContext) {
     reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Files, cx));
     wait_for(cx, "files failed", |cx| {
         cx.read(|cx| {
-            let files = reading.read(cx).files.clone();
+            let files = reading.read(cx).shown.files.clone();
             files.is_some_and(|f| matches!(f.read(cx).load, crate::views::Load::Failed(_)))
         })
     });
@@ -294,7 +294,7 @@ fn changed_issues_reload_the_pane(cx: &mut TestAppContext) {
     select(cx, handle, &queue, "102");
     // Wait for the reload that follows the unread mark, so it cannot land after the insert.
     wait_for(cx, "issue read after viewing", |cx| {
-        cx.read(|cx| reading.read(cx).detail.as_ref().is_some_and(|d| !d.row().unread))
+        cx.read(|cx| reading.read(cx).shown.detail.as_ref().is_some_and(|d| !d.row().unread))
     });
     cx.update(|cx| crate::accounts::Accounts::active(cx).read(cx).db().write(|c| {
         c.execute("INSERT INTO comments(id,issue_id,author_id,body_md,created_at,updated_at) VALUES (3,1,2,'new',2,2)", [])
@@ -302,7 +302,7 @@ fn changed_issues_reload_the_pane(cx: &mut TestAppContext) {
     .unwrap();
     cx.update(|cx| Store::emit_changed(&crate::accounts::Accounts::active(cx), Scope::ISSUES, cx));
     wait_for(cx, "second comment", |cx| comment_count(cx, &reading) == Some(2));
-    cx.read(|cx| assert_eq!(reading.read(cx).tab, PaneTab::Conversation));
+    cx.read(|cx| assert_eq!(reading.read(cx).shown.tab, PaneTab::Conversation));
 }
 
 // ---- action bar and keys (step 4) ------------------------------------------
@@ -317,7 +317,7 @@ fn notification<T: rusqlite::types::FromSql>(cx: &mut TestAppContext, id: &str, 
 }
 
 fn reply_open(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> bool {
-    cx.read(|cx| reading.read(cx).reply.is_some())
+    cx.read(|cx| reading.read(cx).shown.reply.is_some())
 }
 
 /// Select `key` and wait until its item is on show.
@@ -416,10 +416,10 @@ fn thread_diff_toggle_and_inline_checks_and_commits_strips(cx: &mut TestAppConte
 
     // `d` toggles between Thread and Diff; clicking `Thread` returns.
     press_now(cx, handle, "d");
-    assert_eq!(cx.read(|cx| reading.read(cx).tab), PaneTab::Files);
+    assert_eq!(cx.read(|cx| reading.read(cx).shown.tab), PaneTab::Files);
     assert_eq!(count(cx, handle, "pr-checks-strip"), 0, "strips hide in Diff mode");
     click_now(cx, handle, "reading-mode-thread");
-    assert_eq!(cx.read(|cx| reading.read(cx).tab), PaneTab::Conversation);
+    assert_eq!(cx.read(|cx| reading.read(cx).shown.tab), PaneTab::Conversation);
     assert_eq!(count(cx, handle, "pr-checks-strip"), 1);
 
     // A PR with a failing check auto-expands the Checks strip.
@@ -512,7 +512,7 @@ fn the_palette_opens_the_tabs_and_the_merge_confirm(cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| window.dispatch_action(action, cx)).unwrap();
         cx.run_until_parked();
     };
-    let tab = |cx: &mut TestAppContext| cx.read(|cx| reading.read(cx).tab);
+    let tab = |cx: &mut TestAppContext| cx.read(|cx| reading.read(cx).shown.tab);
     dispatch(cx, Box::new(ShowCommits));
     assert_eq!(tab(cx), PaneTab::Commits);
     dispatch(cx, Box::new(ShowChecks));
@@ -520,7 +520,7 @@ fn the_palette_opens_the_tabs_and_the_merge_confirm(cx: &mut TestAppContext) {
     dispatch(cx, Box::new(ShowConversation));
     assert_eq!(tab(cx), PaneTab::Conversation);
     dispatch(cx, Box::new(StartMerge));
-    assert_eq!(cx.read(|cx| reading.read(cx).merge_confirm), Some(MergeMethod::Merge));
+    assert_eq!(cx.read(|cx| reading.read(cx).shown.merge_confirm), Some(MergeMethod::Merge));
     assert!(!kinds(cx).contains(&"merge".to_owned()));
 }
 
@@ -637,7 +637,7 @@ fn issue_state(cx: &mut TestAppContext, id: i64) -> String {
 }
 
 fn shown_state(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> Option<IssueState> {
-    cx.read(|cx| reading.read(cx).detail.as_ref().map(|d| d.row().state))
+    cx.read(|cx| reading.read(cx).shown.detail.as_ref().map(|d| d.row().state))
 }
 
 #[gpui_kit::test]
@@ -692,7 +692,7 @@ fn merge_cancel_and_other_items_drop_the_pick(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .unwrap();
-    cx.read(|cx| assert!(reading.read(cx).merge_confirm.is_none()));
+    cx.read(|cx| assert!(reading.read(cx).shown.merge_confirm.is_none()));
     assert!(!kinds(cx).contains(&"merge".to_owned()));
 }
 
@@ -904,11 +904,11 @@ const LABELS: &str = "INSERT INTO labels(id, repo_id, name, color) VALUES (1, 1,
     (3, 2, 'other repo', 'ffffff');";
 
 fn picker_kind(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> Option<pickers::PickerKind> {
-    cx.read(|cx| reading.read(cx).picker.as_ref().map(|p| p.kind))
+    cx.read(|cx| reading.read(cx).shown.picker.as_ref().map(|p| p.kind))
 }
 
 fn choices_loaded(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> bool {
-    cx.read(|cx| reading.read(cx).picker.as_ref().is_some_and(|p| p.choices.is_some()))
+    cx.read(|cx| reading.read(cx).shown.picker.as_ref().is_some_and(|p| p.choices.is_some()))
 }
 
 fn payloads(cx: &mut TestAppContext, kind: &str) -> Vec<String> {
@@ -966,7 +966,7 @@ fn the_assignee_search_and_enter_pick_the_first_match(cx: &mut TestAppContext) {
     press_now(cx, handle, "enter");
     wait_for(cx, "assignees queued", |cx| !payloads(cx, "set_assignees").is_empty());
     assert!(payloads(cx, "set_assignees")[0].contains("[2]"), "{:?}", payloads(cx, "set_assignees"));
-    wait_for(cx, "assigned", |cx| cx.read(|cx| reading.read(cx).assignees.iter().any(|u| u.login == "bob")));
+    wait_for(cx, "assigned", |cx| cx.read(|cx| reading.read(cx).shown.assignees.iter().any(|u| u.login == "bob")));
 }
 
 #[gpui_kit::test]
@@ -1023,9 +1023,9 @@ fn the_merge_button_offers_the_method_last_sent_in_the_repo(cx: &mut TestAppCont
     );
     // First merge in the repo: a merge commit.
     let reading = open_pr_in(cx, handle, &ws, 3);
-    cx.read(|cx| assert_eq!(reading.read(cx).merge_method, fl_types::MergeMethod::Merge));
+    cx.read(|cx| assert_eq!(reading.read(cx).shown.merge_method, fl_types::MergeMethod::Merge));
     click_now(cx, handle, "action-merge");
-    cx.read(|cx| assert_eq!(reading.read(cx).merge_confirm, Some(fl_types::MergeMethod::Merge)));
+    cx.read(|cx| assert_eq!(reading.read(cx).shown.merge_confirm, Some(fl_types::MergeMethod::Merge)));
     click_now(cx, handle, "action-merge-cancel");
     // Another method from the menu; saved when sent, before GitHub answers.
     reading.update(cx, |pane, cx| pane.pick_merge(fl_types::MergeMethod::Squash, cx));
@@ -1035,11 +1035,11 @@ fn the_merge_button_offers_the_method_last_sent_in_the_repo(cx: &mut TestAppCont
 
     // The next PR in that repo offers squash; a PR in another repo does not.
     let next = open_pr_in(cx, handle, &ws, 7);
-    cx.read(|cx| assert_eq!(next.read(cx).merge_method, fl_types::MergeMethod::Squash));
+    cx.read(|cx| assert_eq!(next.read(cx).shown.merge_method, fl_types::MergeMethod::Squash));
     click_now(cx, handle, "action-merge");
-    cx.read(|cx| assert_eq!(next.read(cx).merge_confirm, Some(fl_types::MergeMethod::Squash)));
+    cx.read(|cx| assert_eq!(next.read(cx).shown.merge_confirm, Some(fl_types::MergeMethod::Squash)));
     let other = open_pr_in(cx, handle, &ws, 8);
-    cx.read(|cx| assert_eq!(other.read(cx).merge_method, fl_types::MergeMethod::Merge));
+    cx.read(|cx| assert_eq!(other.read(cx).shown.merge_method, fl_types::MergeMethod::Merge));
 }
 
 #[gpui_kit::test]
@@ -1077,7 +1077,7 @@ fn a_wheel_notch_scrolls_the_conversation_smoothly(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let (_, reading) = show(cx, handle, &ws, "101", 3);
     let frame = |cx: &mut TestAppContext| cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-    let top = |cx: &mut TestAppContext| cx.read(|cx| reading.read(cx).conversation.scroll_top());
+    let top = |cx: &mut TestAppContext| cx.read(|cx| reading.read(cx).shown.conversation.scroll_top());
     frame(cx);
     assert_eq!(top(cx), 0.);
 
@@ -1121,9 +1121,9 @@ fn an_item_opens_at_the_new_since_divider_until_it_is_reopened(cx: &mut TestAppC
     wait_for(cx, "detail", |cx| detail_id(cx, &reading) == Some(3));
 
     // desc, my 32 comments, the divider, bob's comment.
-    assert_eq!(cx.read(|cx| reading.read(cx).conversation.divider()), Some(33));
+    assert_eq!(cx.read(|cx| reading.read(cx).shown.conversation.divider()), Some(33));
     // Scrolled to the divider; the end of the list stops it a little short.
-    let top = cx.read(|cx| reading.read(cx).conversation.top_entry());
+    let top = cx.read(|cx| reading.read(cx).shown.conversation.top_entry());
     assert!((20..=33).contains(&top), "top entry {top}");
     assert_eq!(count(cx, handle, "new-since"), 1);
     assert_eq!(count(cx, handle, "new-Commits"), 1);
@@ -1132,7 +1132,7 @@ fn an_item_opens_at_the_new_since_divider_until_it_is_reopened(cx: &mut TestAppC
     // Opening it marks it viewed; the reload keeps the divider.
     wait_for(cx, "last_viewed_at", |cx| viewed(cx, 3).is_some_and(|at| at > 5));
     cx.run_until_parked();
-    assert_eq!(cx.read(|cx| reading.read(cx).conversation.divider()), Some(33));
+    assert_eq!(cx.read(|cx| reading.read(cx).shown.conversation.divider()), Some(33));
 
     // Shown again later: nothing is new.
     reading.update(cx, |r, cx| {
@@ -1140,7 +1140,7 @@ fn an_item_opens_at_the_new_since_divider_until_it_is_reopened(cx: &mut TestAppC
         r.show(Some((3, true)), cx);
     });
     wait_for(cx, "detail", |cx| detail_id(cx, &reading) == Some(3));
-    assert_eq!(cx.read(|cx| reading.read(cx).conversation.divider()), None);
+    assert_eq!(cx.read(|cx| reading.read(cx).shown.conversation.divider()), None);
     assert_eq!(count(cx, handle, "new-since"), 0);
     assert_eq!(count(cx, handle, "new-Commits"), 0);
 }

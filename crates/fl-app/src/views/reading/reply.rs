@@ -18,10 +18,10 @@ use crate::theme::{ActivePalette as _, TextScale as _};
 impl ReadingPane {
     /// Open the reply box under the item and focus it.
     pub(crate) fn reply(&mut self, _: &Reply, window: &mut Window, cx: &mut Context<Self>) {
-        if self.detail.is_none() {
+        if self.shown.detail.is_none() {
             return;
         }
-        let state = match &self.reply {
+        let state = match &self.shown.reply {
             Some(state) => state.clone(),
             None => {
                 let state = super::text_box("Reply", 3, 12, window, cx);
@@ -33,25 +33,25 @@ impl ReadingPane {
                         _ => {}
                     }
                 });
-                self.reply = Some(state.clone());
-                self._reply_subscription = Some(subscription);
+                self.shown.reply = Some(state.clone());
+                self.shown._reply_subscription = Some(subscription);
                 state
             }
         };
-        self.return_focus.save(window, cx);
+        self.shown.return_focus.save(window, cx);
         state.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
     /// The text in the reply box, trimmed.
     fn reply_body(&self, cx: &Context<Self>) -> Option<String> {
-        Some(self.reply.as_ref()?.read(cx).value().trim().to_owned())
+        Some(self.shown.reply.as_ref()?.read(cx).value().trim().to_owned())
     }
 
     /// `Ctrl+Enter` / Comment: a comment on the item. On an open PR with
     /// inline drafts it is a `COMMENT` review that carries them.
     fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(body_md), Some(detail)) = (self.reply_body(cx), &self.detail) else { return };
+        let (Some(body_md), Some(detail)) = (self.reply_body(cx), &self.shown.detail) else { return };
         let issue_id = detail.row().id;
         if let Some(pr_id) = self.open_pr().filter(|_| self.draft_count(cx) > 0) {
             self.close_reply(window, cx);
@@ -83,16 +83,16 @@ impl ReadingPane {
 
     /// Drop the reply box and give focus back to where `R` was pressed.
     fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reply = None;
-        self._reply_subscription = None;
-        self.return_focus.restore(Some(&self.focus), window, cx);
+        self.shown.reply = None;
+        self.shown._reply_subscription = None;
+        self.shown.return_focus.restore(Some(&self.focus), window, cx);
         cx.notify();
     }
 
     /// The reply box, when open. On an open pull request it also submits a
     /// review.
     pub(super) fn reply_box(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let state = self.reply.as_ref()?;
+        let state = self.shown.reply.as_ref()?;
         let review = self.open_pr().is_some();
         let drafts = if review { self.draft_count(cx) } else { 0 };
         let empty = self.reply_body(cx).is_none_or(|b| b.is_empty()) && drafts == 0;

@@ -67,14 +67,14 @@ impl ReadingPane {
 
     /// Open the picker of `kind` and focus its search box; open again closes it.
     pub(crate) fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(detail) = &self.detail else { return };
-        if self.picker.as_ref().is_some_and(|p| p.kind == kind) {
+        let Some(detail) = &self.shown.detail else { return };
+        if self.shown.picker.as_ref().is_some_and(|p| p.kind == kind) {
             self.close_picker(&ClosePicker, window, cx);
             return;
         }
         let selected = match kind {
             PickerKind::Labels => labels_of(detail).iter().map(|l| l.id).collect(),
-            PickerKind::Assignees => self.assignees.iter().map(|u| u.id).collect(),
+            PickerKind::Assignees => self.shown.assignees.iter().map(|u| u.id).collect(),
         };
         let repo_id = detail.row().repo_id;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(match kind {
@@ -91,15 +91,15 @@ impl ReadingPane {
             }
             _ => {}
         });
-        self.picker = Some(Picker { kind, choices: None, selected, search: search.clone(), _subscription: subscription });
-        self.return_focus.save(window, cx);
+        self.shown.picker = Some(Picker { kind, choices: None, selected, search: search.clone(), _subscription: subscription });
+        self.shown.return_focus.save(window, cx);
         search.update(cx, |search, cx| search.focus(window, cx));
 
         let task = self.store.read(cx).read(cx, move |c| issue::edit_options(c, repo_id));
         cx.spawn(async move |this, cx| {
             let Ok(EditOptions { labels, users }) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
-                let Some(picker) = this.picker.as_mut().filter(|p| p.kind == kind) else { return };
+                let Some(picker) = this.shown.picker.as_mut().filter(|p| p.kind == kind) else { return };
                 picker.choices = Some(match kind {
                     PickerKind::Labels => labels
                         .into_iter()
@@ -117,18 +117,18 @@ impl ReadingPane {
     }
 
     pub(crate) fn close_picker(&mut self, _: &ClosePicker, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.take().is_none() {
+        if self.shown.picker.take().is_none() {
             return;
         }
-        if self.reply.is_none() {
-            self.return_focus.restore(Some(&self.focus), window, cx);
+        if self.shown.reply.is_none() {
+            self.shown.return_focus.restore(Some(&self.focus), window, cx);
         }
         cx.notify();
     }
 
     /// Add or remove `id` and send the new set.
     pub(super) fn toggle_choice(&mut self, id: i64, cx: &mut Context<Self>) {
-        let (Some(picker), Some(detail)) = (self.picker.as_mut(), &self.detail) else { return };
+        let (Some(picker), Some(detail)) = (self.shown.picker.as_mut(), &self.shown.detail) else { return };
         match picker.selected.iter().position(|x| *x == id) {
             Some(ix) => {
                 picker.selected.remove(ix);
@@ -146,7 +146,7 @@ impl ReadingPane {
 
     /// Choices whose name holds the search text (any case).
     pub(super) fn visible_choices(&self, cx: &gpui_kit::App) -> Vec<&Choice> {
-        let Some(picker) = &self.picker else { return Vec::new() };
+        let Some(picker) = &self.shown.picker else { return Vec::new() };
         let needle = picker.search.read(cx).value().trim().to_lowercase();
         picker
             .choices
@@ -158,7 +158,7 @@ impl ReadingPane {
 
     /// The open picker under the header.
     pub(super) fn picker_box(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let picker = self.picker.as_ref()?;
+        let picker = self.shown.picker.as_ref()?;
         let theme = *cx.palette();
         let choices = self.visible_choices(cx);
         let list = match &picker.choices {
@@ -221,7 +221,7 @@ impl ReadingPane {
 
     /// The item's field has a change GitHub has not confirmed yet.
     pub(super) fn field_pending(&self, kind: PickerKind) -> bool {
-        let pending = match &self.detail {
+        let pending = match &self.shown.detail {
             Some(Detail::Issue { thread, .. }) => &thread.pending_fields,
             Some(Detail::Pr(pr)) => &pr.pending_fields,
             None => return false,

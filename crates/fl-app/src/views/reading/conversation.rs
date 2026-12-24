@@ -190,13 +190,6 @@ impl Conversation {
         }
     }
 
-    /// Forget the item (the pane shows another one next).
-    pub(super) fn clear(&mut self) {
-        self.entries = Rc::default();
-        self.state.reset(0);
-        self.wheel.stop();
-    }
-
     /// Index of the "New since your last view" entry.
     pub(super) fn divider(&self) -> Option<usize> {
         self.entries.iter().position(|e| matches!(e.kind, Kind::Divider(_)))
@@ -215,7 +208,7 @@ impl Conversation {
     }
 
     /// Show `detail`. Called again with fresh data for the same item (keep
-    /// the scroll position), and after `clear` for a new item (start at the
+    /// the scroll position), and once for a new item (start at the
     /// divider, else at the top).
     pub(super) fn set(&mut self, detail: &Detail, seen: &Seen, cx: &mut App) {
         let refresh = !self.entries.is_empty();

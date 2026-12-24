@@ -154,15 +154,9 @@ actions!(
     ]
 );
 
-pub struct ReadingPane {
-    store: Entity<Store>,
-    /// The selected queue row: the header until the details arrive, and all
-    /// there is for a row without a cached issue or PR (a release).
-    pub(super) item: Option<QueueRow>,
-    /// `(issue id, is_pr)` of the item on show.
-    target: Option<(IssueId, bool)>,
+/// What the pane holds for one item. Another item replaces it as a whole.
+pub(super) struct Shown {
     pub(super) detail: Option<Detail>,
-    /// Assignees of the item on show.
     pub(super) assignees: Vec<User>,
     /// The label or assignee picker, while open.
     picker: Option<pickers::Picker>,
@@ -175,6 +169,58 @@ pub struct ReadingPane {
     conversation: Conversation,
     /// The Files tab of the PR on show; built when the tab first opens.
     pub(super) files: Option<Entity<FilesTab>>,
+    /// Inline Checks strip in PR stream mode (`None` = auto-open if any check failed).
+    checks_open: Option<bool>,
+    /// Inline Commits strip in PR stream mode.
+    commits_open: bool,
+    /// The reply box, while open. A draft belongs to the item it was written
+    /// for.
+    pub(super) reply: Option<Entity<TextareaState>>,
+    _reply_subscription: Option<Subscription>,
+    /// Focus before `R`; it returns there when the reply box closes. The box
+    /// held the focus only if the user clicked into the pane; then it stays
+    /// there.
+    return_focus: ReturnFocus,
+    /// The last action error, shown in the action bar.
+    pub(super) notice: Option<SharedString>,
+    /// The merge method picked, waiting for Confirm.
+    pub(super) merge_confirm: Option<MergeMethod>,
+    /// What the Merge button offers: the method last sent in the PR's repo,
+    /// else a merge commit.
+    pub(super) merge_method: MergeMethod,
+}
+
+impl Shown {
+    fn new() -> Self {
+        Self {
+            detail: None,
+            assignees: Vec::new(),
+            picker: None,
+            missing: false,
+            seen: None,
+            tab: PaneTab::Conversation,
+            conversation: Conversation::new(),
+            files: None,
+            checks_open: None,
+            commits_open: false,
+            reply: None,
+            _reply_subscription: None,
+            return_focus: ReturnFocus::default(),
+            notice: None,
+            merge_confirm: None,
+            merge_method: MergeMethod::Merge,
+        }
+    }
+}
+
+pub struct ReadingPane {
+    store: Entity<Store>,
+    /// The selected queue row: the header until the details arrive, and all
+    /// there is for a row without a cached issue or PR (a release).
+    pub(super) item: Option<QueueRow>,
+    /// `(issue id, is_pr)` of the item on show.
+    target: Option<(IssueId, bool)>,
+    pub(super) shown: Shown,
     /// Bumped when a read in flight turns stale.
     generation: u32,
     /// Beside the Inbox queue: the item is a notification, so Done and
@@ -183,24 +229,8 @@ pub struct ReadingPane {
     /// Full-pane standalone item view (`ViewRef::Pr` / `ViewRef::Issue`),
     /// not embedded beside a queue list.
     standalone: bool,
-    /// Inline Checks strip in PR stream mode (`None` = auto-open if any check failed).
-    checks_open: Option<bool>,
-    /// Inline Commits strip in PR stream mode.
-    commits_open: bool,
-    /// The reply box, while open.
-    pub(super) reply: Option<Entity<TextareaState>>,
-    _reply_subscription: Option<Subscription>,
-    /// Focus before `R`; it returns there when the reply box closes.
-    return_focus: ReturnFocus,
-    /// The last action error, shown in the action bar.
-    pub(super) notice: Option<SharedString>,
-    /// The merge method picked, waiting for Confirm.
-    pub(super) merge_confirm: Option<MergeMethod>,
     /// An approve that Undo can still take back.
     approval: Option<action_bar::Approval>,
-    /// What the Merge button offers: the method last sent in the PR's repo,
-    /// else a merge commit.
-    pub(super) merge_method: MergeMethod,
     pub focus: FocusHandle,
     _store: Subscription,
     /// The Files tab label and the composer count the PR's drafts.
@@ -218,26 +248,11 @@ impl ReadingPane {
             store,
             item: None,
             target: None,
-            detail: None,
-            assignees: Vec::new(),
-            picker: None,
-            missing: false,
-            seen: None,
-            tab: PaneTab::Conversation,
-            conversation: Conversation::new(),
-            files: None,
+            shown: Shown::new(),
             generation: 0,
             inbox,
             standalone: false,
-            checks_open: None,
-            commits_open: false,
-            reply: None,
-            _reply_subscription: None,
-            return_focus: ReturnFocus::default(),
-            notice: None,
-            merge_confirm: None,
             approval: None,
-            merge_method: MergeMethod::Merge,
             focus: cx.focus_handle(),
             _store: subscription,
             _drafts: cx.observe(&drafts, |_, _, cx| cx.notify()),
@@ -277,23 +292,7 @@ impl ReadingPane {
         }
         self.target = target;
         self.send_approval(cx);
-        // A draft belongs to the item it was written for. The box held the
-        // focus only if the user clicked into the pane; then it stays there.
-        self.reply = None;
-        self._reply_subscription = None;
-        self.return_focus = ReturnFocus::default();
-        self.notice = None;
-        self.merge_confirm = None;
-        self.picker = None;
-        self.detail = None;
-        self.assignees.clear();
-        self.missing = false;
-        self.seen = None;
-        self.tab = PaneTab::Conversation;
-        self.checks_open = None;
-        self.commits_open = false;
-        self.files = None;
-        self.conversation.clear();
+        self.shown = Shown::new();
         self.generation += 1;
         self.load(cx);
     }
@@ -313,17 +312,17 @@ impl ReadingPane {
                 let Ok(detail) = detail else { return };
                 let (detail, assignees, merge_method) = match detail {
                     Some((detail, assignees, method, seen)) => {
-                        this.seen.get_or_insert(seen);
+                        this.shown.seen.get_or_insert(seen);
                         (Some(detail), assignees, method)
                     }
                     None => (None, Vec::new(), None),
                 };
-                this.assignees = assignees;
-                this.merge_method = merge_method.unwrap_or(MergeMethod::Merge);
-                this.missing = detail.is_none();
+                this.shown.assignees = assignees;
+                this.shown.merge_method = merge_method.unwrap_or(MergeMethod::Merge);
+                this.shown.missing = detail.is_none();
                 if let Some(detail) = &detail {
-                    this.conversation.set(detail, this.seen.as_ref().unwrap_or(&Seen::default()), cx);
-                    if let (Some(files), Some(pr)) = (&this.files, detail.pr()) {
+                    this.shown.conversation.set(detail, this.shown.seen.as_ref().unwrap_or(&Seen::default()), cx);
+                    if let (Some(files), Some(pr)) = (&this.shown.files, detail.pr()) {
                         let checks = pr.checks.clone();
                         files.update(cx, |files, cx| files.set_checks(checks, cx));
                     }
@@ -331,7 +330,7 @@ impl ReadingPane {
                         this.mark_viewed(id, is_pr, cx);
                     }
                 }
-                this.detail = detail;
+                this.shown.detail = detail;
                 cx.notify();
             });
         })
@@ -361,16 +360,16 @@ impl ReadingPane {
     }
 
     pub(super) fn set_tab(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
-        self.tab = tab;
+        self.shown.tab = tab;
         match tab {
-            PaneTab::Commits => self.commits_open = true,
-            PaneTab::Checks => self.checks_open = Some(true),
+            PaneTab::Commits => self.shown.commits_open = true,
+            PaneTab::Checks => self.shown.checks_open = Some(true),
             PaneTab::Files => {
-                if self.files.is_none()
-                    && let Some(pr) = self.detail.as_ref().and_then(Detail::pr)
+                if self.shown.files.is_none()
+                    && let Some(pr) = self.shown.detail.as_ref().and_then(Detail::pr)
                 {
                     let (id, checks) = (pr.row.id, pr.checks.clone());
-                    self.files = Some(cx.new(|cx| FilesTab::new(self.store.clone(), id, checks, cx)));
+                    self.shown.files = Some(cx.new(|cx| FilesTab::new(self.store.clone(), id, checks, cx)));
                 }
             }
             PaneTab::Conversation => {}
@@ -379,25 +378,25 @@ impl ReadingPane {
     }
 
     pub(crate) fn has_reply(&self) -> bool {
-        self.reply.is_some()
+        self.shown.reply.is_some()
     }
 
     pub(crate) fn toggle_diff(&mut self, _: &ToggleDiff, _: &mut Window, cx: &mut Context<Self>) {
-        if self.detail.as_ref().and_then(Detail::pr).is_none() {
+        if self.shown.detail.as_ref().and_then(Detail::pr).is_none() {
             return;
         }
-        let next = if self.tab == PaneTab::Files { PaneTab::Conversation } else { PaneTab::Files };
+        let next = if self.shown.tab == PaneTab::Files { PaneTab::Conversation } else { PaneTab::Files };
         self.set_tab(next, cx);
     }
 
     fn leave_reading(&mut self, _: &LeaveReading, window: &mut Window, cx: &mut Context<Self>) {
-        if self.standalone && self.reply.is_none() && self.picker.is_none() {
+        if self.standalone && self.shown.reply.is_none() && self.shown.picker.is_none() {
             window.dispatch_action(Box::new(GoBack), cx);
         }
     }
 
     fn checks_expanded(&self, pr: &PrDetail) -> bool {
-        self.checks_open.unwrap_or_else(|| strips::has_failed_check(pr))
+        self.shown.checks_open.unwrap_or_else(|| strips::has_failed_check(pr))
     }
 
     /// Inline Checks and Commits strips shown above the conversation in PR stream mode.
@@ -405,7 +404,7 @@ impl ReadingPane {
         if pr.checks.is_empty() && pr.commits.is_empty() {
             return None;
         }
-        let seen = self.seen.clone().unwrap_or_default();
+        let seen = self.shown.seen.clone().unwrap_or_default();
         let new_commits = pr.commits.iter().any(|c| seen.is_new(c.author.as_deref(), c.authored_at));
         let new_checks = pr.checks.iter().any(|c| seen.is_new(None, c.at));
 
@@ -418,7 +417,7 @@ impl ReadingPane {
                 new_checks,
                 move |_, cx| {
                     let _ = pane.update(cx, |this, cx| {
-                        this.checks_open = Some(!expanded);
+                        this.shown.checks_open = Some(!expanded);
                         cx.notify();
                     });
                 },
@@ -426,7 +425,7 @@ impl ReadingPane {
             )
         });
         let commits = (!pr.commits.is_empty()).then(|| {
-            let expanded = self.commits_open;
+            let expanded = self.shown.commits_open;
             let pane = cx.weak_entity();
             strips::commits_strip(
                 pr,
@@ -434,7 +433,7 @@ impl ReadingPane {
                 new_commits,
                 move |_, cx| {
                     let _ = pane.update(cx, |this, cx| {
-                        this.commits_open = !this.commits_open;
+                        this.shown.commits_open = !this.shown.commits_open;
                         cx.notify();
                     });
                 },
@@ -462,7 +461,7 @@ impl ReadingPane {
 
     /// The Files tab, while it is on show.
     fn files_on_show(&self) -> Option<Entity<FilesTab>> {
-        (self.tab == PaneTab::Files).then(|| self.files.clone()).flatten()
+        (self.shown.tab == PaneTab::Files).then(|| self.shown.files.clone()).flatten()
     }
 
     pub(crate) fn next_file(&mut self, _: &NextFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -485,7 +484,7 @@ impl ReadingPane {
 
     /// Open `tab` of the PR on show (from the palette; the bench opens Files).
     fn show_pr_tab(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
-        if self.detail.as_ref().and_then(Detail::pr).is_some() {
+        if self.shown.detail.as_ref().and_then(Detail::pr).is_some() {
             self.set_tab(tab, cx);
         }
     }
@@ -509,7 +508,7 @@ impl ReadingPane {
     /// The GitHub page of the item on show. A row without an issue or pull
     /// request (a release) links to its repository.
     fn url(&self) -> Option<String> {
-        let (repo, number, is_pr) = match (&self.detail, &self.item) {
+        let (repo, number, is_pr) = match (&self.shown.detail, &self.item) {
             (Some(detail), _) => (&detail.row().repo, Some(detail.row().number), detail.row().is_pr),
             (None, Some(row)) => (&row.repo, row.number, row.is_pr),
             (None, None) => return None,
@@ -536,7 +535,7 @@ impl ReadingPane {
             .flatten();
         header::Extra {
             url: self.url(),
-            assignees: &self.assignees,
+            assignees: &self.shown.assignees,
             labels_pending: self.field_pending(pickers::PickerKind::Labels),
             assignees_pending: self.field_pending(pickers::PickerKind::Assignees),
             back_label,
@@ -575,11 +574,11 @@ impl Render for ReadingPane {
             return root.child(super::empty_state(&["Select an item"], cx));
         }
         let root = root
-            .child(header::render(self.item.as_ref(), self.detail.as_ref(), self.header_extra(cx), cx))
+            .child(header::render(self.item.as_ref(), self.shown.detail.as_ref(), self.header_extra(cx), cx))
             .children(self.action_bar(cx))
             .children(self.picker_box(cx));
-        let Some(detail) = &self.detail else {
-            let text = match (self.target, self.missing) {
+        let Some(detail) = &self.shown.detail else {
+            let text = match (self.target, self.shown.missing) {
                 (None, _) => "This notification has no cached issue or pull request.",
                 (Some(_), true) => "This item is not in the local cache.",
                 // Loading takes a frame or two; show no text that would flash.
@@ -588,17 +587,17 @@ impl Render for ReadingPane {
             return root.child(super::empty_state(&[text], cx));
         };
         bench::ready("item", window, cx);
-        let body = match (self.tab, detail.pr()) {
-            (PaneTab::Files, Some(_)) => match &self.files {
+        let body = match (self.shown.tab, detail.pr()) {
+            (PaneTab::Files, Some(_)) => match &self.shown.files {
                 Some(files) => files.clone().into_any_element(),
                 None => super::empty_state(&[], cx).into_any_element(),
             },
             (_, Some(pr)) => v_flex()
                 .size_full()
                 .children(self.pr_strips(pr, cx))
-                .child(div().flex_1().min_h_0().child(self.conversation.render(cx)))
+                .child(div().flex_1().min_h_0().child(self.shown.conversation.render(cx)))
                 .into_any_element(),
-            _ => self.conversation.render(cx),
+            _ => self.shown.conversation.render(cx),
         };
         root.child(div().flex_1().min_h_0().child(body))
             .children(self.reply_box(cx))
