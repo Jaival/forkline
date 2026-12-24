@@ -5,10 +5,11 @@ use fl_types::{Action, CheckState, IssueState, MergeMethod};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    StatefulInteractiveElement as _, TestSupportExt as _, Window, div, px,
 };
 
 use super::action_bar::StartMerge;
@@ -54,7 +55,7 @@ impl ReadingPane {
         }
     }
 
-    /// A method picked from the Merge menu; the bar then asks to confirm.
+    /// A method picked from the Merge menu; the reply bar then asks to confirm.
     pub(super) fn pick_merge(&mut self, method: MergeMethod, cx: &mut Context<Self>) {
         self.shown.merge_confirm = Some(method);
         cx.notify();
@@ -100,23 +101,22 @@ impl ReadingPane {
                 CheckState::Failure => (IconName::X, p.closed.fg, "Checks fail"),
                 CheckState::Pending => (IconName::Clock, p.pending.fg, "Checks running"),
             };
-            h_flex()
+            div()
                 .id("merge-checks")
                 .test_support()
-                .gap(px(3.))
-                .items_center()
-                .text_small()
+                .flex_none()
                 .text_color(color)
-                .child(Icon::new(icon).with_size(px(12.)))
-                .child(text)
+                .tooltip(move |window, cx| Tooltip::new(text).build(window, cx))
+                .child(Icon::new(icon).with_size(px(14.)))
         });
         let el = match (self.merge_state(), self.shown.merge_confirm) {
             (MergeState::None, _) => return None,
             (MergeState::Blocked(reason), _) => h_flex()
+                .min_w_0()
                 .gap(px(6.))
                 .items_center()
-                .child(Button::new("action-merge").small().outline().label("Merge").disabled(true))
-                .child(div().text_small().text_color(p.text_muted).child(reason))
+                .child(Button::new("action-merge").small().ghost().label("Merge").disabled(true))
+                .child(div().mr(px(6.)).min_w_0().truncate().text_small().text_color(p.text_muted).child(reason))
                 .into_any_element(),
             (MergeState::Ready, Some(method)) => h_flex()
                 .gap(px(2.))
@@ -147,11 +147,12 @@ impl ReadingPane {
                     .child(
                         Button::new("action-merge")
                             .small()
-                            .outline()
+                            .ghost()
+                            .text_color(p.text_muted)
                             .label(method_label(current))
                             .on_click(cx.listener(move |this, _, _, cx| this.pick_merge(current, cx))),
                     )
-                    .child(Button::new("action-merge-method").small().outline().dropdown_caret(true).dropdown_menu(
+                    .child(Button::new("action-merge-method").small().ghost().px(px(3.)).text_color(p.text_muted).dropdown_caret(true).dropdown_menu(
                         move |mut menu, _, _| {
                             for (method, label) in METHODS {
                                 let pane = pane.clone();
@@ -167,6 +168,6 @@ impl ReadingPane {
                     .into_any_element()
             }
         };
-        Some(h_flex().gap(px(6.)).items_center().child(el).children(checks).into_any_element())
+        Some(h_flex().min_w_0().gap(px(4.)).items_center().children(checks).child(el).into_any_element())
     }
 }

@@ -1,11 +1,11 @@
-//! Action bar of the reading pane and its keys: `A` approve, `R` reply (on
+//! Actions of the reading pane, their keys and the buttons of the path line: `A` approve, `R` reply (on
 //! an open pull request the box is the review composer: Comment, Approve,
 //! Request changes),
 //! `X` close / reopen, `E` done, `H` snooze; Merge (button only: it asks
 //! for a confirm).
 //!
-//! `A` and the Approve button wait `UNDO_DONE` before they send; the bar shows
-//! Undo in that time. Another item, a closed tab or quit sends it at once.
+//! `A` and the Approve button wait `UNDO_DONE` before they send; the reply bar
+//! shows Undo in that time. Another item, a closed tab or quit sends it at once.
 //!
 //! Approve, reply, close / reopen and merge go through the optimistic action
 //! queue (`fl-sync`). Done is local state of an Inbox notification and is
@@ -16,27 +16,29 @@ use fl_db::queries::inbox;
 use fl_types::{Action, DraftReviewComment, IssueId, IssueState, ReviewEvent, Scope};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
-    Window, actions, div, px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, WeakEntity, Window, actions, div, px,
 };
 use rusqlite::Connection;
 
 use super::pickers::{EditAssignees, EditLabels};
 use super::{Detail, PaneTab, ReadingPane};
-use crate::motion::hover_bg;
+use crate::motion::{DropdownMenu as _, hover_bg};
 use crate::parts::pill;
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS, RADIUS_MD, TextScale as _, scaled};
 use crate::views::queue::UNDO_DONE;
 
 actions!(reading, [Approve, Reply, ToggleState, Done, Snooze, StartMerge, CancelReply]);
 
 /// `H` snoozes for one day.
 const SNOOZE_SECS: i64 = 86_400;
+/// Done and Snooze are icons only in a window under this width.
+const LABELS_FROM: f32 = 1150.;
 
 /// An approve that waits for Undo, with the inline drafts it took.
 pub(super) struct Approval {
@@ -99,7 +101,7 @@ impl ReadingPane {
     }
 
     /// Take back an approve that still waits: nothing was sent.
-    fn undo_approval(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn undo_approval(&mut self, cx: &mut Context<Self>) {
         let Some(Approval { store, pr_id, comments, .. }) = self.approval.take() else { return };
         store.read(cx).drafts().clone().update(cx, |d, cx| d.restore(pr_id, comments, cx));
         cx.notify();
@@ -224,111 +226,57 @@ impl ReadingPane {
         .detach();
     }
 
-    /// The buttons that apply to the item on show; `None` when none does.
-    pub(super) fn action_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let approve = self.open_pr().is_some();
-        let reply = self.shown.detail.is_some();
-        let triage = self.notification().is_some();
-        if !(approve || reply || triage) {
-            return None;
-        }
-        let state_button = match self.shown.detail.as_ref().map(|d| d.row().state) {
-            Some(IssueState::Open) => Some(("action-close", "Close")),
-            Some(IssueState::Closed) => Some(("action-reopen", "Reopen")),
-            _ => None,
+    /// The buttons that apply to the item on show, at the end of the path line.
+    pub(super) fn action_bar(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let muted = cx.palette().text_muted;
+        let button = |id: &'static str, icon: IconName| {
+            Button::new(id).small().ghost().icon(Icon::new(icon).with_size(px(15.))).text_color(muted)
         };
-        let merge = self.merge_element(cx);
-        let mode_toggle = self.mode_toggle(cx);
-        let p = *cx.palette();
-        // Approve is the one primary button; the rest are outlined, each with its key.
-        let button = |id: &'static str, label: &'static str, key: &'static str| {
-            Button::new(id)
-                .small()
-                .outline()
-                .label(label)
-                .when(!key.is_empty(), |b| b.child(div().text_label().text_color(p.text_muted).child(key)))
-        };
-        let has_stream_bar = self.shown.detail.as_ref().and_then(Detail::pr).is_some();
-        Some(
-            h_flex()
-                .flex_none()
-                .flex_wrap()
-                .px(px(24.))
-                .pb(px(14.))
-                .gap(px(8.))
-                .items_center()
-                .text_body()
-                .when(has_stream_bar, |d| d.border_b_1().border_color(p.border))
-                .when(self.approval.is_some(), |d| {
-                    d.child(
-                        h_flex()
-                            .gap(px(4.))
-                            .items_center()
-                            .text_small()
-                            .text_color(p.open.fg)
-                            .child(Icon::new(IconName::Check).with_size(px(12.)))
-                            .child("Approved"),
-                    )
-                    .child(
-                        Button::new("action-approve-undo")
-                            .small()
-                            .outline()
-                            .label("Undo")
-                            .on_click(cx.listener(|this, _, _, cx| this.undo_approval(cx))),
-                    )
-                })
-                .when(approve && self.approval.is_none(), |d| {
-                    d.child(
-                        Button::new("action-approve")
-                            .small()
-                            .primary()
-                            .icon(IconName::Check)
-                            .label("Approve")
-                            .child(
-                                pill("A").bg(p.on_accent.opacity(0.22)),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| this.approve(&Approve, window, cx))),
-                    )
-                })
-                .when(reply, |d| {
-                    d.child(
-                        button("action-reply", "Reply", "R")
-                            .on_click(cx.listener(|this, _, window, cx| this.reply(&Reply, window, cx))),
-                    )
-                })
-                .when(reply, |d| {
-                    d.child(
-                        button("action-labels", "Labels", "L")
-                            .on_click(cx.listener(|this, _, window, cx| this.edit_labels(&EditLabels, window, cx))),
-                    )
-                    .child(button("action-assignees", "Assignees", "").on_click(
-                        cx.listener(|this, _, window, cx| this.edit_assignees(&EditAssignees, window, cx)),
-                    ))
-                })
-                .when_some(state_button, |d, (id, label)| {
-                    d.child(
-                        button(id, label, "X")
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_state(&ToggleState, window, cx))),
-                    )
-                })
-                .when(triage, |d| {
-                    d.child(
-                        button("action-done", "Done", "E")
-                            .on_click(cx.listener(|this, _, window, cx| this.done(&Done, window, cx))),
-                    )
-                    .child(
-                        button("action-snooze", "Snooze", "H")
-                            .on_click(cx.listener(|this, _, window, cx| this.snooze(&Snooze, window, cx))),
-                    )
-                })
-                .children(merge)
-                .child(div().flex_1())
-                .when_some(self.shown.notice.clone(), |d, notice: SharedString| {
-                    d.child(div().truncate().min_w_0().text_small().text_color(p.closed.fg).child(notice))
-                })
-                .children(mode_toggle)
-                .into_any_element(),
-        )
+        // Beside a list in a narrow window, the repository's name needs the room.
+        let labels = window.viewport_size().width >= px(LABELS_FROM);
+        h_flex()
+            .flex_none()
+            .gap(px(2.))
+            .items_center()
+            .children(self.mode_toggle(cx))
+            .when(self.notification().is_some(), |d| {
+                d.child(
+                    button("action-done", IconName::Check)
+                        .when(labels, |b| b.label("Done"))
+                        .tooltip("Done (E)")
+                        .on_click(cx.listener(|this, _, window, cx| this.done(&Done, window, cx))),
+                )
+                .child(
+                    button("action-snooze", IconName::Clock)
+                        .when(labels, |b| b.label("Snooze"))
+                        .tooltip("Snooze for a day (H)")
+                        .on_click(cx.listener(|this, _, window, cx| this.snooze(&Snooze, window, cx))),
+                )
+            })
+            .when_some(self.url(), |d, url| {
+                d.child(
+                    button("open-on-github", IconName::ExternalLink)
+                        .tooltip("Open on GitHub (O)")
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
+            .when_some(self.shown.detail.as_ref(), |d, detail| {
+                let state = detail.row().state;
+                let pane = cx.weak_entity();
+                d.child(button("reading-more", IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
+                    let toggle = match state {
+                        IssueState::Open => Some("Close"),
+                        IssueState::Closed => Some("Reopen"),
+                        IssueState::Merged => None,
+                    };
+                    menu.item(menu_item(&pane, "Labels\u{2026}", EditLabels, Self::edit_labels))
+                        .item(menu_item(&pane, "Assignees\u{2026}", EditAssignees, Self::edit_assignees))
+                        .when_some(toggle, |m, label| {
+                            m.separator().item(menu_item(&pane, label, ToggleState, Self::toggle_state))
+                        })
+                }))
+            })
+            .into_any_element()
     }
 
     /// The `Thread | Diff` segmented toggle on a PR.
@@ -338,18 +286,20 @@ impl ReadingPane {
         let in_diff = self.shown.tab == PaneTab::Files;
         let files = self.shown.files.as_ref().and_then(|f| f.read(cx).file_count()).unwrap_or(pr.changed_files as usize);
         let drafts = self.draft_count(cx);
+        // `raised` is almost the frame's grey in light mode.
+        let on = p.selected;
 
         let segment = |id: &'static str, active: bool| {
             h_flex()
                 .id(id)
                 .test_support()
-                .h(scaled(24.))
+                .h(scaled(23.))
                 .px(px(10.))
-                .gap(px(5.))
+                .gap(px(6.))
                 .items_center()
-                .rounded(RADIUS_SM)
+                .rounded(RADIUS)
                 .border_1()
-                .border_color(if active { p.border } else { p.surface.opacity(0.) })
+                .border_color(if active { p.edge } else { p.edge.opacity(0.) })
                 .text_small()
                 .text_color(if active { p.text_strong } else { p.text_muted })
                 .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
@@ -361,7 +311,7 @@ impl ReadingPane {
                 .child("Thread")
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Thread view (D)").build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.set_tab(PaneTab::Conversation, cx))),
-            if !in_diff { p.selected } else { p.surface },
+            if !in_diff { on } else { p.surface },
             in_diff.then_some(p.hover),
         );
 
@@ -373,11 +323,7 @@ impl ReadingPane {
         let diff_btn = hover_bg(
             segment("reading-mode-diff", in_diff)
                 .child("Diff")
-                .child(
-                    pill(files.to_string())
-                        .bg(if in_diff { p.highlight } else { p.highlight.opacity(0.65) })
-                        .text_color(if in_diff { p.text } else { p.text_muted }),
-                )
+                .child(div().text_color(p.text_muted).child(files.to_string()))
                 .when(drafts > 0, |d| {
                     let s = if drafts == 1 { "" } else { "s" };
                     d.child(
@@ -390,7 +336,7 @@ impl ReadingPane {
                 })
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(diff_tip.clone()).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.set_tab(PaneTab::Files, cx))),
-            if in_diff { p.selected } else { p.surface },
+            if in_diff { on } else { p.surface },
             (!in_diff).then_some(p.hover),
         );
 
@@ -399,16 +345,38 @@ impl ReadingPane {
                 .id("reading-mode-toggle")
                 .test_support()
                 .flex_none()
-                .p(px(2.))
-                .gap(px(2.))
+                .mr(px(7.))
+                .p(px(1.))
                 .items_center()
-                .rounded(RADIUS)
+                .rounded(RADIUS_MD)
                 .bg(p.surface)
                 .border_1()
-                .border_color(p.border)
+                .border_color(p.edge)
                 .child(thread_btn)
                 .child(diff_btn)
                 .into_any_element(),
         )
     }
+}
+
+/// A menu item that runs `action` on the pane and shows its key. It runs once
+/// the menu has closed and given the focus back, so that a picker returns the
+/// focus there and not to the closed menu.
+fn menu_item<A: gpui_kit::Action + Clone>(
+    pane: &WeakEntity<ReadingPane>,
+    label: &'static str,
+    action: A,
+    run: fn(&mut ReadingPane, &A, &mut Window, &mut Context<ReadingPane>),
+) -> PopupMenuItem {
+    let pane = pane.clone();
+    PopupMenuItem::new(label).action(action.boxed_clone()).on_click(move |_, window, cx| {
+        let (pane, action) = (pane.clone(), action.clone());
+        // The menu asks to close after this handler: the first `defer` comes
+        // before that, the second after it.
+        window.defer(cx, move |window, cx| {
+            window.defer(cx, move |window, cx| {
+                let _ = pane.update(cx, |pane, cx| run(pane, &action, window, cx));
+            });
+        });
+    })
 }

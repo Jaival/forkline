@@ -411,7 +411,7 @@ fn leaving_a_pr_view_keeps_undo_window_and_quitting_sends_immediately(cx: &mut T
 
 #[gpui_kit::test]
 fn thread_diff_toggle_and_inline_checks_and_commits_strips(cx: &mut TestAppContext) {
-    // PR 3 starts with a passing check and 1 commit: both strips collapsed.
+    // PR 3 starts with a passing check and 1 commit: both closed.
     let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
     assert_eq!(count(cx, handle, "reading-mode-toggle"), 1);
     assert_eq!(count(cx, handle, "pr-checks-strip"), 1);
@@ -433,7 +433,7 @@ fn thread_diff_toggle_and_inline_checks_and_commits_strips(cx: &mut TestAppConte
     assert_eq!(cx.read(|cx| reading.read(cx).shown.tab), PaneTab::Conversation);
     assert_eq!(count(cx, handle, "pr-checks-strip"), 1);
 
-    // A PR with a failing check auto-expands the Checks strip.
+    // A failed check shows by name without a click.
     let dir2 = tempfile::tempdir().unwrap();
     let fail_sql = format!("{SEED} UPDATE checks SET conclusion = 'FAILURE' WHERE id = 1;");
     let (handle2, ws2) = open_seeded(cx, dir2.path(), &fail_sql);
@@ -446,7 +446,10 @@ fn thread_diff_toggle_and_inline_checks_and_commits_strips(cx: &mut TestAppConte
     let reading2 = active_pane(cx, handle2, &ws2);
     wait_for(cx, "failing PR detail", |cx| detail_id(cx, &reading2) == Some(3));
     cx.update_window(handle2, |_, window, cx| window.render_frame(cx)).unwrap();
-    assert_eq!(count(cx, handle2, "pr-checks-list"), 1, "failing check auto-expands");
+    assert_eq!(count(cx, handle2, "pr-checks-list"), 0);
+    assert_eq!(count_id(cx, handle2, ("failed-check", 0usize)), 1, "the closed row names the failed check");
+    click_now(cx, handle2, "pr-checks-strip");
+    assert_eq!(count(cx, handle2, "pr-checks-list"), 1);
 }
 
 #[gpui_kit::test]
@@ -496,17 +499,17 @@ fn a_merge_goes_out_after_a_waiting_approve(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_conversation_keeps_a_readable_width(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-    for (window_width, want) in [(2000., Some(860.)), (800., None)] {
+    for (window_width, want) in [(2000., Some(690.)), (800., None)] {
         cx.simulate_window_resize(handle, gpui_kit::size(gpui_kit::px(window_width), gpui_kit::px(700.)));
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let pane = window.find("conversation").bounds();
             let item = window.find_all("conversation-item")[0].bounds();
-            assert_eq!(item.left() - pane.left(), gpui_kit::px(24.), "left-aligned");
+            assert_eq!(item.left() - pane.left(), gpui_kit::px(SHEET_PADDING), "left-aligned");
             match want {
                 Some(want) => assert_eq!(item.size.width, gpui_kit::px(want)),
-                None => assert_eq!(item.size.width, pane.size.width - gpui_kit::px(48.)),
+                None => assert_eq!(item.size.width, pane.size.width - gpui_kit::px(2. * SHEET_PADDING)),
             }
         })
         .unwrap();
@@ -658,13 +661,12 @@ fn x_closes_then_reopens_the_item(cx: &mut TestAppContext) {
     // Applied at once; the pane reloads on `issues` and offers Reopen.
     wait_for(cx, "closed", |cx| shown_state(cx, &reading) == Some(IssueState::Closed));
     assert_eq!(issue_state(cx, 1), "closed");
-    let shown = cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.find_all("action-reopen").len()
-    });
-    assert_eq!(shown.unwrap(), 1);
-    press_now(cx, handle, "x");
+    pick_more(cx, handle, MORE_STATE);
     wait_for(cx, "open", |cx| shown_state(cx, &reading) == Some(IssueState::Open));
+    press_now(cx, handle, "x");
+    wait_for(cx, "closed again", |cx| shown_state(cx, &reading) == Some(IssueState::Closed));
+    press_now(cx, handle, "x");
+    wait_for(cx, "open again", |cx| shown_state(cx, &reading) == Some(IssueState::Open));
     assert_eq!(issue_state(cx, 1), "open");
     let states: Vec<String> =
         actions(cx).into_iter().filter(|(kind, _)| kind == "set_state").map(|(_, payload)| payload).collect();
@@ -831,9 +833,13 @@ fn the_header_copies_the_branch_and_a_check_row_opens_its_page(cx: &mut TestAppC
 }
 
 fn count_check_rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> usize {
+    count_id(cx, handle, ("check", 0usize))
+}
+
+fn count_id(cx: &mut TestAppContext, handle: AnyWindowHandle, id: (&'static str, usize)) -> usize {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.find_all(("check", 0usize)).len()
+        window.find_all(id).len()
     })
     .unwrap()
 }
@@ -852,6 +858,15 @@ fn right_click(cx: &mut TestAppContext, handle: AnyWindowHandle, row: usize) {
 /// Pick the open menu's item `ix` (separators count).
 fn pick_item(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) {
     cx.update_window(handle, |_, window, cx| window.within("popup-menu").click(ix, cx)).unwrap();
+}
+
+/// The header's "..." menu: Labels | Assignees | --- | Close or Reopen.
+const MORE_ASSIGNEES: usize = 1;
+const MORE_STATE: usize = 3;
+
+fn pick_more(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) {
+    click_now(cx, handle, "reading-more");
+    pick_item(cx, handle, ix);
 }
 
 /// Open | GitHub | link | --- | Reply | Labels | Assignees | Close | --- | Done | Snooze.
@@ -967,7 +982,7 @@ fn l_opens_the_labels_of_the_repo_and_a_click_sends_the_set(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn the_assignee_search_and_enter_pick_the_first_match(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Issue { id: 1 }, 1);
-    click_now(cx, handle, "action-assignees");
+    pick_more(cx, handle, MORE_ASSIGNEES);
     assert_eq!(picker_kind(cx, &reading), Some(pickers::PickerKind::Assignees));
     wait_for(cx, "choices", |cx| choices_loaded(cx, &reading));
     // Keys type into the search box; `l` does not act.
@@ -978,6 +993,56 @@ fn the_assignee_search_and_enter_pick_the_first_match(cx: &mut TestAppContext) {
     wait_for(cx, "assignees queued", |cx| !payloads(cx, "set_assignees").is_empty());
     assert!(payloads(cx, "set_assignees")[0].contains("[2]"), "{:?}", payloads(cx, "set_assignees"));
     wait_for(cx, "assigned", |cx| cx.read(|cx| reading.read(cx).shown.assignees.iter().any(|u| u.login == "bob")));
+}
+
+#[gpui_kit::test]
+fn escape_after_a_picker_from_the_menu_gives_the_keys_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, reading) = show(cx, handle, &ws, "101", 3);
+    pick_more(cx, handle, MORE_ASSIGNEES);
+    assert!(picker_kind(cx, &reading).is_some());
+    press_now(cx, handle, "escape");
+    assert!(picker_kind(cx, &reading).is_none());
+    press_now(cx, handle, "j");
+    cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
+}
+
+#[gpui_kit::test]
+fn the_reply_bar_keeps_its_buttons_inside_a_narrow_pane(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    let inside = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let bar = window.find("reply-bar").bounds();
+            let ids = ["action-reply", "action-merge", "action-merge-confirm", "action-merge-cancel", "action-approve"];
+            let shown: Vec<_> = ids.iter().flat_map(|id| window.find_all(*id)).map(|e| e.bounds()).collect();
+            for (ix, button) in shown.iter().enumerate() {
+                assert!(button.left() >= bar.left() && button.right() <= bar.right(), "{button:?} in {bar:?}");
+                assert!(shown[..ix].iter().all(|other| !other.intersects(button)), "{shown:?}");
+            }
+        })
+        .unwrap();
+    };
+    cx.simulate_window_resize(handle, gpui_kit::size(gpui_kit::px(680.), gpui_kit::px(700.)));
+    cx.run_until_parked();
+    inside(cx);
+    reading.update(cx, |pane, cx| pane.pick_merge(MergeMethod::Squash, cx));
+    inside(cx);
+}
+
+#[gpui_kit::test]
+fn a_reply_shows_only_the_action_that_waits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    press_now(cx, handle, "r");
+    assert_eq!(count(cx, handle, "action-approve") + count(cx, handle, "action-merge"), 0);
+    reading.update(cx, |pane, cx| pane.pick_merge(MergeMethod::Squash, cx));
+    assert_eq!(count(cx, handle, "action-merge-confirm"), 1);
+    assert_eq!(count(cx, handle, "action-approve"), 0);
 }
 
 #[gpui_kit::test]
@@ -1131,19 +1196,21 @@ fn an_item_opens_at_the_new_since_divider_until_it_is_reopened(cx: &mut TestAppC
     let reading = active_pane(cx, handle, &ws);
     wait_for(cx, "detail", |cx| detail_id(cx, &reading) == Some(3));
 
-    // desc, my 32 comments, the divider, bob's comment.
-    assert_eq!(cx.read(|cx| reading.read(cx).shown.conversation.divider()), Some(33));
+    // Commits, checks, desc, my 32 comments, the divider, bob's comment.
+    assert_eq!(cx.read(|cx| reading.read(cx).shown.conversation.divider()), Some(35));
     // Scrolled to the divider; the end of the list stops it a little short.
     let top = cx.read(|cx| reading.read(cx).shown.conversation.top_entry());
-    assert!((20..=33).contains(&top), "top entry {top}");
+    assert!((20..=35).contains(&top), "top entry {top}");
     assert_eq!(count(cx, handle, "new-since"), 1);
+    // The commits are at the top; showing them scrolls there.
+    reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Commits, cx));
     assert_eq!(count(cx, handle, "new-Commits"), 1);
     assert_eq!(count(cx, handle, "new-Checks"), 0);
 
     // Opening it marks it viewed; the reload keeps the divider.
     wait_for(cx, "last_viewed_at", |cx| viewed(cx, 3).is_some_and(|at| at > 5));
     cx.run_until_parked();
-    assert_eq!(cx.read(|cx| reading.read(cx).shown.conversation.divider()), Some(33));
+    assert_eq!(cx.read(|cx| reading.read(cx).shown.conversation.divider()), Some(35));
 
     // Shown again later: nothing is new.
     reading.update(cx, |r, cx| {
