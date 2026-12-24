@@ -331,10 +331,6 @@ impl ReadingPane {
                 this.shown.missing = detail.is_none();
                 if let Some(detail) = &detail {
                     this.shown.conversation.set(detail, this.shown.seen.as_ref().unwrap_or(&Seen::default()), cx);
-                    if let (Some(files), Some(pr)) = (&this.shown.files, detail.pr()) {
-                        let checks = pr.checks.clone();
-                        files.update(cx, |files, cx| files.set_checks(checks, cx));
-                    }
                     if detail.row().unread {
                         this.mark_viewed(id, is_pr, cx);
                     }
@@ -382,8 +378,8 @@ impl ReadingPane {
                 if self.shown.files.is_none()
                     && let Some(pr) = self.shown.detail.as_ref().and_then(Detail::pr)
                 {
-                    let (id, checks) = (pr.row.id, pr.checks.clone());
-                    self.shown.files = Some(cx.new(|cx| FilesTab::new(self.store.clone(), id, checks, cx)));
+                    let id = pr.row.id;
+                    self.shown.files = Some(cx.new(|cx| FilesTab::new(self.store.clone(), id, cx)));
                 }
             }
             PaneTab::Conversation => {}

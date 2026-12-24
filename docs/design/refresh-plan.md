@@ -416,6 +416,36 @@ with the same list element as the inbox. B7.
 **Verify:** files tests; `diff_scroll_fps` on the 10,000-line diff stays at
 120 or more (one bench run).
 
+**As built (2026-12-24):** in two pull requests, the file list and the comments.
+
+- No folder rows in the file list: the folder stands beside each name, and the
+  files keep the order of the patch, so a folder's files are together. With
+  one row height the list can draw only the rows in view.
+- While the file list stands in for the queue, `j` / `k` and the arrow keys
+  step through the files.
+- Under 1000 px a button in the action bar opens the list over the diff. A
+  click on a file, on the diff or Esc closes it. An item's own tab has the
+  list beside the diff, with "Thread" as the way back.
+- The toolbar over the diff is gone. Viewed is in the header of each file, the
+  split button is in the action bar, and Comment is there only while lines are
+  selected.
+- A thread also folds to one row when the patch does not have its line. A
+  thread on a file that is not in the patch is above the diff, with failed
+  changes and "More threads on GitHub."
+- The checks are in the thread only.
+- The bar to undo "Done all" belongs to the queue, so it is out of sight
+  while the diff is open. Its time still runs.
+- `composer` is shared by the reply bar, the reply to a thread and the box of
+  a new comment.
+- What the kit's `Diff` does not let us change (no change in `vendor/`): the
+  thin line above and below a comment; the line under a file header; no gap
+  after a file and no space under the last one; its own notice at a binary or
+  empty file. Its rows are as wide as the longest line, so headers and cards
+  are limited to the pane, and in split view the right half of a long diff
+  (with the comments in it) has to be scrolled to. The branch of a comment
+  starts at a fixed place, because the width of the line numbers is private.
+- Bench: not run yet. The laptop was on battery, and the bench needs AC power.
+
 ### 6. Repository page and empty panes
 
 Files: `views/repo.rs`, `views/mod.rs` (`empty_state`).

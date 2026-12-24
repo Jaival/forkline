@@ -38,15 +38,25 @@ pub(super) enum Group {
     Checks,
 }
 
-enum Body {
+pub(super) enum Body {
     Markdown(SharedString),
     Html(SharedString),
 }
 
 impl Body {
-    fn new(md: Option<&String>, html: Option<&String>) -> Option<Self> {
+    pub(super) fn new(md: Option<&String>, html: Option<&String>) -> Option<Self> {
         let present = |s: Option<&String>| s.filter(|s| !s.trim().is_empty()).map(|s| SharedString::from(s.clone()));
         present(md).map(Self::Markdown).or_else(|| present(html).map(Self::Html))
+    }
+
+    /// `key`: its id in the window.
+    pub(super) fn view(&self, key: impl Into<SharedString>, p: &Palette) -> TextView {
+        let key: SharedString = key.into();
+        match self {
+            Self::Markdown(text) => TextView::markdown(key, text.clone()),
+            Self::Html(text) => TextView::html(key, text.clone()),
+        }
+        .style(body_style(p))
     }
 }
 
@@ -411,12 +421,7 @@ fn comment(entry: &Entry, when: Option<String>, p: &Palette) -> Div {
         _ => None,
     };
     let body = match &entry.body {
-        Some(Body::Markdown(text)) => {
-            Some(TextView::markdown(entry.key.clone(), text.clone()).style(body_style(p)).selectable(true).into_any_element())
-        }
-        Some(Body::Html(text)) => {
-            Some(TextView::html(entry.key.clone(), text.clone()).style(body_style(p)).selectable(true).into_any_element())
-        }
+        Some(body) => Some(body.view(entry.key.clone(), p).selectable(true).into_any_element()),
         None if entry.kind == Kind::Description => {
             Some(div().text_color(p.text_muted).child("No description.").into_any_element())
         }
@@ -435,19 +440,21 @@ fn comment(entry: &Entry, when: Option<String>, p: &Palette) -> Div {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    h_flex()
-                        .min_h(px(AVATAR))
-                        .gap(px(7.))
-                        .items_center()
-                        .text_secondary()
-                        .text_color(p.text_muted)
-                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child(entry.author.clone()))
-                        .children(verb)
-                        .children(when),
-                )
+                .child(byline(&entry.author, verb, when, p).min_h(px(AVATAR)))
                 .children(body.map(|body| div().text_color(p.text_body).child(body))),
         )
+}
+
+/// Who wrote it, what they did, and when.
+pub(super) fn byline(author: &str, verb: Option<Div>, when: Option<String>, p: &Palette) -> Div {
+    h_flex()
+        .gap(px(7.))
+        .items_center()
+        .text_secondary()
+        .text_color(p.text_muted)
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child(author.to_owned()))
+        .children(verb)
+        .children(when)
 }
 
 #[cfg(test)]

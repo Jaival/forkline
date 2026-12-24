@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -167,6 +167,22 @@ pub fn branch_end(stem: f32, end: f32, middle: Rems, color: Hsla) -> [Div; 2] {
 /// A small label: a count, "drafts", "bot". The caller sets its colours.
 pub fn pill(text: impl Into<SharedString>) -> Div {
     div().flex_none().px(px(5.)).rounded(RADIUS_SM).text_label().child(text.into())
+}
+
+/// The text being written, and under it a hint and what to do with it. Add the
+/// handler of `CancelReply`.
+pub fn composer(state: &Entity<TextareaState>, hint: impl Into<SharedString>, buttons: impl IntoElement, p: &Palette) -> Div {
+    v_flex().key_context("Reply").gap(px(6.)).child(Textarea::new(state).appearance(false).bordered(false)).child(
+        h_flex()
+            // In line with the text above.
+            .pl(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .text_small()
+            .text_color(p.text_muted)
+            .child(div().flex_1().min_w_0().truncate().child(hint.into()))
+            .child(buttons),
+    )
 }
 
 /// The field that filters or searches a list. `fill` sets it apart from what

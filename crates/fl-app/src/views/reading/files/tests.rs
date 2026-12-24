@@ -4,7 +4,7 @@ use std::process::Command;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, Focusable as _, SharedString, TestAppContext, px, size};
 
-use super::{FilesTab, Load};
+use super::{DiffFile, FilesTab, Load};
 use crate::test_support::{click_now, press_now, write};
 use crate::view_ref::ViewRef;
 use crate::views::reading::tests::{SEED, active_pane, is_pr_detail, panes, read_db, select, wait_for};
@@ -263,17 +263,81 @@ fn resolve_then_unresolve_a_thread(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
     click_now(cx, handle, ("thread-resolve", 0usize));
-    // Applied at once; the rail reloads on `pr`.
+    // Applied at once; the threads reload on `pr`.
     wait_for(cx, "resolved", |cx| thread(cx, &tab).0);
     let resolve: Vec<String> =
         kinds(cx).into_iter().filter(|(k, _)| k == "resolve_thread").map(|(_, p)| p).collect();
     assert!(resolve.last().is_some_and(|p| p.contains("true")), "{resolve:?}");
+    // It folds to a row, which opens it again.
+    assert_eq!(count(cx, handle, ("thread-resolve", 0usize)), 0);
+    click_now(cx, handle, ("files-thread", 0usize));
     click_now(cx, handle, ("thread-resolve", 0usize));
     wait_for(cx, "open again", |cx| !thread(cx, &tab).0);
     let pending: i64 = read_db(cx, |c| {
         c.query_row("SELECT COUNT(*) FROM pending_fields WHERE table_name = 'review_threads'", [], |r| r.get(0))
     });
     assert_eq!(pending, 1, "the unresolve supersedes the resolve");
+}
+
+/// Add thread 2 with one comment, on `line` (SQL) of `path`.
+fn add_thread(cx: &mut TestAppContext, tab: &Entity<FilesTab>, path: &str, line: &str) {
+    let sql = format!(
+        "INSERT INTO review_threads(id,node_id,pr_id,path,side,line,is_resolved,is_outdated) VALUES (2,'T2',3,'{path}','RIGHT',{line},0,{line} IS NULL);
+         INSERT INTO review_comments(id,thread_id,author_id,body_md,created_at) VALUES (2,2,2,'old',1);"
+    );
+    write(cx, &sql, fl_types::Scope::PR);
+    wait_for(cx, "second thread", |cx| cx.read(|cx| tab.read(cx).threads.len() == 2));
+}
+
+/// How often the thread at `ix` is on show as a card, and as a row.
+fn drawn(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) -> (usize, usize) {
+    (count(cx, handle, ("thread-resolve", ix)), count(cx, handle, ("files-thread", ix)))
+}
+
+#[gpui_kit::test]
+fn an_open_thread_is_a_card_and_an_outdated_one_a_row_until_a_click(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    add_thread(cx, &tab, "b.txt", "NULL");
+    assert_eq!(drawn(cx, handle, 0), (1, 0));
+    assert_eq!(drawn(cx, handle, 1), (0, 1));
+    click_now(cx, handle, ("files-thread", 1usize));
+    assert_eq!(drawn(cx, handle, 1), (1, 1));
+    click_now(cx, handle, ("files-thread", 1usize));
+    assert_eq!(drawn(cx, handle, 1), (0, 1));
+    // The comment count of the file opens it.
+    click_now(cx, handle, ("files-comments", 1usize));
+    assert_eq!(drawn(cx, handle, 1), (1, 1));
+}
+
+/// The patch does not have the line, or not even the file: the thread is
+/// under the header of the file, or over the diff.
+#[gpui_kit::test]
+fn a_thread_without_a_place_in_the_patch_is_still_on_show(cx: &mut TestAppContext) {
+    for path in ["b.txt", "gone.txt"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = start(cx, dir.path());
+        let (_, tab) = open_files(cx, handle, &ws);
+        add_thread(cx, &tab, path, "99");
+        assert_eq!(drawn(cx, handle, 1), (0, 1), "{path}");
+        click_now(cx, handle, ("files-thread", 1usize));
+        assert_eq!(drawn(cx, handle, 1), (1, 1), "{path}");
+        click_now(cx, handle, ("thread-reply", 1usize));
+        cx.update_window(handle, |_, window, cx| window.input("ok", cx)).unwrap();
+        press_now(cx, handle, "ctrl-enter");
+        wait_for(cx, "reply shown", |cx| cx.read(|cx| tab.read(cx).threads[1].comments.len() == 2));
+    }
+}
+
+#[test]
+fn the_lines_on_show_are_those_of_the_hunks() {
+    let patch = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,3 @@ fn x\n one\n+@@ -90 +90 @@\n two\n@@ -9 +10,2 @@\n-x\n+y\n+z\n\
+                 diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+one\n";
+    let files = DiffFile::parse(patch).unwrap();
+    let shown = super::shown_lines(patch, &files);
+    assert_eq!(shown["a"], [vec![1..3, 9..10], vec![1..4, 10..12]]);
+    assert_eq!(shown["n"].concat(), [0..0, 1..2]);
 }
 
 #[gpui_kit::test]
@@ -383,7 +447,7 @@ fn drafts_go_with_the_next_review(cx: &mut TestAppContext) {
     assert!(review.contains("COMMENT") && review.contains("b.txt") && review.contains("nit: v]"), "payload: {review}");
     assert!(kinds(cx).iter().all(|(k, _)| k != "comment"));
     assert!(drafts(cx, &tab).is_empty());
-    // Applied at once: the draft is a thread in the rail now.
+    // Applied at once: the draft is a thread now.
     wait_for(cx, "new thread", |cx| cx.read(|cx| tab.read(cx).threads.iter().any(|t| t.path == "b.txt")));
     cx.read(|cx| assert!(reading.read(cx).shown.reply.is_none()));
 }
@@ -799,13 +863,7 @@ fn the_comment_count_goes_to_the_file_of_an_outdated_comment(cx: &mut TestAppCon
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
-    write(
-        cx,
-        "INSERT INTO review_threads(id,node_id,pr_id,path,side,line,is_resolved,is_outdated) VALUES (2,'T2',3,'b.txt','RIGHT',NULL,0,1);
-         INSERT INTO review_comments(id,thread_id,author_id,body_md,created_at) VALUES (2,2,2,'old',1);",
-        fl_types::Scope::PR,
-    );
-    wait_for(cx, "second thread", |cx| cx.read(|cx| tab.read(cx).threads.len() == 2));
+    add_thread(cx, &tab, "b.txt", "NULL");
     click_now(cx, handle, ("files-comments", 1usize));
     assert_eq!(current(cx, &tab), Some(1));
 }

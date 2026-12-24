@@ -1,53 +1,54 @@
 //! The diff of a pull request: every file in one virtualized list
-//! (gpui-component `Diff`), with review threads and checks in a right rail.
-//! The file list (`list`) is drawn by the view around the diff: in the place of
-//! the queue, beside the diff in an item's own tab, or over it in a narrow window.
+//! (gpui-component `Diff`), with the review threads and drafts under their
+//! lines. The file list (`list`) is drawn by the view around the diff: in the
+//! place of the queue, beside the diff in an item's own tab, or over it in a
+//! narrow window.
 //!
 //! Keys (bound in `views::init`, handled by the reading pane): `]` / `[` next
 //! and previous file, `v` toggles Viewed on the current file. A viewed file is
 //! collapsed to its header; Viewed is local (`pr_viewed_files`) and resets
 //! when the head commit changes.
 //!
-//! Rail cards reply to a thread (`ReplyThread`) and resolve / unresolve it
-//! (`ResolveThread`) through the optimistic action queue. A `pr` change
-//! reloads the threads and keeps the card order.
+//! Threads (`cards`) get replies (`ReplyThread`) and are resolved or opened
+//! again (`ResolveThread`) through the optimistic action queue. A `pr` change
+//! reloads them.
 //!
 //! Inline comments: click or drag line numbers to select lines; the add
-//! button at the end of the selection (or Comment in the header) opens a box under
-//! the last line. The add button shows only while lines are selected: with
-//! a handler set the `Diff` builds one per visible line every frame, which
-//! halves the scroll rate. "Add to
-//! review" keeps the comment as a draft for the PR (`crate::drafts`, memory
-//! only, kept across item switches); the `R` composer sends the drafts with
-//! the review (`SubmitReview.comments`).
+//! button at the end of the selection (or Comment in the header) opens a box
+//! under the last line. The add button shows only while lines are selected:
+//! with a handler set the `Diff` builds one per visible line every frame, which
+//! halves the scroll rate. "Add to review" keeps the comment as a draft for
+//! the PR (`crate::drafts`, memory only, kept across item switches); the `R`
+//! composer sends the drafts with the review (`SubmitReview.comments`).
 
+mod cards;
 mod comments;
 mod headers;
 mod list;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use fl_db::queries::pr;
-use fl_types::{Action, IssueId, PageReq, PrCheck, ReviewThread, Scope};
+use fl_types::{Action, IssueId, Page, PageReq, ReviewThread, Scope};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffState,
 };
-use gpui_kit::component::h_flex;
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScrollStrategy,
     SharedString, Styled as _, Subscription, UniformListScrollHandle, Window, div,
 };
 
-use self::comments::annotation_element;
 use self::headers::file_header;
 use crate::views::{Load, empty_state};
 use crate::bench;
 use crate::store::{self, Store};
 
-/// Review threads read per PR; the rail says when there are more.
+/// Review threads read per PR; the strip over the diff says when there are more.
 const THREAD_LIMIT: u32 = 100;
 
 pub struct FilesTab {
@@ -57,11 +58,15 @@ pub struct FilesTab {
     /// Parsed files in patch order; the file list and the diff share it.
     pub(super) files: Vec<DiffFile>,
     pub(super) viewed: Rc<HashSet<SharedString>>,
+    /// The lines the diff shows of each file, by path.
+    lines: HashMap<SharedString, ShownLines>,
+    /// By file and line.
     threads: Vec<ReviewThread>,
+    /// Threads that fold, and are open now.
+    unfolded: HashSet<i64>,
     more_threads: bool,
     /// Bumped per thread reload; a read that finishes after a newer one started is dropped.
     threads_generation: u32,
-    checks: Vec<PrCheck>,
     /// Index in `files` of the file `]`, `[` and `v` act on.
     pub(super) current: Option<usize>,
     pub(super) diff: Option<Entity<DiffState>>,
@@ -73,7 +78,7 @@ pub struct FilesTab {
     /// The open inline comment box: its range and text.
     pub(super) composer: Option<(DiffLineRange, Entity<TextareaState>)>,
     _composer_subscription: Option<Subscription>,
-    /// The last thread or Viewed error, shown in the rail.
+    /// The last thread or Viewed error, shown over the diff.
     pub(super) notice: Option<SharedString>,
     _store: Subscription,
     /// Line selection changes of the diff (they show the add button).
@@ -86,13 +91,41 @@ pub struct FilesTab {
 
 struct Loaded {
     files: Vec<DiffFile>,
+    lines: HashMap<SharedString, ShownLines>,
     viewed: Vec<String>,
-    threads: Vec<ReviewThread>,
-    more_threads: bool,
+    threads: Page<ReviewThread>,
+}
+
+/// The lines in a file's hunks: of the old text, and of the new.
+type ShownLines = [Vec<Range<u32>>; 2];
+
+/// The kit's `DiffFile` keeps its hunks to itself, so this reads them from
+/// the patch. `files`: parsed from it.
+fn shown_lines(patch: &str, files: &[DiffFile]) -> HashMap<SharedString, ShownLines> {
+    let mut shown: Vec<ShownLines> = Vec::new();
+    // A line of a file starts with a space, `+`, `-` or `\`.
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            shown.push(ShownLines::default());
+        } else if let (Some(ranges), Some(file)) = (line.strip_prefix("@@ -"), shown.last_mut()) {
+            for (side, text) in file.iter_mut().zip(ranges.split(' ')) {
+                side.extend(hunk_range(text));
+            }
+        }
+    }
+    debug_assert_eq!(shown.len(), files.len());
+    files.iter().map(|f| f.path().clone()).zip(shown).collect()
+}
+
+/// `+7,3`: lines 7 to 9. Without a count it is one line.
+fn hunk_range(text: &str) -> Option<Range<u32>> {
+    let (start, count) = text.trim_start_matches('+').split_once(',').unwrap_or((text.trim_start_matches('+'), "1"));
+    let start = start.parse::<u32>().ok()?;
+    Some(start..start + count.parse::<u32>().ok()?)
 }
 
 impl FilesTab {
-    pub fn new(store: Entity<Store>, pr_id: IssueId, checks: Vec<PrCheck>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, pr_id: IssueId, cx: &mut Context<Self>) -> Self {
         let subscription = store::on_change(cx, &store, Scope::PR, |this: &mut Self, cx| {
             if matches!(this.load, Load::Ready(())) {
                 this.reload_threads(cx);
@@ -106,10 +139,11 @@ impl FilesTab {
             load: Load::Loading,
             files: Vec::new(),
             viewed: Rc::default(),
+            lines: HashMap::new(),
             threads: Vec::new(),
+            unfolded: HashSet::new(),
             more_threads: false,
             threads_generation: 0,
-            checks,
             current: None,
             diff: None,
             reply: None,
@@ -139,10 +173,13 @@ impl FilesTab {
         cx.spawn(async move |this, cx| {
             let loaded = async {
                 let (_, patch) = patch.await?;
-                let parse = cx.background_spawn(async move { DiffFile::parse(&patch).map_err(|e| e.to_string()) });
-                let files = parse.await?;
+                let parse = cx.background_spawn(async move {
+                    let files = DiffFile::parse(&patch).map_err(|e| e.to_string())?;
+                    Ok::<_, String>((shown_lines(&patch, &files), files))
+                });
+                let (lines, files) = parse.await?;
                 let (viewed, threads) = local.await.map_err(|e| e.to_string())?;
-                Ok::<_, String>(Loaded { files, viewed, more_threads: threads.next.is_some(), threads: threads.items })
+                Ok::<_, String>(Loaded { files, lines, viewed, threads })
             }
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -175,10 +212,8 @@ impl FilesTab {
         let todo = files.iter().position(|f| !viewed.contains(f.path()));
         self.files = files;
         self.viewed = Rc::new(viewed);
-        self.threads = loaded.threads;
-        // Open threads first; then by path and line.
-        self.threads.sort_by_key(|t| (t.is_resolved, t.path.clone(), t.line));
-        self.more_threads = loaded.more_threads;
+        self.lines = loaded.lines;
+        self.set_threads(loaded.threads);
         self.diff = Some(diff);
         self.load = Load::Ready(());
         match todo {
@@ -188,8 +223,14 @@ impl FilesTab {
         }
     }
 
-    /// Read the threads again (after a reply or resolve, or a sync). Cards
-    /// keep their place; new threads go last.
+    fn set_threads(&mut self, page: Page<ReviewThread>) {
+        self.more_threads = page.next.is_some();
+        self.threads = page.items;
+        // A thread that GitHub has not confirmed (its id is negative) is the newest.
+        self.threads.sort_by_key(|t| (t.path.clone(), t.line, t.id < 0));
+    }
+
+    /// Read the threads again (after a reply or resolve, or a sync).
     fn reload_threads(&mut self, cx: &mut Context<Self>) {
         self.threads_generation += 1;
         let generation = self.threads_generation;
@@ -203,20 +244,14 @@ impl FilesTab {
                 if this.threads_generation != generation {
                     return;
                 }
-                let old: Vec<i64> = this.threads.iter().map(|t| t.id).collect();
-                let mut threads = page.items;
-                threads.sort_by_key(|t| {
-                    (old.iter().position(|id| *id == t.id).unwrap_or(usize::MAX), t.is_resolved, t.path.clone(), t.line)
-                });
-                this.threads = threads;
-                this.more_threads = page.next.is_some();
+                this.set_threads(page);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Queue `action`; a rejected action shows its error in the rail.
+    /// Queue `action`; a rejected action shows its error over the diff.
     fn enqueue(&mut self, action: Action, cx: &mut Context<Self>) {
         self.notice = None;
         let store = self.store.read(cx);
@@ -230,11 +265,6 @@ impl FilesTab {
             });
         })
         .detach();
-    }
-
-    pub fn set_checks(&mut self, checks: Vec<PrCheck>, cx: &mut Context<Self>) {
-        self.checks = checks;
-        cx.notify();
     }
 
     /// Changed files once the patch is read.
@@ -352,9 +382,8 @@ impl Render for FilesTab {
         let this = cx.entity().downgrade();
         let annotate = {
             let this = this.clone();
-            move |annotation: &DiffAnnotation, _: &mut Window, cx: &mut App| -> AnyElement {
-                let Some(tab) = this.upgrade() else { return div().into_any_element() };
-                annotation_element(&tab, annotation, cx)
+            move |annotation: &DiffAnnotation, window: &mut Window, cx: &mut App| -> AnyElement {
+                this.update(cx, |this, cx| this.annotation(annotation, window, cx)).unwrap_or_else(|_| div().into_any_element())
             }
         };
         let header = {
@@ -380,10 +409,10 @@ impl Render for FilesTab {
             .annotations(self.annotations(cx))
             .render_annotation(annotate)
             .when(selecting, |d| d.on_add_annotation(add));
-        h_flex()
+        v_flex()
             .size_full()
-            .child(div().flex_1().min_w_0().h_full().child(body))
-            .child(self.rail(cx))
+            .children(self.strip(cx))
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 }
