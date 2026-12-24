@@ -510,36 +510,40 @@ fn heading(text: impl Into<SharedString>, ui: &Palette) -> gpui_kit::Div {
     div().text_label().font_weight(FontWeight::SEMIBOLD).text_color(ui.text_muted).child(text.into())
 }
 
-impl Render for Appearance {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = *cx.palette();
-        let rem = window.rem_size();
+impl Appearance {
+    /// The Colours tab: the mode, the edited mode's themes and the accent.
+    fn colours_tab(&self, rem: Pixels, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let dark = self.editing_dark;
-        let accent = self.choices.accent;
-        let accent_picked = self.choices.pick(dark) == Pick::Accent;
-
         let mode = self.choices.mode;
         let mode_row = h_flex()
             .p(px(3.))
             .gap(px(2.))
             .rounded(RADIUS)
             .bg(ui.surface)
-            .child(segment("appearance-mode-system", "System", mode.is_none(), &ui, cx.listener(|this, _, w, cx| this.set_mode(None, w, cx))))
+            .child(segment("appearance-mode-system", "System", mode.is_none(), ui, cx.listener(|this, _, w, cx| this.set_mode(None, w, cx))))
             .child(
-                segment("appearance-mode-light", "Light", mode == Some(ThemeMode::Light), &ui, cx.listener(|this, _, w, cx| this.set_mode(Some(ThemeMode::Light), w, cx))),
+                segment("appearance-mode-light", "Light", mode == Some(ThemeMode::Light), ui, cx.listener(|this, _, w, cx| this.set_mode(Some(ThemeMode::Light), w, cx))),
             )
             .child(
-                segment("appearance-mode-dark", "Dark", mode == Some(ThemeMode::Dark), &ui, cx.listener(|this, _, w, cx| this.set_mode(Some(ThemeMode::Dark), w, cx))),
+                segment("appearance-mode-dark", "Dark", mode == Some(ThemeMode::Dark), ui, cx.listener(|this, _, w, cx| this.set_mode(Some(ThemeMode::Dark), w, cx))),
             );
         let edit_row = h_flex()
             .p(px(3.))
             .gap(px(2.))
             .rounded(RADIUS)
             .bg(ui.surface)
-            .child(segment("appearance-edit-dark", "Dark mode", dark, &ui, cx.listener(|this, _, w, cx| this.edit_mode(true, w, cx))))
-            .child(segment("appearance-edit-light", "Light mode", !dark, &ui, cx.listener(|this, _, w, cx| this.edit_mode(false, w, cx))));
+            .child(segment("appearance-edit-dark", "Dark mode", dark, ui, cx.listener(|this, _, w, cx| this.edit_mode(true, w, cx))))
+            .child(segment("appearance-edit-light", "Light mode", !dark, ui, cx.listener(|this, _, w, cx| this.edit_mode(false, w, cx))));
+        v_flex()
+            .gap(px(16.))
+            .child(v_flex().gap(px(6.)).child(heading("Mode", ui)).child(mode_row))
+            .child(v_flex().gap(px(6.)).child(heading("Colours for", ui)).child(edit_row).child(self.card_grid(ui, cx)))
+            .child(self.accent_section(rem, ui, cx))
+    }
 
-        // This mode's themes, then the accent, four to a row.
+    /// The edited mode's themes, then the accent, four to a row.
+    fn card_grid(&self, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let dark = self.editing_dark;
         let mut cards: Vec<AnyElement> = THEMES
             .into_iter()
             .filter(|p| p.dark == dark)
@@ -547,7 +551,7 @@ impl Render for Appearance {
             .map(|(ix, p)| self.card(ix, *p, Pick::Theme(p.name), cx))
             .collect();
         let accent_ix = cards.len();
-        cards.push(self.card(accent_ix, theme::derive(accent, dark), Pick::Accent, cx));
+        cards.push(self.card(accent_ix, theme::derive(self.choices.accent, dark), Pick::Accent, cx));
         while !cards.len().is_multiple_of(4) {
             cards.push(div().flex_1().min_w_0().p(px(3.)).border_2().border_color(ui.border.opacity(0.)).into_any_element());
         }
@@ -560,7 +564,13 @@ impl Render for Appearance {
             }
             grid = grid.child(h_flex().gap(px(6.)).children(row));
         }
+        grid
+    }
 
+    /// The custom accent: the presets, the hue slider and the two switches.
+    fn accent_section(&self, rem: Pixels, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let accent = self.choices.accent;
+        let accent_picked = self.choices.pick(self.editing_dark) == Pick::Accent;
         let swatches = h_flex().gap(px(6.)).children(PRESETS.iter().enumerate().map(|(ix, (name, hue))| {
             let on = accent_picked && accent.hue == *hue;
             let hue = *hue;
@@ -582,18 +592,9 @@ impl Render for Appearance {
                 }))
         }));
 
-        let edited = *self.choices.palette(dark);
-        let ratio = |a: Hsla| format!("{:.1}:1", contrast(a, edited.bg));
-        let readout = format!(
-            "Text {} · muted text {} · accent {}",
-            ratio(edited.text),
-            ratio(edited.text_muted),
-            ratio(edited.accent_text)
-        );
-
-        let accent_section = v_flex()
+        v_flex()
             .gap(px(10.))
-            .child(heading("Custom accent", &ui))
+            .child(heading("Custom accent", ui))
             .child(swatches)
             .child(
                 v_flex()
@@ -630,38 +631,31 @@ impl Render for Appearance {
                                 this.edit_accent(Accent { tint: *on, ..this.choices.accent }, w, cx)
                             })),
                     ),
-            );
+            )
+    }
 
-        let tab = self.tab;
-        let tabs = h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(RADIUS)
-            .bg(ui.surface)
-            .child(segment("appearance-tab-colours", "Colours", tab == Tab::Colours, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Colours, cx))))
-            .child(segment("appearance-tab-fonts", "Fonts", tab == Tab::Fonts, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Fonts, cx))))
-            .child(segment("appearance-tab-icons", "Icons", tab == Tab::Icons, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Icons, cx))));
-
+    /// The Fonts tab: the text size, both fonts, and the sample or licences.
+    fn fonts_tab(&self, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let f = self.fonts;
         let size_row = h_flex().p(px(3.)).gap(px(2.)).rounded(RADIUS).bg(ui.surface).children(SIZES.into_iter().zip(SIZE_BUTTONS).map(
             |(size, (id, label))| {
-                segment(id, label, f.size == size, &ui, cx.listener(move |this, _, w, cx| this.edit_fonts(|fonts| fonts.size = size, w, cx)))
+                segment(id, label, f.size == size, ui, cx.listener(move |this, _, w, cx| this.edit_fonts(|fonts| fonts.size = size, w, cx)))
             },
         ));
-        let fonts_tab = v_flex()
+        v_flex()
             .gap(px(16.))
-            .child(v_flex().gap(px(6.)).child(heading("Text size (Ctrl+= / Ctrl+-)", &ui)).child(size_row))
+            .child(v_flex().gap(px(6.)).child(heading("Text size (Ctrl+= / Ctrl+-)", ui)).child(size_row))
             .child(
                 v_flex()
                     .gap(px(6.))
-                    .child(heading("Interface font", &ui))
-                    .child(font_grid("appearance-ui-font", &UI_FONTS, f.ui, &ui, cx, |fonts, font| fonts.ui = font)),
+                    .child(heading("Interface font", ui))
+                    .child(font_grid("appearance-ui-font", &UI_FONTS, f.ui, ui, cx, |fonts, font| fonts.ui = font)),
             )
             .child(
                 v_flex()
                     .gap(px(6.))
-                    .child(heading("Code font", &ui))
-                    .child(font_grid("appearance-code-font", &CODE_FONTS, f.mono, &ui, cx, |fonts, font| fonts.mono = font)),
+                    .child(heading("Code font", ui))
+                    .child(font_grid("appearance-code-font", &CODE_FONTS, f.mono, ui, cx, |fonts, font| fonts.mono = font)),
             )
             .when(f.can_mask(), |d| {
                 d.child(
@@ -674,7 +668,7 @@ impl Render for Appearance {
             .child(
                 v_flex()
                     .gap(px(6.))
-                    .child(heading(if self.licences { "Licences" } else { "Sample" }, &ui))
+                    .child(heading(if self.licences { "Licences" } else { "Sample" }, ui))
                     .map(|d| {
                         if self.licences {
                             let text = format!("{}\n\n{}", f.ui.licence, f.code().licence);
@@ -694,16 +688,88 @@ impl Render for Appearance {
                                     .child(text),
                             )
                         } else {
-                            d.child(sample(&f, &ui))
+                            d.child(sample(&f, ui))
                         }
                     }),
-            );
+            )
+    }
 
-        let footer_note = match tab {
-            Tab::Colours => readout,
+    /// The Icons tab: a card per list style.
+    fn icons_tab(&self, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let on = self.icons;
+        h_flex()
+            .gap(px(6.))
+            .items_start()
+            .child(icons_card("appearance-icons-branch", ListIcons::Branch, on == ListIcons::Branch, ui, cx))
+            .child(icons_card("appearance-icons-graph", ListIcons::Graph, on == ListIcons::Graph, ui, cx))
+    }
+
+    /// The measured contrast of the edited mode's palette.
+    fn readout(&self) -> String {
+        let edited = *self.choices.palette(self.editing_dark);
+        let ratio = |a: Hsla| format!("{:.1}:1", contrast(a, edited.bg));
+        format!(
+            "Text {} · muted text {} · accent {}",
+            ratio(edited.text),
+            ratio(edited.text_muted),
+            ratio(edited.accent_text)
+        )
+    }
+
+    /// The bottom row: a note for the open tab, then the buttons.
+    fn bottom_row(&self, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let tab = self.tab;
+        let note = match tab {
+            Tab::Colours => self.readout(),
             Tab::Fonts => "All fonts: SIL Open Font License 1.1".to_owned(),
             Tab::Icons => String::new(),
         };
+        h_flex()
+            .gap(px(8.))
+            .items_center()
+            .child(div().id("appearance-contrast").flex_1().text_color(ui.text_muted).child(note))
+            .when(tab == Tab::Fonts, |d| {
+                d.child(
+                    Button::new("appearance-licences-toggle")
+                        .small()
+                        .ghost()
+                        .label(if self.licences { "Sample" } else { "Licences" })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.licences = !this.licences;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                Button::new("appearance-cancel")
+                    .small()
+                    .ghost()
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _, w, cx| this.cancel(&CancelAppearance, w, cx))),
+            )
+            .child(
+                Button::new("appearance-done")
+                    .small()
+                    .primary()
+                    .label("Done")
+                    .on_click(cx.listener(|this, _, w, cx| this.done(w, cx))),
+            )
+    }
+}
+
+impl Render for Appearance {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = *cx.palette();
+        let rem = window.rem_size();
+        let tab = self.tab;
+        let tabs = h_flex()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(RADIUS)
+            .bg(ui.surface)
+            .child(segment("appearance-tab-colours", "Colours", tab == Tab::Colours, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Colours, cx))))
+            .child(segment("appearance-tab-fonts", "Fonts", tab == Tab::Fonts, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Fonts, cx))))
+            .child(segment("appearance-tab-icons", "Icons", tab == Tab::Icons, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Icons, cx))));
 
         v_flex()
             .id("appearance")
@@ -737,54 +803,12 @@ impl Render for Appearance {
                     .min_h_0()
                     .overflow_y_scroll()
                     .gap(px(16.))
-                    .when(tab == Tab::Colours, |d| {
-                        d.child(v_flex().gap(px(6.)).child(heading("Mode", &ui)).child(mode_row))
-                            .child(v_flex().gap(px(6.)).child(heading("Colours for", &ui)).child(edit_row).child(grid))
-                            .child(accent_section)
-                    })
-                    .when(tab == Tab::Fonts, |d| d.child(fonts_tab))
-                    .when(tab == Tab::Icons, |d| {
-                        let on = self.icons;
-                        d.child(
-                            h_flex()
-                                .gap(px(6.))
-                                .items_start()
-                                .child(icons_card("appearance-icons-branch", ListIcons::Branch, on == ListIcons::Branch, &ui, cx))
-                                .child(icons_card("appearance-icons-graph", ListIcons::Graph, on == ListIcons::Graph, &ui, cx)),
-                        )
+                    .map(|d| match tab {
+                        Tab::Colours => d.child(self.colours_tab(rem, &ui, cx)),
+                        Tab::Fonts => d.child(self.fonts_tab(&ui, cx)),
+                        Tab::Icons => d.child(self.icons_tab(&ui, cx)),
                     }),
             )
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .items_center()
-                    .child(div().id("appearance-contrast").flex_1().text_color(ui.text_muted).child(footer_note))
-                    .when(tab == Tab::Fonts, |d| {
-                        d.child(
-                            Button::new("appearance-licences-toggle")
-                                .small()
-                                .ghost()
-                                .label(if self.licences { "Sample" } else { "Licences" })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.licences = !this.licences;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("appearance-cancel")
-                            .small()
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, w, cx| this.cancel(&CancelAppearance, w, cx))),
-                    )
-                    .child(
-                        Button::new("appearance-done")
-                            .small()
-                            .primary()
-                            .label("Done")
-                            .on_click(cx.listener(|this, _, w, cx| this.done(w, cx))),
-                    ),
-            )
+            .child(self.bottom_row(&ui, cx))
     }
 }

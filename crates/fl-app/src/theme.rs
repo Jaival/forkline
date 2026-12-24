@@ -12,7 +12,7 @@ mod derive;
 use std::sync::Arc;
 
 use gpui_kit::component::highlighter::{HighlightTheme, ThemeStyle};
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
 use gpui_kit::{App, Global, Hsla, Rgba, Window, hsla};
 
 use fl_ui::color::{hsl, hsl_a};
@@ -852,7 +852,15 @@ impl Palette {
         t.radius_lg = RADIUS_LG;
         t.shadow = false;
         t.highlight_theme = self.highlight_theme();
-        let c = &mut t.colors;
+        self.write_base(&mut t.colors);
+        self.write_buttons(&mut t.colors);
+        self.write_lists(&mut t.colors);
+        self.write_frame(&mut t.colors);
+        self.write_controls(&mut t.colors);
+    }
+
+    /// The page: text, borders, focus, links and the shared fills.
+    fn write_base(&self, c: &mut ThemeColor) {
         c.background = self.bg;
         c.foreground = self.text;
         c.border = self.border;
@@ -865,6 +873,15 @@ impl Palette {
         // The kit's "accent" is the hover fill of menu and list items.
         c.accent = self.hover;
         c.accent_foreground = self.text;
+        c.link = self.accent_text;
+        c.link_hover = self.accent_text;
+        c.link_active = self.accent_text;
+        c.drag_border = self.accent;
+        c.drop_target = self.accent.opacity(0.15);
+    }
+
+    /// Buttons of every kind.
+    fn write_buttons(&self, c: &mut ThemeColor) {
         c.primary = self.accent_fill;
         c.primary_hover = self.accent_fill_hover;
         c.primary_active = self.accent_fill;
@@ -885,6 +902,10 @@ impl Palette {
         c.button_secondary_hover = self.hover;
         c.button_secondary_active = self.raised;
         c.button_secondary_foreground = self.text;
+    }
+
+    /// Menus, lists and tables.
+    fn write_lists(&self, c: &mut ThemeColor) {
         c.popover = if self.dark { self.control } else { self.bg };
         c.popover_foreground = self.text;
         c.list = self.bg;
@@ -901,6 +922,10 @@ impl Palette {
         c.table_active = self.selected;
         c.table_active_border = self.accent;
         c.table_row_border = self.border;
+    }
+
+    /// What frames the page: sidebar, tab, title and status bars.
+    fn write_frame(&self, c: &mut ThemeColor) {
         c.sidebar = self.surface;
         c.sidebar_foreground = self.text;
         c.sidebar_border = self.border;
@@ -918,12 +943,13 @@ impl Palette {
         c.title_bar_border = self.border;
         c.status_bar = self.surface;
         c.status_bar_border = self.border;
+    }
+
+    /// Scrollbars, state colours and the small controls.
+    fn write_controls(&self, c: &mut ThemeColor) {
         c.scrollbar = hsla(0., 0., 0., 0.);
         c.scrollbar_thumb = self.scrollbar_thumb;
         c.scrollbar_thumb_hover = self.text_muted.opacity(0.55);
-        c.link = self.accent_text;
-        c.link_hover = self.accent_text;
-        c.link_active = self.accent_text;
         c.success = self.open.fg;
         c.success_foreground = self.on_accent;
         c.danger = self.closed.fg;
@@ -931,8 +957,6 @@ impl Palette {
         c.warning = self.pending.fg;
         c.info = self.accent_text;
         c.magenta = self.merged.fg;
-        c.drag_border = self.accent;
-        c.drop_target = self.accent.opacity(0.15);
         c.switch = self.border_strong;
         // The kit falls back to the background: a dark knob on the accent.
         c.switch_thumb = self.on_accent;
