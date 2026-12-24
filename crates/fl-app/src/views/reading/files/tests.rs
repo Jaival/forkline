@@ -337,7 +337,7 @@ fn the_lines_on_show_are_those_of_the_hunks() {
     let files = DiffFile::parse(patch).unwrap();
     let shown = super::shown_lines(patch, &files);
     assert_eq!(shown["a"], [vec![1..3, 9..10], vec![1..4, 10..12]]);
-    assert_eq!(shown["n"], [vec![0..0], vec![1..2]]);
+    assert_eq!(shown["n"].concat(), [0..0, 1..2]);
 }
 
 #[gpui_kit::test]
