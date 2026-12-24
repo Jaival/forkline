@@ -31,6 +31,7 @@ use rusqlite::Connection;
 use super::pickers::{EditAssignees, EditLabels};
 use super::{Detail, PaneTab, ReadingPane};
 use crate::motion::hover_bg;
+use crate::parts::pill;
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, TextScale as _, scaled};
 use crate::views::queue::UNDO_DONE;
@@ -440,12 +441,7 @@ impl ReadingPane {
                             .icon(IconName::Check)
                             .label("Approve")
                             .child(
-                                div()
-                                    .px(px(5.))
-                                    .rounded(RADIUS_SM)
-                                    .bg(p.on_accent.opacity(0.22))
-                                    .text_label()
-                                    .child("A"),
+                                pill("A").bg(p.on_accent.opacity(0.22)),
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.approve(&Approve, window, cx))),
                     )
@@ -534,26 +530,18 @@ impl ReadingPane {
             segment("reading-mode-diff", in_diff)
                 .child("Diff")
                 .child(
-                    div()
-                        .px(px(5.))
-                        .rounded(RADIUS_SM)
+                    pill(files.to_string())
                         .bg(if in_diff { p.highlight } else { p.highlight.opacity(0.65) })
-                        .text_color(if in_diff { p.text } else { p.text_muted })
-                        .text_label()
-                        .child(files.to_string()),
+                        .text_color(if in_diff { p.text } else { p.text_muted }),
                 )
                 .when(drafts > 0, |d| {
                     let s = if drafts == 1 { "" } else { "s" };
                     d.child(
-                        div()
+                        pill(format!("{drafts} draft{s}"))
                             .id("reading-mode-drafts")
                             .test_support()
-                            .px(px(5.))
-                            .rounded(RADIUS_SM)
                             .bg(p.pending.fill)
-                            .text_color(p.pending.on_fill)
-                            .text_label()
-                            .child(format!("{drafts} draft{s}")),
+                            .text_color(p.pending.on_fill),
                     )
                 })
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(diff_tip.clone()).build(window, cx))

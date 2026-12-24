@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::motion;
-use crate::theme::{ActivePalette as _, Palette, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, SHEET_MARGIN};
+use crate::theme::{ActivePalette as _, Palette, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, RADIUS_SM, SHEET_MARGIN, TextScale as _};
 
 /// A view over the window (palette, dialog): the view while open, the focus
 /// it came from, and its copy while it animates out.
@@ -132,6 +132,20 @@ pub fn sheet(content: impl IntoElement, p: &Palette) -> Div {
     div().size_full().pr(px(SHEET_MARGIN)).pb(px(SHEET_MARGIN)).child(
         div().size_full().overflow_hidden().rounded(RADIUS_SHEET).border_1().border_color(p.edge).bg(p.bg).child(content),
     )
+}
+
+/// The sizes of a [`dot`]: a repository, an unread item, a status; and a
+/// colour to pick from.
+pub const DOT: f32 = 7.;
+pub const DOT_LARGE: f32 = 10.;
+
+pub fn dot(size: f32, color: Hsla) -> Div {
+    div().size(px(size)).flex_none().rounded_full().bg(color)
+}
+
+/// A small label: a count, "drafts", "bot". The caller sets its colours.
+pub fn pill(text: impl Into<SharedString>) -> Div {
+    div().flex_none().px(px(5.)).rounded(RADIUS_SM).text_label().child(text.into())
 }
 
 /// A button on the frame: no fill until the mouse is over it.

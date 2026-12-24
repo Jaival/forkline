@@ -15,9 +15,9 @@ use gpui_kit::{
 };
 
 use crate::account_block::AccountBlock;
-use crate::parts::icon_button;
+use crate::parts::{DOT, dot, icon_button, pill};
 use crate::{icons, rail};
-use crate::theme::{ActivePalette as _, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS_MD, SIDEBAR_WIDTH, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::{OpenRecents, Workspace};
 
@@ -195,17 +195,9 @@ fn drafts_row(nav: &Nav, cx: &App) -> Option<impl IntoElement + use<>> {
         .text_secondary()
         .text_color(p.text)
         .cursor_pointer()
-        .child(div().size(px(6.)).flex_none().rounded_full().bg(p.pending.fg))
+        .child(dot(DOT, p.pending.fg))
         .child(div().flex_1().min_w_0().truncate().child("Unsent drafts"))
-        .child(
-            div()
-                .px(px(6.))
-                .rounded(RADIUS_SM)
-                .bg(p.pending.fill)
-                .text_color(p.pending.on_fill)
-                .text_label()
-                .child(total.to_string()),
-        )
+        .child(pill(total.to_string()).bg(p.pending.fill).text_color(p.pending.on_fill))
         .on_click(move |_, window, cx| match single_pr {
             Some(id) => ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id }, window, cx)),
             None => window.dispatch_action(Box::new(OpenRecents), cx),

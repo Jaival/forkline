@@ -17,6 +17,7 @@ use gpui_kit::{
 
 use super::{Detail, ReadingPane};
 use crate::motion::hover_bg;
+use crate::parts::{DOT_LARGE, dot};
 use crate::theme::ActivePalette as _;
 use crate::theme::{RADIUS, TextScale as _, scaled};
 
@@ -188,7 +189,7 @@ impl ReadingPane {
                         .child(
                             div().w(px(14.)).when(on, |d| d.child(Icon::new(IconName::Check).xsmall())),
                         )
-                        .when_some(swatch, |d, color| d.child(div().size(px(10.)).rounded_full().bg(color)))
+                        .when_some(swatch, |d, color| d.child(dot(DOT_LARGE, color)))
                         .child(choice.name.clone())
                 }))
                 .into_any_element(),

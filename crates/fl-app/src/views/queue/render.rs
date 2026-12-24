@@ -20,8 +20,9 @@ use super::{Item, OpenSelected, Queue, SaveView, ToggleGrouped, UNREAD, has_term
 use crate::bench;
 use crate::icons::{self, ListIcons, Mark};
 use crate::motion::DropdownMenu as _;
+use crate::parts::{DOT, dot, pill};
 use crate::theme::{
-    ActivePalette as _, GROUP_HEADER, PANE_HEADER, Palette, RADIUS, RADIUS_SM, ROW_HEIGHT, ROW_INSET, ROW_PADDING,
+    ActivePalette as _, GROUP_HEADER, PANE_HEADER, Palette, RADIUS, ROW_HEIGHT, ROW_INSET, ROW_PADDING,
     TextScale as _, scaled,
 };
 use crate::views::empty_state;
@@ -265,23 +266,20 @@ impl Queue {
                     .items_center()
                     .when(drafts, |d| {
                         d.child(
-                            div()
+                            pill("drafts")
                                 .id(("queue-drafts", row_ix))
                                 .test_support()
-                                .px(px(5.))
-                                .rounded(RADIUS_SM)
                                 .border_1()
                                 .border_dashed()
                                 .border_color(p.pending.fg)
-                                .text_color(p.pending.fg)
-                                .child("drafts"),
+                                .text_color(p.pending.fg),
                         )
                     })
                     .child(crate::text::ago(fl_sync::now() - row.updated_at)),
             )
             .map(|d| match reason {
                 Some(reason) => d.child(reason),
-                None => d.child(div().size(px(7.)).rounded_full().when(row.unread, |d| d.bg(p.accent))),
+                None => d.child(dot(DOT, if row.unread { p.accent } else { p.accent.opacity(0.) })),
             })
     }
 
@@ -501,16 +499,7 @@ fn author(login: &str, bot: bool, row_ix: usize, p: &Palette) -> Div {
         .child(fl_ui::avatar(login, 14., p.avatar(login)))
         .child(div().truncate().child(login.to_owned()))
         .when(bot, |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .px(px(4.))
-                    .rounded(RADIUS_SM)
-                    .border_1()
-                    .border_color(p.border_strong)
-                    .text_label()
-                    .child("bot"),
-            )
+            d.child(pill("bot").border_1().border_color(p.border_strong))
         });
     h_flex()
         .flex_wrap()

@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use crate::accounts::Accounts;
 use crate::motion::{self, DropdownMenu as _};
-use crate::parts::{Floating as _, frame_button};
+use crate::parts::{self, DOT_LARGE, Floating as _, frame_button};
 use crate::rail;
 use crate::store::Store;
 use crate::sync_watch::{Op, Popover, SyncEvent, SyncWatch};
@@ -217,7 +217,7 @@ impl AccountBlock {
         // The dot is small; the box around it takes the click.
         let dot = |color: Hsla| {
             div().absolute().top(px(-2.)).right(px(-2.)).size(px(16.)).flex().items_center().justify_center().child(
-                div().size(px(10.)).rounded_full().border_2().border_color(p.surface).bg(color),
+                parts::dot(DOT_LARGE, color).border_2().border_color(p.surface),
             )
         };
         div()
