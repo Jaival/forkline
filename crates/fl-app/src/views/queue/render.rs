@@ -2,16 +2,16 @@
 
 use std::rc::Rc;
 
-use fl_types::{CheckState, IssueState, QueueGroup, QueueKind, RowReason};
+use fl_types::{CheckState, IssueState, QueueGroup, QueueKind, QueueRow, RowReason};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
     Window, div, px,
 };
@@ -19,14 +19,20 @@ use gpui_kit::{
 use super::{Item, OpenSelected, Queue, SaveView, ToggleGrouped, UNREAD, has_term};
 use crate::bench;
 use crate::icons::{self, ListIcons, Mark};
-use crate::motion::{DropdownMenu as _, hover_bg};
-use crate::theme::{ActivePalette as _, TextScale as _, GROUP_HEADER, PANE_HEADER, RADIUS, RADIUS_SM, ROW_HEIGHT, scaled};
+use crate::motion::DropdownMenu as _;
+use crate::theme::{
+    ActivePalette as _, GROUP_HEADER, PANE_HEADER, Palette, RADIUS, RADIUS_SM, ROW_HEIGHT, ROW_INSET, ROW_PADDING,
+    TextScale as _, scaled,
+};
 use crate::views::empty_state;
 use crate::views::reading::{
     Approve, CopyLink, Done, EditAssignees, EditLabels, OpenOnGitHub, Reply, Snooze, ToggleState,
 };
-use crate::views::rows::LOAD_AHEAD;
+use crate::views::rows::{self, LOAD_AHEAD};
 use crate::workspace::OpenMergeBatch;
+
+/// The size of a row's state mark.
+const MARK: f32 = 16.;
 
 impl Render for Queue {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -219,52 +225,26 @@ impl Queue {
     fn row_element(&self, row_ix: usize, up: bool, down: bool, cx: &Context<Self>) -> AnyElement {
         let row = &self.rows.items[row_ix];
         let p = cx.palette();
-        let mono = cx.theme().mono_font_family.clone();
-        let selected = self.rows.selected == Some(row_ix);
-        let mark = Mark::new(row.is_pr, row.state, row.draft);
         let style = ListIcons::get(cx);
-        let queue = cx.weak_entity();
+        let mark = Mark::new(row.is_pr, row.state, row.draft);
+        let shell = rows::row_shell("queue-row", row_ix, ROW_HEIGHT, self, cx)
+            .child(mark.icon(style).with_size(px(MARK)).flex_none().text_color(mark.color(p).fg))
+            .child(v_flex().flex_1().min_w_0().gap(px(3.)).child(title_line(row, p)).child(facts_line(row, row_ix, cx)))
+            .child(self.status(row, row_ix, cx));
+        div()
+            .relative()
+            .w_full()
+            .h(scaled(ROW_HEIGHT))
+            .px(px(ROW_INSET))
+            .child(shell)
+            .when(style == ListIcons::Graph, |d| d.child(icons::graph_line(ROW_INSET + ROW_PADDING + MARK / 2., up, down, p)))
+            .into_any_element()
+    }
 
+    /// The right end of a row: its age, and what happened or the unread dot.
+    fn status(&self, row: &QueueRow, row_ix: usize, cx: &Context<Self>) -> Div {
+        let p = cx.palette();
         let drafts = row.issue_id.filter(|_| row.is_pr).is_some_and(|id| self.store.read(cx).drafts().read(cx).count(id) > 0);
-        let check = row.checks.map(|state| match state {
-            CheckState::Success => (IconName::Check, p.open.fg),
-            CheckState::Failure => (IconName::X, p.closed.fg),
-            CheckState::Pending => (IconName::Clock, p.pending.fg),
-        });
-        let author = row.author.as_ref().map(|login| {
-            let who = h_flex()
-                .id(("queue-author", row_ix))
-                .test_support()
-                .flex_none()
-                .max_w(scaled(160.))
-                .gap(px(6.))
-                .items_center()
-                .child("\u{b7}")
-                .child(fl_ui::avatar(login, 14., p.avatar(login)))
-                .child(div().truncate().child(login.clone()))
-                .when(row.bot, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .px(px(4.))
-                            .rounded(RADIUS_SM)
-                            .border_1()
-                            .border_color(p.border_strong)
-                            .text_label()
-                            .child("bot"),
-                    )
-                });
-            // The author gives way before the repo name does: when it does not
-            // fit whole, it wraps below the one visible line.
-            h_flex()
-                .flex_wrap()
-                .flex_shrink(1000.)
-                .min_w_0()
-                .h(scaled(16.))
-                .overflow_hidden()
-                .child(div().h_full())
-                .child(who)
-        });
         let reason = row.reason.map(|reason| {
             let color = match reason {
                 RowReason::ChecksFailed | RowReason::ChangesRequested => p.closed.fg,
@@ -273,117 +253,36 @@ impl Queue {
             };
             div().id(("queue-reason", row_ix)).test_support().text_color(color).child(reason.label())
         });
-
-        div()
-            .relative()
-            .w_full()
-            .h(scaled(ROW_HEIGHT))
-            .px(px(8.))
+        v_flex()
+            .flex_none()
+            .gap(px(6.))
+            .items_end()
+            .text_small()
+            .text_color(p.text_muted)
             .child(
                 h_flex()
-                    .id(("queue-row", row_ix))
-                    .test_support()
-                    .size_full()
-                    .px(px(12.))
-                    .gap(px(12.))
+                    .gap(px(6.))
                     .items_center()
-                    .rounded(RADIUS)
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        this.select(Some(row_ix), cx);
-                        if ev.click_count() >= 2 {
-                            this.open(window, cx);
-                        }
-                    }))
-                    // Before the menu opens, so it is this row's menu.
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.select(Some(row_ix), cx)))
-                    .map(|d| hover_bg(d, if selected { p.selected } else { p.hover.opacity(0.) }, (!selected).then_some(p.hover)))
-                    .child(mark.icon(style).with_size(px(16.)).flex_none().text_color(mark.color(p).fg))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_body()
-                                    .map(|d| {
-                                        if row.unread {
-                                            d.font_weight(FontWeight::MEDIUM).text_color(p.text_strong)
-                                        } else {
-                                            d.text_color(p.text_read)
-                                        }
-                                    })
-                                    .child(row.title.clone()),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .text_small()
-                                    .text_color(p.text_muted)
-                                    .overflow_hidden()
-                                    .when(!row.repo.is_empty(), |d| d.child(crate::repo_color::dot(&row.repo, cx)))
-                                    .when(!row.repo.is_empty(), |d| {
-                                        d.child(div().min_w_0().truncate().font_family(mono.clone()).text_label().child(row.repo.clone()))
-                                    })
-                                    .when_some(row.number, |d, number| {
-                                        d.child(
-                                            div()
-                                                .id(("queue-number", row_ix))
-                                                .test_support()
-                                                .flex_none()
-                                                .font_family(mono)
-                                                .text_label()
-                                                .child(format!("#{number}")),
-                                        )
-                                    })
-                                    .children(author)
-                                    .when_some(check, |d, (icon, color)| {
-                                        d.child(Icon::new(icon).with_size(px(12.)).flex_none().text_color(color))
-                                    }),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_none()
-                            .gap(px(6.))
-                            .items_end()
-                            .text_small()
-                            .text_color(p.text_muted)
-                            .child(
-                                h_flex()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .when(drafts, |d| {
-                                        d.child(
-                                            div()
-                                                .id(("queue-drafts", row_ix))
-                                                .test_support()
-                                                .px(px(5.))
-                                                .rounded(RADIUS_SM)
-                                                .border_1()
-                                                .border_dashed()
-                                                .border_color(p.pending.fg)
-                                                .text_color(p.pending.fg)
-                                                .child("drafts"),
-                                        )
-                                    })
-                                    .child(crate::text::ago(fl_sync::now() - row.updated_at)),
-                            )
-                            .map(|d| match reason {
-                                Some(reason) => d.child(reason),
-                                None => d.child(div().size(px(7.)).rounded_full().when(row.unread, |d| d.bg(p.accent))),
-                            }),
-                    )
-                    .context_menu(move |menu, _, cx| match queue.upgrade() {
-                        Some(queue) => row_menu(&queue, menu, cx),
-                        None => menu,
-                    }),
+                    .when(drafts, |d| {
+                        d.child(
+                            div()
+                                .id(("queue-drafts", row_ix))
+                                .test_support()
+                                .px(px(5.))
+                                .rounded(RADIUS_SM)
+                                .border_1()
+                                .border_dashed()
+                                .border_color(p.pending.fg)
+                                .text_color(p.pending.fg)
+                                .child("drafts"),
+                        )
+                    })
+                    .child(crate::text::ago(fl_sync::now() - row.updated_at)),
             )
-            // The row's padding (8 + 12) and half of its 16 px mark.
-            .when(style == ListIcons::Graph, |d| d.child(icons::graph_line(28., up, down, p)))
-            .into_any_element()
+            .map(|d| match reason {
+                Some(reason) => d.child(reason),
+                None => d.child(div().size(px(7.)).rounded_full().when(row.unread, |d| d.bg(p.accent))),
+            })
     }
 
     fn filter_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -427,6 +326,26 @@ impl Queue {
         })
     }
 
+    /// A field, not text: its own fill and border set it apart from the ghost
+    /// buttons beside it.
+    fn filter_field(&self, p: &Palette) -> impl IntoElement + use<> {
+        h_flex()
+            .id("queue-filter")
+            .test_support()
+            .flex_1()
+            .min_w(scaled(160.))
+            .h(scaled(24.))
+            .px(px(8.))
+            .gap(px(6.))
+            .items_center()
+            .rounded(RADIUS)
+            .bg(p.control)
+            .border_1()
+            .border_color(p.border_strong)
+            .child(div().text_color(p.text_faint).child("/"))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).bordered(false)))
+    }
+
     /// The `/` row under the header, and the result line when a filter is set.
     fn query_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let p = *cx.palette();
@@ -459,25 +378,7 @@ impl Queue {
                     .gap_x(px(6.))
                     .gap_y(px(3.))
                     .items_center()
-                    // A field, not text: its own fill and border set it apart
-                    // from the ghost buttons beside it.
-                    .child(
-                        h_flex()
-                            .id("queue-filter")
-                            .test_support()
-                            .flex_1()
-                            .min_w(scaled(160.))
-                            .h(scaled(24.))
-                            .px(px(8.))
-                            .gap(px(6.))
-                            .items_center()
-                            .rounded(RADIUS)
-                            .bg(p.control)
-                            .border_1()
-                            .border_color(p.border_strong)
-                            .child(div().text_color(p.text_faint).child("/"))
-                            .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).bordered(false))),
-                    )
+                    .child(self.filter_field(&p))
                     .child(h_flex().flex_none().gap(px(6.)).items_center().child(
                         Button::new("queue-grouped")
                             .ghost()
@@ -537,13 +438,95 @@ impl Queue {
     }
 }
 
-/// The right-click menu of the selected row: the actions of the reading pane
-/// that apply to it.
-fn row_menu(queue: &Entity<Queue>, menu: PopupMenu, cx: &App) -> PopupMenu {
-    let this = queue.read(cx);
-    let Some(row) = this.rows.selected_row() else { return menu };
+/// An unread title stands out from a read one.
+fn title_line(row: &QueueRow, p: &Palette) -> Div {
+    div()
+        .truncate()
+        .text_body()
+        .map(|d| {
+            if row.unread {
+                d.font_weight(FontWeight::MEDIUM).text_color(p.text_strong)
+            } else {
+                d.text_color(p.text_read)
+            }
+        })
+        .child(row.title.clone())
+}
+
+/// Repository, number, author and check state.
+fn facts_line(row: &QueueRow, row_ix: usize, cx: &App) -> Div {
+    let p = cx.palette();
+    let mono = cx.theme().mono_font_family.clone();
+    let check = row.checks.map(|state| match state {
+        CheckState::Success => (IconName::Check, p.open.fg),
+        CheckState::Failure => (IconName::X, p.closed.fg),
+        CheckState::Pending => (IconName::Clock, p.pending.fg),
+    });
+    h_flex()
+        .gap(px(6.))
+        .items_center()
+        .text_small()
+        .text_color(p.text_muted)
+        .overflow_hidden()
+        .when(!row.repo.is_empty(), |d| {
+            d.child(crate::repo_color::dot(&row.repo, cx))
+                .child(div().min_w_0().truncate().font_family(mono.clone()).text_label().child(row.repo.clone()))
+        })
+        .when_some(row.number, |d, number| {
+            d.child(
+                div()
+                    .id(("queue-number", row_ix))
+                    .test_support()
+                    .flex_none()
+                    .font_family(mono)
+                    .text_label()
+                    .child(format!("#{number}")),
+            )
+        })
+        .children(row.author.as_ref().map(|login| author(login, row.bot, row_ix, p)))
+        .when_some(check, |d, (icon, color)| d.child(Icon::new(icon).with_size(px(12.)).flex_none().text_color(color)))
+}
+
+/// The author gives way before the repo name does: when it does not fit
+/// whole, it wraps below the one visible line.
+fn author(login: &str, bot: bool, row_ix: usize, p: &Palette) -> Div {
+    let who = h_flex()
+        .id(("queue-author", row_ix))
+        .test_support()
+        .flex_none()
+        .max_w(scaled(160.))
+        .gap(px(6.))
+        .items_center()
+        .child("\u{b7}")
+        .child(fl_ui::avatar(login, 14., p.avatar(login)))
+        .child(div().truncate().child(login.to_owned()))
+        .when(bot, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .px(px(4.))
+                    .rounded(RADIUS_SM)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .text_label()
+                    .child("bot"),
+            )
+        });
+    h_flex()
+        .flex_wrap()
+        .flex_shrink(1000.)
+        .min_w_0()
+        .h(scaled(16.))
+        .overflow_hidden()
+        .child(div().h_full())
+        .child(who)
+}
+
+/// The right-click menu of a row: the actions of the reading pane that apply
+/// to it.
+pub(super) fn row_menu(kind: QueueKind, row: &QueueRow, menu: PopupMenu, queue: &WeakEntity<Queue>) -> PopupMenu {
     let item = |label: &'static str, action: &dyn gpui_kit::Action| {
-        let (queue, key, action) = (queue.downgrade(), row.key.clone(), action.boxed_clone());
+        let (queue, key, action) = (queue.clone(), row.key.clone(), action.boxed_clone());
         PopupMenuItem::new(label).action(action.boxed_clone()).on_click(move |_, window, cx| {
             // Only while the row is still selected: a sync under the open
             // menu can drop it and select its neighbour.
@@ -570,7 +553,7 @@ fn row_menu(queue: &Entity<Queue>, menu: PopupMenu, cx: &App) -> PopupMenu {
                 .item(item("Assignees\u{2026}", &EditAssignees))
                 .when_some(toggle, |m, label| m.item(item(label, &ToggleState)))
         })
-        .when(this.query.kind == QueueKind::Inbox, |m| {
+        .when(kind == QueueKind::Inbox, |m| {
             m.separator().item(item("Done", &Done)).item(item("Snooze", &Snooze))
         })
 }

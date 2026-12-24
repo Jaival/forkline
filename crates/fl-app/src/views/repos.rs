@@ -13,19 +13,18 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 
 use super::queue::FocusFilter;
-use super::rows::{self, Fetch, FlatList, HasRows, Rows};
+use super::rows::{self, Fetch, RowActions, HasRows, Rows};
 use super::{Built, TogglePin};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
-use crate::theme::{Palette, TextScale as _};
+use crate::theme::{Palette, REPO_ROW, TextScale as _};
 
-const ROW_HEIGHT: f32 = 48.;
 
 pub struct ReposView {
     store: Entity<Store>,
@@ -171,7 +170,7 @@ impl ReposView {
         let r = &self.rows.items[ix];
         let (id, pinned) = (r.id, r.pinned);
         let muted = theme.text_muted;
-        rows::row_shell("repos-row", ix, ROW_HEIGHT, self, cx)
+        rows::row_shell("repos-row", ix, REPO_ROW, self, cx)
             .child(Icon::new(IconName::BookMarked).with_size(px(14.)).text_color(muted))
             .child(
                 v_flex()
@@ -212,12 +211,12 @@ impl HasRows for ReposView {
     super::rows::rows_field!();
 }
 
-impl FlatList for ReposView {
+impl RowActions for ReposView {
     fn open_ref(&self, row: &RepoRow) -> Option<ViewRef> {
         Some(ViewRef::Repo { repo_id: row.id })
     }
 
-    fn menu(&self, row: &RepoRow, menu: PopupMenu) -> PopupMenu {
+    fn menu(&self, row: &RepoRow, menu: PopupMenu, _: &WeakEntity<Self>) -> PopupMenu {
         rows::repo_menu(menu, &row.owner, &row.name, row.pinned)
     }
 }

@@ -1,11 +1,10 @@
 //! Paged, selectable rows behind every list: the flat ones (Repositories,
 //! Starred, Explore, Search) and the grouped `Queue`.
 //!
-//! A view keeps a [`Rows`] and implements [`HasRows`]. A flat list also
-//! implements [`FlatList`]: [`list_keys`] wires
-//! `j` / `k` / `Enter`, [`row_shell`] gives a row its selection look and
-//! clicks, [`list`] renders the virtualized list and loads the next page on
-//! scroll. Reads run on a background thread; a `generation` drops stale ones.
+//! A view keeps a [`Rows`] and implements [`HasRows`] and [`RowActions`]:
+//! [`row_shell`] gives a row its selection look, clicks and menu. For a flat
+//! list, [`list_keys`] wires `j` / `k` / `Enter` and [`list`] renders the
+//! virtualized list and loads the next page on scroll. Reads run on a background thread; a `generation` drops stale ones.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,7 +18,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _,
     ScrollStrategy, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
-    Window, div, px, uniform_list,
+    WeakEntity, Window, div, px, uniform_list,
 };
 use rusqlite::Connection;
 
@@ -27,7 +26,7 @@ use super::TogglePin;
 use super::queue::{OpenSelected, SelectNext, SelectPrev};
 use crate::github::github_url;
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, RADIUS, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
 
@@ -68,12 +67,17 @@ pub trait HasRows: Sized + 'static {
     fn rows_changed(&mut self, _cx: &mut Context<Self>) {}
 }
 
-/// A view whose [`Rows`] show as one flat [`list`] of [`row_shell`]s.
-pub trait FlatList: HasRows {
+/// What the mouse and `Enter` do on a row (see [`row_shell`]).
+pub trait RowActions: HasRows {
     /// The tab `Enter` and double-click open for a row.
     fn open_ref(&self, row: &Self::Row) -> Option<ViewRef>;
-    /// The right-click menu of a row.
-    fn menu(&self, row: &Self::Row, menu: PopupMenu) -> PopupMenu;
+    /// The right-click menu of a row. `view`: this view, for the items.
+    fn menu(&self, row: &Self::Row, menu: PopupMenu, view: &WeakEntity<Self>) -> PopupMenu;
+    /// Select row `ix`.
+    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.rows_mut().selected = Some(ix);
+        cx.notify();
+    }
 }
 
 /// The bar above a flat list: fixed height, bottom border. Add the title and
@@ -337,14 +341,15 @@ impl<T: Send + 'static> Rows<T> {
     }
 }
 
-fn open<V: FlatList>(v: &V, window: &mut Window, cx: &mut App) {
+/// Open the selected row in its own tab.
+pub fn open<V: RowActions>(v: &V, window: &mut Window, cx: &mut App) {
     if let Some(view_ref) = v.rows().selected_row().and_then(|row| v.open_ref(row)) {
         window.dispatch_action(Box::new(OpenView(view_ref)), cx);
     }
 }
 
 /// Attach the list keys (`j` / `k` / arrows / `Enter`) to the view root.
-pub fn list_keys<V: FlatList>(root: Div, cx: &mut Context<V>) -> Div {
+pub fn list_keys<V: RowActions>(root: Div, cx: &mut Context<V>) -> Div {
     root.on_action(cx.listener(|v: &mut V, _: &SelectNext, _, cx| {
         if v.rows_mut().move_by(1) {
             cx.notify();
@@ -359,8 +364,8 @@ pub fn list_keys<V: FlatList>(root: Div, cx: &mut Context<V>) -> Div {
 }
 
 /// One row: fixed height, selection tint and bar, hover, click selects,
-/// double-click opens and right-click shows [`FlatList::menu`].
-pub fn row_shell<V: FlatList>(id: &'static str, ix: usize, height: f32, v: &V, cx: &Context<V>) -> impl gpui_kit::ParentElement + IntoElement + use<V> {
+/// double-click opens and right-click shows [`RowActions::menu`].
+pub fn row_shell<V: RowActions>(id: &'static str, ix: usize, height: f32, v: &V, cx: &Context<V>) -> impl gpui_kit::ParentElement + IntoElement + use<V> {
     let p = cx.palette();
     let selected = v.rows().selected == Some(ix);
     let row = div()
@@ -370,30 +375,26 @@ pub fn row_shell<V: FlatList>(id: &'static str, ix: usize, height: f32, v: &V, c
         .flex()
         .w_full()
         .h(scaled(height))
-        .px(px(12.))
+        .px(px(ROW_PADDING))
         .gap(px(12.))
         .items_center()
         .rounded(RADIUS)
         .text_body()
         .on_click(cx.listener(move |v: &mut V, ev: &ClickEvent, window, cx| {
-            v.rows_mut().selected = Some(ix);
-            cx.notify();
+            v.select(ix, cx);
             if ev.click_count() >= 2 {
                 open(v, window, cx);
             }
         }))
         // Before the menu opens, so it is this row's menu.
-        .on_mouse_down(MouseButton::Right, cx.listener(move |v: &mut V, _, _, cx| {
-            v.rows_mut().selected = Some(ix);
-            cx.notify();
-        }));
+        .on_mouse_down(MouseButton::Right, cx.listener(move |v: &mut V, _, _, cx| v.select(ix, cx)));
     let (rest, hover) = if selected { (p.selected, None) } else { (p.hover.opacity(0.), Some(p.hover)) };
     let view = cx.weak_entity();
     crate::motion::hover_bg(row, rest, hover).context_menu(move |menu, _, cx| {
-        let Some(view) = view.upgrade() else { return menu };
-        let view = view.read(cx);
-        match view.rows().selected_row() {
-            Some(row) => view.menu(row, menu),
+        let Some(entity) = view.upgrade() else { return menu };
+        let v = entity.read(cx);
+        match v.rows().selected_row() {
+            Some(row) => v.menu(row, menu, &view),
             None => menu,
         }
     })
@@ -421,7 +422,7 @@ pub fn list<V: HasRows>(
     )
     .size_full()
     // The rows' inset: rows are full width so their right-hand columns line up.
-    .px(px(8.))
+    .px(px(ROW_INSET))
     .track_scroll(&scroll);
     div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&scroll).into_any_element()
 }

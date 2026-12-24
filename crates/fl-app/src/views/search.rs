@@ -11,14 +11,14 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, StyledText, Styled as _, Subscription, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, StyledText, Styled as _, Subscription, WeakEntity, Window,
     div, px,
 };
 
 use super::Built;
 use super::home::item_ref;
 use super::queue::FocusFilter;
-use super::rows::{self, Fetch, FlatList, HasRows, Rows};
+use super::rows::{self, Fetch, RowActions, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::github::github_url;
@@ -26,9 +26,8 @@ use crate::icons::{ListIcons, Mark};
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
 use crate::workspace::SetViewRef;
-use crate::theme::{TextScale as _, scaled};
+use crate::theme::{SEARCH_ROW, TextScale as _, scaled};
 
-const ROW_HEIGHT: f32 = 52.;
 const PAGE: u32 = 50;
 const HIT_START: char = '\u{E000}';
 const HIT_END: char = '\u{E001}';
@@ -156,7 +155,7 @@ impl SearchView {
         let shift = prefix.len();
         let highlights = hits.into_iter().map(|h| (h.start + shift..h.end + shift, strong)).collect::<Vec<_>>();
         let text = format!("{prefix}{text}");
-        rows::row_shell("search-row", ix, ROW_HEIGHT, self, cx)
+        rows::row_shell("search-row", ix, SEARCH_ROW, self, cx)
             .child(mark.icon(ListIcons::get(cx)).with_size(px(16.)).flex_none().text_color(mark.color(&theme).fg))
             .child(
                 v_flex()
@@ -215,12 +214,12 @@ impl HasRows for SearchView {
     super::rows::rows_field!();
 }
 
-impl FlatList for SearchView {
+impl RowActions for SearchView {
     fn open_ref(&self, hit: &SearchHit) -> Option<ViewRef> {
         Some(item_ref(&hit.row))
     }
 
-    fn menu(&self, hit: &SearchHit, menu: PopupMenu) -> PopupMenu {
+    fn menu(&self, hit: &SearchHit, menu: PopupMenu, _: &WeakEntity<Self>) -> PopupMenu {
         rows::link_items(menu, github_url(&hit.row.repo, Some(hit.row.number), hit.row.is_pr))
     }
 }

@@ -10,19 +10,18 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 
 use super::repos::{pin_button, repo_description, repo_language, repo_stars, repo_title, set_pinned};
 use super::{Built, TogglePin};
-use super::rows::{self, FlatList, HasRows, Rows};
+use super::rows::{self, RowActions, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
-use crate::theme::TextScale as _;
+use crate::theme::{EXPLORE_ROW, TextScale as _};
 
-const ROW_HEIGHT: f32 = 62.;
 
 pub struct ExploreView {
     store: Entity<Store>,
@@ -65,7 +64,7 @@ impl ExploreView {
         let r = &self.rows.items[ix];
         let (id, pinned) = (r.repo_id, r.pinned);
         let muted = theme.text_muted;
-        rows::row_shell("explore-row", ix, ROW_HEIGHT, self, cx)
+        rows::row_shell("explore-row", ix, EXPLORE_ROW, self, cx)
             .child(Icon::new(IconName::BookMarked).with_size(px(14.)).text_color(muted))
             .child(
                 v_flex()
@@ -107,12 +106,12 @@ impl HasRows for ExploreView {
     super::rows::rows_field!();
 }
 
-impl FlatList for ExploreView {
+impl RowActions for ExploreView {
     fn open_ref(&self, row: &ExploreRow) -> Option<ViewRef> {
         Some(ViewRef::Repo { repo_id: row.repo_id })
     }
 
-    fn menu(&self, row: &ExploreRow, menu: PopupMenu) -> PopupMenu {
+    fn menu(&self, row: &ExploreRow, menu: PopupMenu, _: &WeakEntity<Self>) -> PopupMenu {
         rows::repo_menu(menu, &row.owner, &row.name, row.pinned)
     }
 }

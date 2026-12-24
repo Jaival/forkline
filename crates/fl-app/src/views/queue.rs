@@ -12,17 +12,18 @@ use fl_types::{
 };
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollStrategy, SharedString, Size,
-    Subscription, Task, Window, actions, px, size,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollStrategy, SharedString, Size,
+    Subscription, Task, WeakEntity, Window, actions, px, size,
 };
 use rusqlite::Connection;
 
-use super::rows::{Fetch, HasRows, Rows};
+use super::rows::{self, Fetch, HasRows, RowActions, Rows};
 use crate::store::{self, Store};
 use crate::theme::{GROUP_HEADER, ROW_HEIGHT};
 use crate::view_ref::ViewRef;
-use crate::workspace::{OpenView, SaveLayout, SetViewRef};
+use crate::workspace::{SaveLayout, SetViewRef};
 
 mod render;
 pub use render::repo_filter_menu;
@@ -158,6 +159,22 @@ impl HasRows for Queue {
     }
 }
 
+impl RowActions for Queue {
+    fn open_ref(&self, row: &QueueRow) -> Option<ViewRef> {
+        let id = row.issue_id?;
+        Some(if row.is_pr { ViewRef::Pr { id } } else { ViewRef::Issue { id } })
+    }
+
+    fn menu(&self, row: &QueueRow, menu: PopupMenu, view: &WeakEntity<Self>) -> PopupMenu {
+        render::row_menu(self.query.kind, row, menu, view)
+    }
+
+    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.rows.selected = Some(ix);
+        self.tell_selected(cx);
+    }
+}
+
 impl Queue {
     pub fn new(store: Entity<Store>, query: QueueQuery, title: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Read synchronously: the first frame must have rows.
@@ -256,7 +273,8 @@ impl Queue {
         if !self.collapsed.remove(&group) {
             self.collapsed.insert(group);
             if self.rows.selected_row().is_some_and(|r| r.group == group) {
-                self.select(None, cx);
+                self.rows.selected = None;
+                self.tell_selected(cx);
             }
         }
         self.rebuild();
@@ -362,11 +380,6 @@ impl Queue {
         self.sizes = Rc::new(sizes.collect());
     }
 
-    fn select(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
-        self.rows.selected = selected;
-        self.tell_selected(cx);
-    }
-
     /// j / k: the next shown row (rows of folded groups are skipped).
     fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
         let shown: Vec<(usize, usize)> = self
@@ -381,7 +394,7 @@ impl Queue {
         let at = self.rows.selected.and_then(|sel| shown.iter().position(|(_, ix)| *ix == sel));
         let Some(pos) = super::step(at, shown.len(), step) else { return };
         let (item_ix, ix) = shown[pos];
-        self.select(Some(ix), cx);
+        self.select(ix, cx);
         self.scroll.scroll_to_item(item_ix, ScrollStrategy::Nearest);
     }
 
@@ -394,14 +407,7 @@ impl Queue {
     }
 
     fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
-        self.open(window, cx);
-    }
-
-    fn open(&self, window: &mut Window, cx: &mut App) {
-        let Some(row) = self.rows.selected_row() else { return };
-        let Some(id) = row.issue_id else { return };
-        let view = if row.is_pr { ViewRef::Pr { id } } else { ViewRef::Issue { id } };
-        window.dispatch_action(Box::new(OpenView(view)), cx);
+        rows::open(self, window, cx);
     }
 
     /// The repo filter menu: filter, and have the tab record it, so its title

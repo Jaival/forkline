@@ -30,6 +30,12 @@ pub const SIDEBAR_WIDTH: f32 = 212.;
 pub const PANE_HEADER: f32 = 48.;
 pub const GROUP_HEADER: f32 = 30.;
 pub const ROW_HEIGHT: f32 = 54.;
+/// A row's gap to the edges of its list, and the padding inside it.
+pub const ROW_INSET: f32 = 8.;
+pub const ROW_PADDING: f32 = 12.;
+pub const SEARCH_ROW: f32 = 52.;
+pub const REPO_ROW: f32 = 48.;
+pub const EXPLORE_ROW: f32 = 62.;
 pub const TITLE_BAR_HEIGHT: f32 = 44.;
 /// The frame that shows right of and below the sheet.
 pub const SHEET_MARGIN: f32 = 8.;
