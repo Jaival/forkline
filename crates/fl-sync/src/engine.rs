@@ -12,7 +12,9 @@ mod auth;
 mod schedule;
 mod status;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use fl_db::Db;
 use fl_db::sync_state::SourceKey;
@@ -87,6 +89,9 @@ pub struct Engine {
     rt: Mutex<Runtime>,
     /// Held while the token is checked or replaced.
     identity: tokio::sync::Mutex<()>,
+    /// When [`Engine::refresh`] last fetched each item. Held while it runs:
+    /// one refresh at a time.
+    refreshed: tokio::sync::Mutex<HashMap<i64, Instant>>,
     emit: OnceLock<Emitter>,
 }
 
@@ -100,6 +105,7 @@ impl Engine {
             wake_actions: Notify::new(),
             rt: Mutex::new(Runtime::default()),
             identity: tokio::sync::Mutex::new(()),
+            refreshed: Default::default(),
             emit: OnceLock::new(),
         })
     }

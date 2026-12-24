@@ -1199,3 +1199,117 @@ async fn offline_and_back() {
     engine.sync_once().await;
     assert_eq!(engine.status().await.unwrap().problem, None);
 }
+
+/// The PR of the seed as GitHub's `nodes(ids:)` answers it.
+fn pr_answer(check: &str) -> Value {
+    let mut node = issue_node(2, 2, "2024-01-01T00:00:00Z");
+    node["id"] = json!("P2");
+    node["__typename"] = json!("PullRequest");
+    node["repository"] = json!({ "databaseId": 1 });
+    node["headRefOid"] = json!("h0");
+    let run = json!({ "databaseId": 70, "name": "ci", "status": "COMPLETED", "conclusion": check });
+    node["head"] = json!({ "nodes": [{ "commit": { "oid": "h0", "statusCheckRollup": {
+        "state": check, "contexts": { "nodes": [run] }
+    }}}]});
+    json!({ "data": { "nodes": [node] } })
+}
+
+async fn mount_nodes(env: &common::Env, answer: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("nodes(ids:$ids)"))
+        .respond_with(answer)
+        .mount(&env.server)
+        .await;
+}
+
+async fn asked(env: &common::Env, text: &str) -> usize {
+    let requests = env.server.received_requests().await.unwrap();
+    requests.iter().filter(|r| r.url.path() == text || String::from_utf8_lossy(&r.body).contains(text)).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_sees_a_finished_check_and_says_when_it_looked() {
+    let env = common::env().await;
+    env.db.write(|c| c.execute_batch("UPDATE issues SET updated_at = 1704067200 WHERE id = 2")).unwrap();
+    mount_nodes(&env, ResponseTemplate::new(200).set_body_json(pr_answer("SUCCESS"))).await;
+    let before = fl_sync::now();
+    env.engine.refresh(vec![2]).await.unwrap();
+    assert_eq!(env.q::<String>("SELECT check_state FROM pr_details WHERE issue_id = 2"), "SUCCESS");
+    assert!(env.q::<Option<i64>>("SELECT fetched_at FROM issues WHERE id = 2").is_some_and(|t| t >= before));
+    assert_eq!(env.q::<Option<i64>>("SELECT fetched_at FROM issues WHERE id = 1"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_refreshes_of_an_item_at_once_are_one_request() {
+    let env = common::env().await;
+    let slow = ResponseTemplate::new(200).set_body_json(pr_answer("SUCCESS")).set_delay(std::time::Duration::from_millis(200));
+    mount_nodes(&env, slow).await;
+    let (a, b) = tokio::join!(env.engine.refresh(vec![2]), env.engine.refresh(vec![2]));
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(asked(&env, "nodes(ids:$ids)").await, 1);
+    // Later is another question.
+    env.engine.refresh(vec![2]).await.unwrap();
+    assert_eq!(asked(&env, "nodes(ids:$ids)").await, 2);
+}
+
+/// A refresh that fails fetched nothing: the one that waited for it asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_refresh_does_not_answer_for_another() {
+    let env = common::env().await;
+    let bad = ResponseTemplate::new(502).set_delay(std::time::Duration::from_millis(200));
+    mount_nodes(&env, bad).await;
+    let (a, b) = tokio::join!(env.engine.refresh(vec![2]), env.engine.refresh(vec![2]));
+    assert!(a.is_err() && b.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_refresh_during_a_limit() {
+    let env = common::env().await;
+    mount_nodes(&env, ResponseTemplate::new(403).insert_header("retry-after", "60")).await;
+    assert!(matches!(env.engine.refresh(vec![2]).await, Err(fl_sync::Error::RateLimited { .. })));
+    assert!(matches!(env.engine.refresh(vec![2]).await, Err(fl_sync::Error::RateLimited { .. })));
+    assert_eq!(asked(&env, "nodes(ids:$ids)").await, 1);
+}
+
+/// `sync_now` asks every source again, however fresh. Only the inbox keeps to
+/// the interval GitHub gave.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_now_asks_every_source_but_the_inbox() {
+    let env = common::env().await;
+    env.db.write(|c| c.execute_batch("UPDATE repos SET pinned = 1 WHERE id = 1")).unwrap();
+    for list in ["/user/repos", "/user/starred", "/repos/o/r/labels", "/repos/o/r/contributors"] {
+        Mock::given(method("GET"))
+            .and(path(list))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&env.server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(200).insert_header("x-poll-interval", "60").set_body_json(json!([])))
+        .mount(&env.server)
+        .await;
+    mount_empty_graphql(&env).await;
+    let sources = ["/user/repos", "/repos/o/r/labels", "search(query", "/user/following", "/notifications"];
+    let counts = async || {
+        let mut n = Vec::new();
+        for s in sources {
+            n.push(asked(&env, s).await);
+        }
+        n
+    };
+    env.engine.sync_once().await;
+    env.assert_all_synced().await;
+    let first = counts().await;
+    assert!(first.iter().all(|n| *n > 0), "{first:?}");
+    env.engine.sync_once().await;
+    assert_eq!(counts().await, first, "nothing is due");
+
+    env.engine.sync_now().await.unwrap();
+    env.engine.sync_once().await;
+    let second = counts().await;
+    assert_eq!(second[4], first[4], "the inbox");
+    assert!(second[..4].iter().zip(&first).all(|(b, a)| b > a), "{first:?} {second:?}");
+}

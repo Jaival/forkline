@@ -153,6 +153,41 @@ here before choosing the 30 s.
 **Verify:** tests with a check that finishes while `updatedAt` stays the same;
 no request while the window is hidden; `open_cached_item_ms` stays under 30.
 
+**Measured cost (2026-12-25, `rateLimit { cost }` in GitHub's answer; the
+limit is 5,000 points an hour):**
+
+| Request | Points |
+|---|---|
+| Refresh of one pull request | 1 |
+| 10 pull requests at once (also a page of a repository's pull requests) | 6 |
+| A page of 50 issues | 2 |
+| Overview of a repository, one search | 1 each |
+
+A pinned repository costs 9 points every 5 minutes, 108 an hour. With 10 of
+them and the searches, sync takes about 1,120 points an hour (22 %). A pull
+request with running checks on show adds at most 120, an opened item 1, "Sync
+now" about 95. So 30 s is fine. Without any of this, about 23 pinned
+repositories alone take half of the limit.
+
+**As built (2026-12-25):**
+
+- Migration `0016` adds `issues.fetched_at`.
+- The reading pane asks (`views/reading/fresh.rs`), when it is drawn: only the
+  item on show is, so a cached view behind another one asks for nothing. An
+  item must be on show for 300 ms first, so `J` `J` `J` through a queue asks
+  only for the last one.
+- "Opened" also means: gone back to, and on show when the window becomes
+  active after 60 s or more.
+- Checks run while the combined state is pending or any check has not
+  completed: one failed check already sets the combined state.
+- `Engine::refresh` runs one call after the other, and not during a limit. The
+  second call for an item waits for the first and sends nothing.
+- "Sync now" also fetches the item on show. It leaves the inbox out: that is
+  asked every minute anyway.
+- The pass when the window becomes active only starts what is due, at most 10 s
+  sooner than the loop would. Fetching the item on show is what helps there.
+- `open_cached_item_ms`: not measured.
+
 ### 4. Every inbox row opens (problem 5)
 
 - `write_issue` links waiting notifications of the same repository and number.
