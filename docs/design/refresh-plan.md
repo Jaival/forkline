@@ -506,6 +506,25 @@ needs a reason).
 
 **Verify:** a capture of each screen in dark and light.
 
+**As built (2026-12-24):**
+
+- Home, Search, Explore, Repositories, Settings and the menus had the new look
+  from steps 1 to 3. What changed here are the dialogs and two bars.
+- Palette and recent items have no lines around the list and share the line at
+  the bottom (`popup_footer`). The line under the palette's text field is
+  drawn by the kit's `Command`, which has no option for it. The picked recent
+  item is a fill, as in the palette, not a ring in the accent colour.
+- Appearance, sign-in and the merge dialog share `dialog_title`. The merge
+  methods are the toggle of Appearance, so `segment` moved to `parts.rs` after
+  all; the toggle in the action bar keeps its own size.
+- The note about repositories pinned by the app, and the picker for labels and
+  assignees, were bars over the full width with a line below. Both are boxes
+  now; the picker is as wide as the thread.
+- One `border_[rblt]_1` is left: beside the file list in an item's own tab
+  (`reading.rs`). It has the colour `edge`, for High contrast.
+- Not in the plan: a pin, and the choice of what is synced, also ignored a
+  failed write. They are reported now, like the merge method.
+
 ### 8. Close
 
 - `DESIGN.md`: a "Layout and colour" section (frame, sheet, ladder, state
