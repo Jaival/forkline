@@ -2,9 +2,9 @@
 
 ## Always Important
 
-A queued GitHub write (comment, approval, merge, close) that goes out under the wrong account's token. Each account has its own database (`docs/adr/0002-one-database-per-account.md`). `Engine::process_actions` sends queued actions with the token from `verified_token` (`crates/fl-sync/src/engine.rs:371`), which rejects a token whose user id differs from the database owner (`engine.rs:201`). A bug here can merge or comment as the wrong person, and it cannot be undone.
+A queued GitHub write (comment, approval, merge, close) that goes out under the wrong account's token. Each account has its own database (`docs/adr/0002-one-database-per-account.md`). `Engine::process_actions` sends queued actions with the token from `verified_token` (`crates/fl-sync/src/engine/actions.rs`), which rejects a token whose user id differs from the database owner (`engine/auth.rs`). A bug here can merge or comment as the wrong person, and it cannot be undone.
 
-This is a pattern: every path that needs a token must go through `verified_token` (`engine.rs:317`, `engine.rs:371`, `engine.rs:479`, `crates/fl-app/src/store.rs:220`). Flag a new caller that reads a token from `auth.rs` directly, or a query that crosses account databases. A claim about behavior needs a file and line.
+This is a pattern: every path that needs a token must go through `verified_token` (`process_actions` in `engine/actions.rs`, `refresh` and `try_sync` in `engine/schedule.rs`, `crates/fl-app/src/store.rs:220`). Flag a new caller that reads a token from `auth.rs` directly, or a query that crosses account databases. A claim about behavior needs a file and line.
 
 ## Check these paths
 
