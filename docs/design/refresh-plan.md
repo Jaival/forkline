@@ -444,7 +444,11 @@ with the same list element as the inbox. B7.
   are limited to the pane, and in split view the right half of a long diff
   (with the comments in it) has to be scrolled to. The branch of a comment
   starts at a fixed place, because the width of the line numbers is private.
-- Bench: not run yet. The laptop was on battery, and the bench needs AC power.
+- Bench against `refresh-thread`, 4 runs each, medians (base, new):
+  `diff_scroll_fps` 213 / 240, `search_p95_ms` 15.8 / 14.9, `launch_ms`
+  402 / 441. `app_startup_ms` passes with both builds in the first run of a
+  series (59 / 55) and can miss its budget of 70 with both in a warm run
+  (69-72 / 75-81); the CPU probe is slower in the same runs.
 
 ### 6. Repository page and empty panes
 
@@ -461,6 +465,33 @@ of `section`s. A colour that cannot be saved is reported: `repo_color.rs:27`
 ignores the failed write today.
 
 **Verify:** repo tests; captures of every empty state.
+
+**As built (2026-12-24):**
+
+- The commits are the left column, on the line of the logo. Growth, languages,
+  releases and contributors are the right one; it goes under the commits when
+  there is no room beside them.
+- The open pull requests and issues are two links at the top ("doors") that
+  open the lists filtered to the repository.
+- The top row stays while the page scrolls: what sync gets, Pin, Open on
+  GitHub, and `⋯` with the colour.
+- The language colours are a table in `views/repo/languages.rs`, from GitHub's
+  linguist. A language that is not in it is grey.
+- The pinned repository is lit in the sidebar while its page is open. The
+  mockup has this; the plan did not say it.
+- Empty panes are in `views/empty.rs`. The line has four forms: it turns to
+  the text (every plain empty state), a second branch goes to the key hints
+  (nothing selected), a branch joins it (Inbox is empty), or it only runs
+  through (beside a list that has nothing for its filter).
+- Beside a list the reading pane says why the list is empty, and the list
+  column stays blank. Only a filter without a result is said in the list,
+  with its "Clear filter" button.
+- With nothing selected the reading pane says what is in the list: "4 unread
+  of 9 in the inbox", "519 items in Pull requests", "12 items with this
+  filter".
+- A pane that loads shows its text without the line, which would only flash.
+- `commit_row` and the file list share `stem_gap`; the empty panes share
+  `kbd` with the palette and the recent items.
 
 ### 7. Everything else
 

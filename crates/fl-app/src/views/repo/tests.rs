@@ -24,11 +24,12 @@ fn open(cx: &mut TestAppContext, dir: &std::path::Path, repo_id: i64) -> (gpui_k
 }
 
 #[test]
-fn shares_sort_largest_first() {
-    let langs = |l: &[(&str, u64)]| l.iter().map(|(n, b)| LanguageShare { name: (*n).into(), bytes: *b }).collect::<Vec<_>>();
-    assert_eq!(language_shares(&langs(&[("Go", 1), ("Rust", 3)])), [("Rust".to_owned(), 75.), ("Go".to_owned(), 25.)]);
-    assert!(language_shares(&langs(&[("Go", 0)])).is_empty());
-    assert_eq!(language_color("Rust"), language_color("Rust"));
+fn star_growth_names_the_days_it_covers() {
+    let growth = |points: &[(i64, u32)]| growth(&points.iter().map(|&(day, stars)| StarPoint { day, stars }).collect::<Vec<_>>());
+    assert_eq!(growth(&[(1, 10), (20, 1_200), (61, 1_310)]).as_deref(), Some("+1,300 in 60 days"));
+    assert_eq!(growth(&[(1, 10), (2, 8)]).as_deref(), Some("\u{2212}2 in 1 day"));
+    assert_eq!(growth(&[(1, 10)]), None);
+    assert_eq!(growth(&[]), None);
 }
 
 #[test]
@@ -129,4 +130,22 @@ fn picking_a_colour_shows_at_once_and_is_saved(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(repo_color("acme/rocket", cx), auto));
     assert_eq!(query_i64(cx, "SELECT count(*) FROM repos WHERE color IS NOT NULL"), 0);
+}
+
+/// A colour the database refuses goes back, and says so.
+#[gpui_kit::test]
+fn a_colour_that_is_not_saved_goes_back_and_says_so(cx: &mut TestAppContext) {
+    use crate::theme::{ActivePalette as _, repo_color};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, ws, _view) = open(cx, dir.path(), 1);
+    let auto = cx.read(|cx| repo_color("acme/rocket", cx));
+    let other = cx.read(|cx| (0..10u8).find(|i| cx.palette().repo(*i) != auto).unwrap());
+    crate::test_support::drop_table(cx, "repos");
+    cx.update(|cx| crate::repo_color::set(&crate::accounts::Accounts::active(cx), 1, "acme/rocket", Some(other), cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(repo_color("acme/rocket", cx), auto);
+        let text = ws.read(cx).sync_watch().read(cx).notice().cloned().unwrap_or_default();
+        assert!(text.starts_with("Cannot save the colour: "), "{text}");
+    });
 }

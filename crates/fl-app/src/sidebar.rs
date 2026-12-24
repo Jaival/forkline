@@ -116,11 +116,13 @@ fn pinned_heading(nav: &Nav, cx: &App) -> Div {
     })
 }
 
-fn pinned_row(ws: &Entity<Workspace>, r: &RepoSummary, cx: &App) -> impl IntoElement + use<> {
+fn pinned_row(nav: &Nav, r: &RepoSummary, cx: &App) -> impl IntoElement + use<> {
     let p = cx.palette();
     let name = format!("{}/{}", r.owner, r.name);
-    let ws = ws.clone();
+    let ws = nav.ws.clone();
     let repo_id = r.id;
+    let selected = *nav.active == ViewRef::Repo { repo_id };
+    let (bg, fg) = if selected { (p.selected, p.text_strong) } else { (p.hover.opacity(0.), p.text_muted) };
     let counts = format!("{} · {}", r.open_prs, r.open_issues);
     let tip = format!("{name}\n{} open PRs · {} open issues", r.open_prs, r.open_issues);
     let row = h_flex()
@@ -131,7 +133,7 @@ fn pinned_row(ws: &Entity<Workspace>, r: &RepoSummary, cx: &App) -> impl IntoEle
         .gap(px(11.))
         .items_center()
         .rounded(RADIUS_MD)
-        .text_color(p.text_muted)
+        .text_color(fg)
         .cursor_pointer()
         .child(crate::repo_color::dot(&name, cx))
         // The owner is often the same on every row: show the name, the
@@ -140,7 +142,7 @@ fn pinned_row(ws: &Entity<Workspace>, r: &RepoSummary, cx: &App) -> impl IntoEle
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(div().text_small().child(counts))
         .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.open(ViewRef::Repo { repo_id }, window, cx)));
-    crate::motion::hover_bg(row, p.hover.opacity(0.), Some(p.hover))
+    crate::motion::hover_bg(row, bg, (!selected).then_some(p.hover))
 }
 
 /// The pinned repositories, or a hint when there are none.
@@ -151,7 +153,7 @@ fn pinned_list(nav: &Nav, cx: &App) -> impl IntoElement + use<> {
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .children(nav.pinned.iter().map(|r| pinned_row(nav.ws, r, cx)))
+        .children(nav.pinned.iter().map(|r| pinned_row(nav, r, cx)))
         .when(nav.pinned.is_empty(), |list| {
             // Pinned repos get every issue and PR synced; without
             // any, the lists show only the viewer's own items.

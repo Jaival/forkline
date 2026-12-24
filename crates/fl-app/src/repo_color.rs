@@ -17,18 +17,26 @@ pub fn dot(full_name: &str, cx: &App) -> Div {
 }
 
 /// Pick colour `index` (`None`: back to the one from the name) for a repo:
-/// saved in the background, shown at once in every window.
+/// saved in the background, shown at once in every window. If it cannot be
+/// saved, the old one comes back.
 pub fn set(store: &Entity<Store>, repo_id: i64, full_name: &str, index: Option<u8>, cx: &mut App) {
-    if !cx.has_global::<RepoColors>() {
-        cx.set_global(RepoColors::default());
-    }
-    cx.global_mut::<RepoColors>().set(full_name, index);
+    let colors = cx.default_global::<RepoColors>();
+    let before = colors.picked(full_name);
+    colors.set(full_name, index);
+    cx.refresh_windows();
     let db = store.read(cx).db().clone();
-    cx.background_spawn(async move {
-        let _ = db.write(|c| repo::set_color(c, repo_id, index));
+    let write = cx.background_spawn(async move { db.write(|c| repo::set_color(c, repo_id, index)) });
+    let (store, full_name) = (store.clone(), full_name.to_owned());
+    cx.spawn(async move |cx| {
+        if let Err(e) = write.await {
+            cx.update(|cx| {
+                cx.global_mut::<RepoColors>().set(&full_name, before);
+                cx.refresh_windows();
+                Store::notice(&store, format!("Cannot save the colour: {e}"), cx);
+            });
+        }
     })
     .detach();
-    cx.refresh_windows();
 }
 
 /// "Automatic" plus the ten colours, the repo's current pick checked.

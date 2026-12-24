@@ -1,33 +1,56 @@
-//! Repo overview: header with Pin, open PR / issue cards (they open the
-//! repo's queues), languages, star history, recent commits, releases and
+//! Repo page: name and facts, two doors to the repo's open pull requests and
+//! issues, and the recent commits; beside them stars, languages, releases and
 //! contributors. `p` pins.
 
+mod languages;
+
 use fl_db::queries::repo;
-use fl_types::{LanguageShare, RepoOverview, Scope};
+use fl_types::{CheckState, CommitRow, RepoOverview, Scope, StarPoint};
+use fl_ui::avatar;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use crate::motion::hover_bg;
-use crate::motion::DropdownMenu as _;
-use gpui_kit::component::menu::{PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, canvas, div, point, px, rgb,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, Window, canvas, div, fill, point, px, relative, rgb, size,
 };
 
 use super::repos::{set_pinned, set_sync_mine};
 use super::{Built, Load, TogglePin};
-use crate::github::github_url;
-use crate::theme::ActivePalette as _;
 use crate::bench;
-use crate::parts::{self, DOT, dot};
+use crate::github::github_url;
+use crate::icons::{ListIcons, Mark};
+use crate::motion::{DropdownMenu as _, hover_bg};
+use crate::parts::{DOT, branch_end, dot, stem, stem_gap};
+use crate::repo_color;
 use crate::store::{self, Store};
+use crate::text::{ago, grouped};
+use crate::theme::{ActivePalette as _, RADIUS_LG, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
-use crate::theme::{RADIUS, TextScale as _, scaled};
+
+/// The text's distance from the edges of the sheet.
+const LEFT: f32 = 44.;
+const RIGHT: f32 = 51.;
+/// The widest page.
+const WIDTH: f32 = 1090.;
+/// The column beside the commits; under them when they have less than
+/// `COMMITS_MIN`.
+const ASIDE: f32 = 270.;
+const COMMITS_MIN: f32 = 520.;
+const COLUMN_GAP: f32 = 58.;
+
+/// A commit: its height, the middle of the line, the dot of a branch off it,
+/// and the start of the text.
+const COMMIT_ROW: f32 = 37.;
+const STEM: f32 = 5.;
+const DOT_CENTER: f32 = 18.;
+const COMMIT_LEFT: f32 = 35.;
 
 pub struct RepoView {
     store: Entity<Store>,
@@ -39,25 +62,6 @@ pub struct RepoView {
     scroll: ScrollHandle,
     focus: FocusHandle,
     _store: Subscription,
-}
-
-/// Percent share per language, largest first. Empty when there are no bytes.
-fn language_shares(languages: &[LanguageShare]) -> Vec<(String, f32)> {
-    let total: u64 = languages.iter().map(|l| l.bytes).sum();
-    if total == 0 {
-        return Vec::new();
-    }
-    let mut shares: Vec<_> =
-        languages.iter().map(|l| (l.name.clone(), (l.bytes as f64 / total as f64 * 100.) as f32)).collect();
-    shares.sort_by(|a, b| b.1.total_cmp(&a.1));
-    shares
-}
-
-/// A stable colour per language name.
-fn language_color(name: &str) -> u32 {
-    const COLORS: [u32; 8] = [0xdea584, 0x3178c6, 0x00add8, 0x3572a5, 0x89e051, 0xe34c26, 0x563d7c, 0xb07219];
-    let h = name.chars().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
-    COLORS[h as usize % COLORS.len()]
 }
 
 /// `YYYY-MM-DD` (UTC) of unix seconds.
@@ -136,306 +140,373 @@ impl RepoView {
     }
 }
 
-fn section(title: impl Into<SharedString>, body: impl IntoElement, cx: &App) -> AnyElement {
-    let theme = *cx.palette();
-    v_flex()
-        .flex_1()
+/// Everything under the top row. The second column goes under the first when
+/// both do not fit.
+fn page(o: &RepoOverview, cx: &App) -> Div {
+    let main = v_flex()
+        // Beside the second column it takes all the free width.
+        .flex_grow(1000.)
+        .flex_basis(scaled(COMMITS_MIN))
         .min_w_0()
-        .gap(px(8.))
-        .p(px(14.))
-        .rounded(RADIUS)
-        .border_1()
-        .border_color(theme.border)
-        .child(div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme.text_muted).child(title.into().to_uppercase()))
-        .child(body)
-        .into_any_element()
-}
-
-fn muted(text: &'static str, cx: &App) -> AnyElement {
-    div().text_body().text_color(cx.palette().text_muted).child(text).into_any_element()
-}
-
-fn card(id: &'static str, count: u32, label: &'static str, view: ViewRef, cx: &App) -> AnyElement {
-    let theme = *cx.palette();
-    let card = v_flex()
-        .id(id)
-        .test_support()
-        .flex_1()
-        .p(px(14.))
-        .rounded(RADIUS)
-        .border_1()
-        .border_color(theme.border)
-        .cursor_pointer()
-        .on_click(move |_, window, cx| window.dispatch_action(Box::new(OpenView(view.clone())), cx));
-    hover_bg(card, theme.raised.opacity(0.), Some(theme.raised))
-        .child(div().text_size(scaled(24.)).line_height(scaled(30.)).font_weight(FontWeight::SEMIBOLD).child(count.to_string()))
-        .child(div().text_body().text_color(theme.text_muted).child(label))
-        .into_any_element()
-}
-
-fn languages(o: &RepoOverview, cx: &App) -> AnyElement {
-    let shares = language_shares(&o.languages);
-    if shares.is_empty() {
-        return muted("No language data.", cx);
-    }
-    let theme = *cx.palette();
+        .gap(px(25.))
+        .child(doors(o, cx))
+        .child(section(format!("Recent commits on {}", o.default_branch), None, commits(o, cx), cx));
+    let aside = h_flex()
+        .flex_grow(1.)
+        .flex_basis(scaled(ASIDE))
+        .flex_wrap()
+        .items_start()
+        .gap_x(px(COLUMN_GAP))
+        .gap_y(px(24.))
+        .children(
+            [
+                section("Stars", growth(&o.star_history), stars(o, cx), cx),
+                section("Languages", None, languages(o, cx), cx),
+                section("Releases", None, releases(o, cx), cx),
+                section("Top contributors", None, contributors(o, cx), cx),
+            ]
+            .map(|section| section.w(scaled(ASIDE))),
+        );
     v_flex()
-        .gap(px(8.))
+        .w_full()
+        .max_w(px(WIDTH))
+        .pl(px(LEFT))
+        .pr(px(RIGHT))
+        .pt(px(11.))
+        .pb(px(30.))
+        .gap(px(31.))
+        .child(head(o, cx))
+        .child(h_flex().flex_wrap().items_start().gap_x(px(COLUMN_GAP)).gap_y(px(31.)).child(main).child(aside))
+}
+
+/// Name, description and facts.
+fn head(o: &RepoOverview, cx: &App) -> Div {
+    let p = *cx.palette();
+    let count = |id: &'static str, icon: Icon, n: u32, tip: String| {
+        h_flex()
+            .id(id)
+            .gap(px(6.))
+            .child(icon.with_size(px(14.)))
+            .child(grouped(n))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+    };
+    let (star, mine) = if o.starred {
+        (Icon::empty().path("icons/star-fill.svg").text_color(p.star), ", one from you")
+    } else {
+        (Icon::new(IconName::Star), "")
+    };
+    let branch = h_flex().gap(px(6.)).child("Default branch").child(
+        div().font_family(cx.theme().mono_font_family.clone()).text_color(p.accent_text).child(o.default_branch.clone()),
+    );
+    v_flex()
+        .child(div().text_reading_title().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child(o.name.clone()))
         .child(
-            h_flex().h(px(8.)).w_full().rounded_full().overflow_hidden().children(
-                shares.iter().map(|(name, pct)| div().h_full().w(gpui_kit::relative(pct / 100.)).bg(rgb(language_color(name)))),
-            ),
+            div()
+                .pt(px(4.))
+                .text_body()
+                .text_color(p.text_body)
+                .child(o.description.clone().unwrap_or_else(|| "No description.".into())),
         )
-        .child(h_flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).text_body().children(shares.iter().map(|(name, pct)| {
+        .child(
             h_flex()
-                .gap(px(6.))
-                .items_center()
-                .child(dot(DOT, rgb(language_color(name)).into()))
-                .child(name.clone())
-                .child(div().text_color(theme.text_muted).child(format!("{pct:.1}%")))
-        })))
+                .pt(px(11.))
+                .flex_wrap()
+                .gap_x(px(18.))
+                .gap_y(px(4.))
+                .text_secondary()
+                .text_color(p.text_muted)
+                .child(count("repo-stars", star, o.stars, format!("{} stars{mine}", grouped(o.stars))))
+                .child(count("repo-forks", Icon::new(IconName::GitFork), o.forks, format!("{} forks", grouped(o.forks))))
+                .child(branch)
+                .child(o.license.clone().unwrap_or_else(|| "No license".into())),
+        )
+}
+
+/// The ways into the repo's open pull requests and issues.
+fn doors(o: &RepoOverview, cx: &App) -> Div {
+    let p = *cx.palette();
+    let door = |id: &'static str, mark: Mark, count: u32, label: &'static str, view: ViewRef| {
+        let door = h_flex()
+            .id(id)
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h(scaled(47.))
+            .pl(px(15.))
+            .pr(px(13.))
+            .gap(px(9.))
+            .rounded(RADIUS_LG)
+            .border_1()
+            .border_color(p.edge)
+            .text_body()
+            .text_color(p.text_body)
+            .cursor_pointer()
+            .on_click(move |_, window, cx| window.dispatch_action(Box::new(OpenView(view.clone())), cx))
+            .child(mark.icon(ListIcons::get(cx)).with_size(px(16.)).flex_none().text_color(mark.color(&p).fg))
+            .child(div().text_dialog_title().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child(grouped(count)))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).flex_none().text_color(p.text_muted));
+        hover_bg(door, p.raised, Some(p.highlight))
+    };
+    let repo_id = Some(o.id);
+    h_flex()
+        .gap(px(9.))
+        .child(door("repo-open-prs", Mark::PrOpen, o.open_prs, "open pull requests", ViewRef::Pulls { repo_id }))
+        .child(door("repo-open-issues", Mark::IssueOpen, o.open_issues, "open issues", ViewRef::Issues { repo_id }))
+}
+
+/// A title, a `note` at the end of its line, and what goes under it.
+fn section(title: impl Into<SharedString>, note: Option<String>, body: impl IntoElement, cx: &App) -> Div {
+    let p = *cx.palette();
+    v_flex()
+        .gap(px(7.))
+        .child(
+            h_flex()
+                .justify_between()
+                .child(div().text_body().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child(title.into()))
+                .children(note.map(|note| div().text_small().text_color(p.text_muted).child(note))),
+        )
+        .child(body)
+}
+
+/// What a section without content says.
+fn nothing(text: &'static str, cx: &App) -> Div {
+    div().text_secondary().text_color(cx.palette().text_muted).child(text)
+}
+
+fn commits(o: &RepoOverview, cx: &App) -> Div {
+    if o.commits.is_empty() {
+        return nothing("No cached commits. Pin this repository to sync them.", cx);
+    }
+    let now = fl_sync::now();
+    v_flex().children(o.commits.iter().enumerate().map(|(ix, commit)| commit_row(ix, commit, now, cx)))
+}
+
+/// A commit on the branch's line. One with failed checks hangs beside it.
+fn commit_row(ix: usize, commit: &CommitRow, now: i64, cx: &App) -> AnyElement {
+    let p = *cx.palette();
+    let checks = commit.check_state.as_deref().and_then(CheckState::parse);
+    let on_line = |mark: Div| vec![stem_gap(STEM, 13., p.bg).child(mark)];
+    let (mark, status) = match checks {
+        Some(CheckState::Failure) => {
+            (branch_end(STEM, DOT_CENTER, scaled(COMMIT_ROW / 2.), p.closed.fg).into(), Some(("Checks failed", p.closed.fg)))
+        }
+        Some(CheckState::Pending) => (
+            on_line(div().size(px(9.)).rounded_full().border_2().border_color(p.pending.fg)),
+            Some(("Checks running", p.pending.fg)),
+        ),
+        Some(CheckState::Success) | None => (on_line(dot(DOT, p.text_muted)), None),
+    };
+    let day = date(commit.authored_at);
+    let tip = if checks == Some(CheckState::Success) { format!("{day} \u{b7} Checks passed") } else { day };
+    h_flex()
+        .id(("repo-commit", ix))
+        .relative()
+        .h(scaled(COMMIT_ROW))
+        .pl(px(COMMIT_LEFT))
+        .gap(px(11.))
+        .child(stem(STEM, ix > 0, true, &p))
+        .children(mark)
+        .child(div().min_w_0().truncate().text_body().text_color(p.text).child(commit.headline.clone()))
+        .children(status.map(|(text, color)| {
+            div().flex_none().text_small().font_weight(FontWeight::MEDIUM).text_color(color).child(text)
+        }))
+        .child(
+            h_flex()
+                .flex_none()
+                .ml_auto()
+                .gap(px(13.))
+                .text_small()
+                .text_color(p.text_muted)
+                .child(commit.author.clone().unwrap_or_else(|| "unknown".into()))
+                .child(div().font_family(cx.theme().mono_font_family.clone()).child(commit.oid.chars().take(7).collect::<String>()))
+                .child(div().min_w(scaled(36.)).text_right().child(ago(now - commit.authored_at))),
+        )
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .into_any_element()
 }
 
-/// A line through the star counts, scaled into its box.
-fn sparkline(values: Vec<u32>, color: Hsla) -> AnyElement {
+/// "+97 in 60 days", from the first known day to the last.
+fn growth(history: &[StarPoint]) -> Option<String> {
+    let [first, .., last] = history else { return None };
+    let sign = if last.stars < first.stars { '\u{2212}' } else { '+' };
+    let days = last.day - first.day;
+    let s = if days == 1 { "" } else { "s" };
+    Some(format!("{sign}{} in {days} day{s}", grouped(last.stars.abs_diff(first.stars))))
+}
+
+fn stars(o: &RepoOverview, cx: &App) -> Div {
+    if o.star_history.len() < 2 {
+        return nothing("Not enough history yet.", cx);
+    }
+    div().h(scaled(53.)).child(sparkline(o.star_history.iter().map(|day| day.stars).collect(), cx.palette().accent))
+}
+
+/// A line through the star counts, scaled into its box, with a dot on the last.
+fn sparkline(values: Vec<u32>, color: Hsla) -> impl IntoElement {
+    const DOT: f32 = 7.;
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
+            // The dot stays inside the box.
+            let bounds = bounds.inset(px(DOT / 2.));
             let min = values.iter().copied().min().unwrap_or(0) as f32;
             let span = (values.iter().copied().max().unwrap_or(0) as f32 - min).max(1.);
             let last = (values.len() - 1) as f32;
+            let at = |i: usize| {
+                let up = (values[i] as f32 - min) / span;
+                bounds.origin + point(bounds.size.width * (i as f32 / last), bounds.size.height * (1. - up))
+            };
             let mut path = PathBuilder::stroke(px(2.));
-            for (i, v) in values.iter().enumerate() {
-                let x = bounds.origin.x + bounds.size.width * (i as f32 / last);
-                let y = bounds.origin.y + bounds.size.height * (1. - (*v as f32 - min) / span);
-                if i == 0 { path.move_to(point(x, y)) } else { path.line_to(point(x, y)) }
+            path.move_to(at(0));
+            for i in 1..values.len() {
+                path.line_to(at(i));
             }
             if let Ok(path) = path.build() {
                 window.paint_path(path, color);
             }
+            let end = Bounds::centered_at(at(values.len() - 1), size(px(DOT), px(DOT)));
+            window.paint_quad(fill(end, color).corner_radii(px(DOT / 2.)));
         },
     )
-    .h(scaled(40.))
-    .w_full()
-    .into_any_element()
+    .size_full()
 }
 
-fn commits(o: &RepoOverview, cx: &App) -> AnyElement {
-    if o.commits.is_empty() {
-        return muted("No cached commits. Pin this repository to sync them.", cx);
+/// A line of the second column.
+fn line(cx: &App) -> Div {
+    h_flex().h(scaled(25.)).gap(px(8.)).text_secondary().text_color(cx.palette().text_body)
+}
+
+/// The value at the end of a [`line`].
+fn value(text: String, cx: &App) -> Div {
+    div().flex_none().ml_auto().text_small().text_color(cx.palette().text_muted).child(text)
+}
+
+fn languages(o: &RepoOverview, cx: &App) -> Div {
+    let shares = languages::shares(&o.languages);
+    if shares.is_empty() {
+        return nothing("No language data.", cx);
     }
-    let theme = *cx.palette();
-    v_flex()
-        .children(o.commits.iter().map(|c| {
-            let dot = match c.check_state.as_deref() {
-                Some("SUCCESS") => theme.open.fg,
-                Some("FAILURE" | "ERROR") => theme.closed.fg,
-                Some("PENDING") => theme.pending.fg,
-                _ => theme.text_faint,
-            };
-            h_flex()
-                .gap(px(10.))
-                .py(px(5.))
-                .items_center()
-                .text_body()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(parts::dot(DOT, dot))
-                .child(div().flex_1().min_w_0().truncate().child(c.headline.clone()))
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap(px(6.))
-                        .text_small()
-                        .text_color(theme.text_muted)
-                        .child(c.author.clone().unwrap_or_else(|| "unknown".into()))
-                        .child(div().font_family(cx.theme().mono_font_family.clone()).child(c.oid.chars().take(7).collect::<String>()))
-                        .child(date(c.authored_at)),
-                )
-        }))
-        .into_any_element()
+    let color = |name: &str| languages::color(name).map_or(cx.palette().text_faint, |hex| rgb(hex).into());
+    let bar = h_flex().h(px(6.)).mb(px(5.)).gap(px(2.)).children(
+        shares.iter().map(|(name, share)| div().h_full().min_w(px(5.)).w(relative(share / 100.)).rounded(px(3.)).bg(color(name))),
+    );
+    v_flex().child(bar).children(shares.iter().map(|(name, share)| {
+        line(cx).child(dot(DOT, color(name))).child(div().min_w_0().truncate().child(name.clone())).child(value(format!("{share:.1}%"), cx))
+    }))
 }
 
-fn releases(o: &RepoOverview, cx: &App) -> AnyElement {
+fn releases(o: &RepoOverview, cx: &App) -> Div {
     if o.releases.is_empty() {
-        return muted("No releases.", cx);
+        return nothing("No releases.", cx);
     }
-    let theme = *cx.palette();
-    v_flex()
-        .gap(px(4.))
-        .children(o.releases.iter().map(|r| {
-            h_flex()
-                .gap(px(8.))
-                .text_body()
-                .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).child(r.tag.clone()))
-                .child(div().flex_1().min_w_0().truncate().text_color(theme.text_muted).child(r.name.clone().unwrap_or_default()))
-                .child(div().flex_none().text_small().text_color(theme.text_muted).child(r.published_at.map(date).unwrap_or_default()))
-        }))
-        .into_any_element()
+    let now = fl_sync::now();
+    v_flex().children(o.releases.iter().enumerate().map(|(ix, release)| {
+        line(cx)
+            .id(("repo-release", ix))
+            .child(div().flex_none().font_family(cx.theme().mono_font_family.clone()).child(release.tag.clone()))
+            .child(div().min_w_0().truncate().child(release.name.clone().unwrap_or_default()))
+            .when_some(release.published_at, |d, at| {
+                d.child(value(ago(now - at), cx)).tooltip(move |window, cx| Tooltip::new(date(at)).build(window, cx))
+            })
+    }))
 }
 
-fn contributors(o: &RepoOverview, cx: &App) -> AnyElement {
+fn contributors(o: &RepoOverview, cx: &App) -> Div {
     if o.contributors.is_empty() {
-        return muted("No contributor data.", cx);
+        return nothing("No contributor data.", cx);
     }
-    let theme = *cx.palette();
-    v_flex()
-        .gap(px(4.))
-        .children(o.contributors.iter().map(|c| {
-            h_flex()
-                .justify_between()
-                .text_body()
-                .child(c.login.clone())
-                .child(div().text_color(theme.text_muted).child(c.contributions.to_string()))
-        }))
-        .into_any_element()
+    v_flex().children(o.contributors.iter().map(|person| {
+        line(cx)
+            .child(avatar(&person.login, 18., cx.palette().avatar(&person.login)))
+            .child(div().min_w_0().truncate().child(person.login.clone()))
+            .child(value(grouped(person.contributions), cx))
+    }))
 }
 
 impl RepoView {
-    fn overview_element(&self, o: &RepoOverview, cx: &mut Context<Self>) -> AnyElement {
-        let store = self.store.clone();
-        let theme = *cx.palette();
+    /// Whose repository it is, and what to do with it.
+    fn top(&self, o: &RepoOverview, cx: &App) -> Div {
+        let p = *cx.palette();
         let (id, pinned) = (o.id, o.pinned);
         let full_name = format!("{}/{}", o.owner, o.name);
-        let stats = [
-            format!("{} {} stars", if o.starred { "\u{2605}" } else { "\u{2606}" }, o.stars),
-            format!("{} forks", o.forks),
-            format!("Default branch: {}", o.default_branch),
-            format!("License: {}", o.license.as_deref().unwrap_or("none")),
-        ];
-        let header = v_flex()
-            .gap(px(6.))
+        let url = github_url(&full_name, None, false);
+        let button = |id: &'static str| Button::new(id).small().ghost().text_color(p.text_muted);
+        let icon = |icon: IconName| Icon::new(icon).with_size(px(15.));
+        let pin = Button::new("repo-pin")
+            .small()
+            .map(|b| if pinned { b.ghost().text_color(p.text_muted) } else { b.primary() })
+            .icon(icon(IconName::Pin))
+            .label(if pinned { "Unpin" } else { "Pin" })
+            .tooltip(if pinned { "Unpin (P)" } else { "Pin (P)" })
+            .on_click({
+                let store = self.store.clone();
+                move |_, _, cx| set_pinned(&store, id, !pinned, cx)
+            });
+        h_flex()
+            .flex_none()
+            .pt(px(11.))
+            .pl(px(LEFT))
+            .pr(px(12.))
+            .gap(px(8.))
+            .text_secondary()
+            .text_color(p.text_muted)
+            .child(repo_color::dot(&full_name, cx))
+            .child(div().flex_1().min_w_0().truncate().child(o.owner.clone()))
             .child(
                 h_flex()
-                    .gap(px(10.))
-                    .items_center()
-                    .child(Icon::new(IconName::BookMarked).with_size(px(18.)).text_color(theme.text_muted))
+                    .flex_none()
+                    .h(scaled(29.))
+                    .gap(px(2.))
+                    .when(pinned, |d| d.child(self.sync_scope(button("repo-sync-scope"), id, o.sync_mine)))
+                    .child(pin)
                     .child(
-                        h_flex()
-                            .flex_1()
-                            .gap(px(6.))
-                            .text_reading_title()
-                            .items_center()
-                            .child(crate::repo_color::dot(&full_name, cx))
-                            .child(div().text_color(theme.text_muted).child(format!("{} /", o.owner)))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(o.name.clone())),
-                    )
-                    .child({
-                        let full_name = full_name.clone();
-                        Button::new("repo-color")
-                            .small()
-                            .outline()
-                            .dropdown_caret(true)
-                            .child(
-                                h_flex()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .child(crate::repo_color::dot(&full_name, cx))
-                                    .child("Colour"),
-                            )
-                            .dropdown_menu({
-                                let store = store.clone();
-                                move |menu, _, cx| crate::repo_color::menu_items(menu, &store, id, &full_name, cx)
-                            })
-                    })
-                    .when(pinned, |h| {
-                        let mine = o.sync_mine;
-                        h.child(
-                            Button::new("repo-sync-scope")
-                                .small()
-                                .outline()
-                                .dropdown_caret(true)
-                                .label(if mine { "Sync: items that involve me" } else { "Sync: all items" })
-                                .dropdown_menu({
-                                let store = store.clone();
-                                move |menu, _, _| {
-                                    let (all, mine_only) = (store.clone(), store.clone());
-                                    menu.item(
-                                        PopupMenuItem::new("All issues and pull requests")
-                                            .checked(!mine)
-                                            .on_click(move |_, _, cx| set_sync_mine(&all, id, false, cx)),
-                                    )
-                                    .item(
-                                        PopupMenuItem::new("Only items that involve me")
-                                            .checked(mine)
-                                            .on_click(move |_, _, cx| set_sync_mine(&mine_only, id, true, cx)),
-                                    )
-                                }}),
-                        )
-                    })
-                    .child(
-                        Button::new("repo-pin")
-                            .small()
-                            .when(!pinned, |b| b.primary())
-                            .icon(IconName::Pin)
-                            .label(if pinned { "Unpin" } else { "Pin" })
-                            .on_click({
-                                let store = store.clone();
-                                move |_, _, cx| set_pinned(&store, id, !pinned, cx)
-                            }),
-                    )
-                    .child({
-                        let url = github_url(&full_name, None, false);
-                        Button::new("open-on-github")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ExternalLink)
+                        button("open-on-github")
+                            .icon(icon(IconName::ExternalLink))
                             .tooltip("Open on GitHub")
-                            .on_click(move |_, _, cx| cx.open_url(&url))
-                    }),
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                    .child(button("repo-more").icon(icon(IconName::Ellipsis)).tooltip("More").dropdown_menu({
+                        let store = self.store.clone();
+                        move |menu, _, cx| repo_color::menu_items(menu.label("Colour"), &store, id, &full_name, cx)
+                    })),
             )
-            .child(div().text_color(theme.text_muted).child(o.description.clone().unwrap_or_else(|| "No description.".into())))
-            .child(h_flex().flex_wrap().gap_x(px(16.)).text_body().text_color(theme.text_muted).children(stats));
-        let history: Vec<u32> = o.star_history.iter().map(|p| p.stars).collect();
-        let history = if history.len() < 2 { muted("Not enough history yet.", cx) } else { sparkline(history, theme.accent) };
-        v_flex()
-            .w_full()
-            .max_w(px(900.))
-            .gap(px(16.))
-            .p(px(24.))
-            .child(header)
-            .child(
-                h_flex()
-                    .gap(px(16.))
-                    .child(card("repo-open-prs", o.open_prs, "Open pull requests", ViewRef::Pulls { repo_id: Some(id) }, cx))
-                    .child(card("repo-open-issues", o.open_issues, "Open issues", ViewRef::Issues { repo_id: Some(id) }, cx)),
-            )
-            .child(section("Languages", languages(o, cx), cx))
-            .child(section("Star history", history, cx))
-            .child(section(format!("Recent commits on {}", o.default_branch), commits(o, cx), cx))
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(section("Latest releases", releases(o, cx), cx))
-                    .child(section("Top contributors", contributors(o, cx), cx)),
-            )
-            .into_any_element()
+    }
+
+    /// Which items a pinned repository syncs.
+    fn sync_scope(&self, button: Button, id: i64, mine: bool) -> impl IntoElement + use<> {
+        let store = self.store.clone();
+        button.dropdown_caret(true).label(if mine { "Sync: items that involve me" } else { "Sync: all items" }).dropdown_menu(
+            move |menu, _, _| {
+                let scope = |label, value| {
+                    let store = store.clone();
+                    PopupMenuItem::new(label).checked(mine == value).on_click(move |_, _, cx| set_sync_mine(&store, id, value, cx))
+                };
+                menu.item(scope("All issues and pull requests", false)).item(scope("Only items that involve me", true))
+            },
+        )
     }
 }
 
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.load {
-            Load::Loading => super::empty_state(&["Loading repository\u{2026}"], cx).into_any_element(),
-            Load::Ready(None) => super::empty_state(&["Repository not found in the local cache."], cx).into_any_element(),
-            Load::Failed(_) => super::empty_state(&["Could not read the local repository cache."], cx).into_any_element(),
+            Load::Loading => super::empty::loading("Loading repository\u{2026}", cx).into_any_element(),
+            Load::Ready(None) => super::empty::empty_state(&["Repository not found in the local cache."], cx).into_any_element(),
+            Load::Failed(_) => super::empty::empty_state(&["Could not read the local repository cache."], cx).into_any_element(),
             Load::Ready(Some(o)) => {
                 bench::ready("repo", window, cx);
-                let content = self.overview_element(o, cx);
-                div()
-                    .relative()
+                v_flex()
                     .size_full()
+                    .child(self.top(o, cx))
                     .child(
                         div()
-                            .id("repo-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(h_flex().w_full().justify_center().child(content)),
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(div().id("repo-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(page(o, cx)))
+                            .vertical_scrollbar(&self.scroll),
                     )
-                    .vertical_scrollbar(&self.scroll)
                     .into_any_element()
             }
         };

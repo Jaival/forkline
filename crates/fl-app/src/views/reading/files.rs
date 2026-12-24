@@ -44,7 +44,8 @@ use gpui_kit::{
 };
 
 use self::headers::file_header;
-use crate::views::{Load, empty_state};
+use crate::views::Load;
+use crate::views::empty::{empty_state, loading};
 use crate::bench;
 use crate::store::{self, Store};
 
@@ -372,7 +373,7 @@ impl FilesTab {
 impl Render for FilesTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let diff = match (&self.load, &self.diff) {
-            (Load::Loading, _) => return empty_state(&["Loading the diff\u{2026}"], cx).into_any_element(),
+            (Load::Loading, _) => return loading("Loading the diff\u{2026}", cx).into_any_element(),
             (Load::Failed(e), _) => return empty_state(&["The diff is not available.", e], cx).into_any_element(),
             (Load::Ready(()), _) if self.files.is_empty() => return empty_state(&["No changed files."], cx).into_any_element(),
             (Load::Ready(()), None) => return empty_state(&["No changed files."], cx).into_any_element(),

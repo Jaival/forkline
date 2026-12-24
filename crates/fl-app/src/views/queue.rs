@@ -21,6 +21,7 @@ use rusqlite::Connection;
 
 use super::rows::{self, Fetch, HasRows, RowActions, Rows};
 use crate::store::{self, Store};
+use crate::text::grouped;
 use crate::theme::{GROUP_HEADER, ROW_HEIGHT};
 use crate::view_ref::ViewRef;
 use crate::workspace::{SaveLayout, SetViewRef};
@@ -80,6 +81,8 @@ struct Totals {
     syncing: bool,
     /// Home: the green bot PRs of "Waiting on me" (Merge all green).
     green: Vec<i64>,
+    /// The unread rows of the Inbox; 0 for another queue.
+    unread: u32,
 }
 
 /// The totals under the `/` filter text.
@@ -92,7 +95,13 @@ fn totals(conn: &Connection, query: &QueueQuery, filter: &str) -> rusqlite::Resu
     } else {
         Vec::new()
     };
-    Ok(Totals { counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned, green })
+    let unread = if query.kind == QueueKind::Inbox {
+        let cond = fl_search::queue_filter(conn, UNREAD, query.kind)?;
+        queue::counts(conn, query, cond.as_ref())?.iter().map(|(_, n)| n).sum()
+    } else {
+        0
+    };
+    Ok(Totals { counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned, green, unread })
 }
 
 /// `(owner/name, id)` of the pinned repositories.
@@ -142,6 +151,8 @@ pub struct Queue {
     syncing: bool,
     /// Home: the green bot PRs of "Waiting on me" (Merge all green).
     green: Vec<i64>,
+    /// The unread rows of the Inbox, whatever the filter; 0 for another queue.
+    unread: u32,
     /// Inbox "Done all": thread ids hidden now and sent when the timer ends,
     /// unless Undo drops the task first.
     pending_done: Vec<String>,
@@ -233,6 +244,7 @@ impl Queue {
             },
             syncing: false,
             green: Vec::new(),
+            unread: 0,
             pending_done: Vec::new(),
             _done_timer: None,
             _store: subscriptions,
@@ -252,6 +264,7 @@ impl Queue {
             self.counts = totals.counts;
             self.syncing = totals.syncing;
             self.green = totals.green;
+            self.unread = totals.unread;
         }
     }
 
@@ -336,6 +349,22 @@ impl Queue {
                 QueueKind::Home => "No open pull requests or issues",
             }
         }
+    }
+
+    /// How many rows there are, and of what. `None` while they are counted.
+    fn summary(&self) -> Option<(String, String)> {
+        if !self.counts_ready {
+            return None;
+        }
+        let total: u32 = self.counts.iter().map(|(_, n)| n).sum();
+        let items = if total == 1 { "1 item".to_owned() } else { format!("{} items", grouped(total)) };
+        Some(if self.filtered() || self.query.repo_id.is_some() {
+            (items, "with this filter".to_owned())
+        } else if self.query.kind == QueueKind::Inbox {
+            (format!("{} unread", grouped(self.unread)), format!("of {} in the inbox", grouped(total)))
+        } else {
+            (items, format!("in {}", self.title))
+        })
     }
 
     /// Send the pending "Done all" now. If some do not go in (e.g. sync

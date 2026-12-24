@@ -18,9 +18,22 @@ pub fn count(n: u32) -> String {
     if n > 99 { "99+".to_owned() } else { n.to_string() }
 }
 
+/// A number with a comma between its thousands: "1,284".
+pub fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ago, count};
+    use super::{ago, count, grouped};
 
     #[test]
     fn ago_steps() {
@@ -39,5 +52,13 @@ mod tests {
         assert_eq!(count(7), "7");
         assert_eq!(count(99), "99");
         assert_eq!(count(100), "99+");
+    }
+
+    #[test]
+    fn thousands_get_a_comma() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1_284), "1,284");
+        assert_eq!(grouped(1_234_567), "1,234,567");
     }
 }

@@ -25,7 +25,7 @@ use crate::theme::{
     ActivePalette as _, GROUP_GAP, GROUP_HEADER, Palette, ROW_HEIGHT, ROW_INSET, ROW_PADDING,
     TextScale as _, scaled,
 };
-use crate::views::empty_state;
+use crate::views::empty::{all_done, empty_state, silent, unselected};
 use crate::views::reading::{
     Approve, CopyLink, Done, EditAssignees, EditLabels, OpenOnGitHub, Reply, Snooze, ToggleState,
 };
@@ -66,9 +66,11 @@ impl Render for Queue {
             .when(self.query.kind != QueueKind::Home, |d| d.child(self.filter_button(cx)))
             .child(self.more_menu(cx));
         let body = if self.rows.items.is_empty() {
-            empty_state(&[self.empty_text()], cx)
+            // The reading pane says why there is nothing, unless a filter can go.
+            v_flex()
+                .flex_1()
                 .when(self.filtered(), |d| {
-                    d.child(
+                    d.px(px(ROW_INSET + ROW_PADDING)).pt(px(12.)).gap(px(10.)).items_start().child(self.empty_text()).child(
                         Button::new("queue-empty-clear")
                             .outline()
                             .small()
@@ -118,6 +120,20 @@ impl Render for Queue {
 }
 
 impl Queue {
+    /// The reading pane while no row is selected.
+    pub(in crate::views) fn nothing_selected(&self, cx: &App) -> Div {
+        if !self.rows.items.is_empty() {
+            unselected(self.summary(), cx)
+        } else if self.filtered() || !self.rows.loaded {
+            // The list says it, or its rows are on their way.
+            silent(cx)
+        } else if self.query.kind == QueueKind::Inbox && !self.rows.failed && !self.syncing {
+            all_done(self.empty_text(), cx)
+        } else {
+            empty_state(&[self.empty_text()], cx)
+        }
+    }
+
     /// Over the end of the list while "Done all" can be taken back.
     fn undo_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         h_flex()

@@ -125,7 +125,7 @@ impl Render for ExploreView {
         let header = rows::header("Explore", None, cx)
             .child(div().text_small().text_color(theme.text_muted).child("Recent stars from people you follow"));
         let body = if self.rows.items.is_empty() {
-            super::empty_state(
+            super::empty::empty_state(
                 &[if self.rows.failed {
                     "Could not read the local Explore cache."
                 } else {

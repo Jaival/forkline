@@ -78,7 +78,7 @@ impl ListView {
         let kind = query.kind;
         let queue = cx.new(|cx| Queue::new(store.clone(), query, title, window, cx));
         let focus = queue.read(cx).focus.clone();
-        let reading = cx.new(|cx| ReadingPane::new(store.clone(), inbox, Some(focus.clone()), cx));
+        let reading = cx.new(|cx| ReadingPane::new(store.clone(), inbox, Some(queue.clone()), cx));
         let pin_note = if kind == QueueKind::Home {
             store.read(cx).db().read(home::read_auto_pin_note).ok().flatten()
         } else {

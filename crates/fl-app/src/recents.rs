@@ -6,14 +6,14 @@ use fl_db::queries::issue::TabLabel;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
+    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
     KeyBinding, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, actions, div, px,
 };
 
 use crate::icons::{ListIcons, Mark};
 use crate::motion::hover_bg;
-use crate::parts::Floating as _;
+use crate::parts::{Floating as _, kbd};
 use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 
@@ -118,20 +118,6 @@ impl Focusable for Recents {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-fn kbd(text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let theme = *cx.palette();
-    div()
-        .px(px(5.))
-        .py(px(1.))
-        .rounded(RADIUS_SM)
-        .border_1()
-        .border_color(theme.border)
-        .text_small()
-        .text_color(theme.text_muted)
-        .child(text.into())
-        .into_any_element()
 }
 
 impl Render for Recents {
