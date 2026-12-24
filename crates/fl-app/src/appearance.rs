@@ -28,7 +28,7 @@ use crate::motion::hover_bg;
 use crate::icons::{self, ListIcons, Mark};
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
-use crate::overlay::DialogSurface as _;
+use crate::parts::Floating as _;
 use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, RADIUS_LG, RADIUS_SM, THEMES, TextScale as _, contrast};
 
 #[cfg(test)]
@@ -789,7 +789,7 @@ impl Render for Appearance {
             .min_h_0()
             .p(px(20.))
             .gap(px(16.))
-            .dialog_surface(&ui)
+            .floating(&ui)
             .text_secondary()
             .child(
                 v_flex()

@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::motion::hover_bg;
-use crate::overlay::DialogSurface as _;
+use crate::parts::Floating as _;
 use crate::sync_watch::{Op, Popover, SyncEvent, SyncWatch};
 use crate::theme::{ActivePalette as _, FOOTER_HEIGHT, RADIUS, RADIUS_SM, TextScale as _, scaled};
 
@@ -111,7 +111,7 @@ fn popover_box(id: &'static str, cx: &Context<Footer>) -> gpui_kit::Stateful<gpu
         .absolute()
         .bottom(px(30.))
         .p_2()
-        .dialog_surface(p)
+        .floating(p)
         .rounded(RADIUS)
         .text_small()
 }

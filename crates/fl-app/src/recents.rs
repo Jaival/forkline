@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::icons::{ListIcons, Mark};
 use crate::motion::hover_bg;
-use crate::overlay::DialogSurface as _;
+use crate::parts::Floating as _;
 use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 
@@ -210,7 +210,7 @@ impl Render for Recents {
             .on_action(cx.listener(Self::on_dismiss))
             .w(px(520.))
             .overflow_hidden()
-            .dialog_surface(&p)
+            .floating(&p)
             .text_body()
             .child(
                 h_flex()

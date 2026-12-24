@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 
 use crate::store::Store;
-use crate::overlay::DialogSurface as _;
+use crate::parts::Floating as _;
 use crate::theme::{ActivePalette as _, RADIUS, TextScale as _};
 
 #[cfg(test)]
@@ -289,7 +289,7 @@ impl Render for MergeBatch {
             .w(px(620.))
             .p_5()
             .gap_3()
-            .dialog_surface(&p)
+            .floating(&p)
             .text_body()
             .child(
                 div()

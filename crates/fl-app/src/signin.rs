@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 
 use crate::accounts::Accounts;
-use crate::overlay::DialogSurface as _;
+use crate::parts::Floating as _;
 use crate::theme::{ActivePalette as _, RADIUS_SM};
 use crate::store::Store;
 use crate::theme::TextScale as _;
@@ -362,7 +362,7 @@ impl Render for SignIn {
             .w(px(480.))
             .p_5()
             .gap_3()
-            .dialog_surface(&theme)
+            .floating(&theme)
             .text_body()
             .child(
                 div()

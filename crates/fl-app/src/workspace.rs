@@ -8,11 +8,10 @@ use fl_db::queries::{inbox, layout, repo, views};
 use fl_types::{QueueKind, RepoSummary, Scope};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     KeyBinding, MouseButton, NavigationDirection, ParentElement as _, Pixels, PromptLevel, Render, SharedString,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
+    Stateful, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
 };
 
 use crate::appearance::{Appearance, AppearanceEvent};
@@ -21,8 +20,9 @@ use crate::nav::{SavedNav, SingleNav};
 use crate::drafts;
 use crate::footer::Footer;
 use crate::palette::{Palette, PaletteEvent, Run};
+use crate::parts::Overlay;
 use crate::recents::{Recents, RecentsEvent};
-use crate::{motion, overlay, rail, sidebar};
+use crate::{motion, rail, sidebar};
 use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
 use crate::store::{self, Store};
@@ -136,34 +136,15 @@ pub struct Workspace {
     window_width: Pixels,
     /// False in a bench run: it neither loads nor overwrites the user's layout.
     save_layout: bool,
-    /// The command palette, while open, and the focus it came from.
-    palette: Option<Entity<Palette>>,
-    palette_return: Option<FocusHandle>,
-    _palette_subscription: Option<Subscription>,
-    /// The `Ctrl+Tab` recent-item switcher, while open, and the focus it came from.
-    recents: Option<Entity<Recents>>,
-    recents_return: Option<FocusHandle>,
-    _recents_subscription: Option<Subscription>,
-    /// The sign-in dialog, while open, and the focus it came from.
-    sign_in: Option<Entity<SignIn>>,
-    sign_in_return: Option<FocusHandle>,
-    _sign_in_subscription: Option<Subscription>,
-    /// The "Appearance…" dialog, while open, and the focus it came from.
-    appearance: Option<Entity<Appearance>>,
-    appearance_return: Option<FocusHandle>,
-    _appearance_subscription: Option<Subscription>,
-    /// The "Merge all green" dialog, while open, and the focus it came from.
-    merge_batch: Option<Entity<MergeBatch>>,
-    merge_batch_return: Option<FocusHandle>,
-    _merge_batch_subscription: Option<Subscription>,
+    palette: Overlay<Palette>,
+    /// The `Ctrl+Tab` recent-item switcher.
+    recents: Overlay<Recents>,
+    sign_in: Overlay<SignIn>,
+    appearance: Overlay<Appearance>,
+    /// The "Merge all green" dialog.
+    merge_batch: Overlay<MergeBatch>,
     /// `--open-menu`: menus shown at launch for screenshots.
     menu_preview: Vec<Entity<PopupMenu>>,
-    /// The palette and dialogs as drawn, kept while they animate out.
-    palette_exit: motion::Exiting<Palette>,
-    recents_exit: motion::Exiting<Recents>,
-    sign_in_exit: motion::Exiting<SignIn>,
-    appearance_exit: motion::Exiting<Appearance>,
-    merge_batch_exit: motion::Exiting<MergeBatch>,
     _save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -233,27 +214,12 @@ impl Workspace {
             narrow_open: false,
             window_width: window.viewport_size().width,
             save_layout,
-            palette: None,
-            palette_return: None,
-            _palette_subscription: None,
-            recents: None,
-            recents_return: None,
-            _recents_subscription: None,
-            sign_in: None,
-            sign_in_return: None,
-            _sign_in_subscription: None,
-            appearance: None,
-            appearance_return: None,
-            _appearance_subscription: None,
-            merge_batch: None,
-            merge_batch_return: None,
-            _merge_batch_subscription: None,
+            palette: Default::default(),
+            recents: Default::default(),
+            sign_in: Default::default(),
+            appearance: Default::default(),
+            merge_batch: Default::default(),
             menu_preview: Vec::new(),
-            palette_exit: Default::default(),
-            recents_exit: Default::default(),
-            sign_in_exit: Default::default(),
-            appearance_exit: Default::default(),
-            merge_batch_exit: Default::default(),
             _save_task: None,
             _subscriptions: subscriptions,
         };
@@ -330,45 +296,59 @@ impl Workspace {
         self.open_recents(true, window, cx);
     }
 
-    fn open_recents(&mut self, step_back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-            return;
-        }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
-        if self.sign_in.is_some() || self.appearance.is_some() || self.merge_batch.is_some() {
-            return;
-        }
-        let items = self.nav.recent_items(cx);
-        if items.is_empty() {
-            return;
-        }
-        self.recents_return = window.focused(cx);
-        let recents = cx.new(|cx| Recents::new(items, step_back, window, cx));
-        self._recents_subscription = Some(cx.subscribe_in(&recents, window, Self::on_recents_event));
-        self.recents = Some(recents);
-        cx.notify();
+    /// A dialog is open. Another one waits for it, except the automatic
+    /// sign-in prompt: `SyncWatch` sends that only once.
+    fn dialog_open(&self) -> bool {
+        self.sign_in.is_open() || self.appearance.is_open() || self.merge_batch.is_open()
     }
 
-    fn close_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.recents = None;
-        self._recents_subscription = None;
-        match self.recents_return.take() {
+    /// Close the palette and the recent items, whichever is open.
+    fn close_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_open() {
+            self.close_palette(window, cx);
+        }
+        if self.recents.is_open() {
+            self.close_recents(window, cx);
+        }
+    }
+
+    /// Give the focus back to `focus`, or to the active view, after an
+    /// overlay closed.
+    fn focus_back(&self, focus: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        match focus {
             Some(focus) => window.focus(&focus, cx),
             None => self.focus_active(window, cx),
         }
         cx.notify();
     }
 
+    fn open_recents(&mut self, step_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.recents.is_open();
+        self.close_popups(window, cx);
+        if was_open || self.dialog_open() {
+            return;
+        }
+        let items = self.nav.recent_items(cx);
+        if items.is_empty() {
+            return;
+        }
+        let focus = window.focused(cx);
+        let recents = cx.new(|cx| Recents::new(items, step_back, window, cx));
+        let events = cx.subscribe_in(&recents, window, Self::on_recents_event);
+        self.recents.show(recents, focus, events);
+        cx.notify();
+    }
+
+    fn close_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.recents.close();
+        self.focus_back(focus, window, cx);
+    }
+
     fn on_recents_event(&mut self, _: &Entity<Recents>, event: &RecentsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             RecentsEvent::Dismiss => self.close_recents(window, cx),
             RecentsEvent::Open(view_ref) => {
-                self.recents = None;
-                self._recents_subscription = None;
-                self.recents_return = None;
+                self.recents.close();
                 self.open(view_ref.clone(), window, cx);
             }
         }
@@ -390,18 +370,16 @@ impl Workspace {
     }
 
     fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
+        let was_open = self.palette.is_open();
+        self.close_popups(window, cx);
+        if was_open {
             return;
         }
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-        }
-        self.palette_return = window.focused(cx);
+        let focus = window.focused(cx);
         let auth = self.sync.read(cx).auth().cloned();
         let palette = cx.new(|cx| Palette::new(self.store.clone(), &self.pinned, auth.as_ref(), window, cx));
-        self._palette_subscription = Some(cx.subscribe_in(&palette, window, Self::on_palette_event));
-        self.palette = Some(palette);
+        let events = cx.subscribe_in(&palette, window, Self::on_palette_event);
+        self.palette.show(palette, focus, events);
         cx.notify();
     }
 
@@ -422,29 +400,22 @@ impl Workspace {
 
     fn open_sign_in_with(&mut self, remember_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(auth) = self.sync.read(cx).auth().cloned() else { return };
-        if self.sign_in.is_some() {
+        // "Add account…" waits for an open dialog, the automatic prompt does not.
+        if self.sign_in.is_open() || (!remember_focus && self.dialog_open()) {
             return;
         }
-        // "Add account…" waits for an open dialog. The automatic prompt does
-        // not: `SyncWatch` sends it only once.
-        if !remember_focus && (self.appearance.is_some() || self.merge_batch.is_some()) {
-            return;
-        }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-        }
-        self.sign_in_return = remember_focus.then(|| window.focused(cx)).flatten();
+        self.close_popups(window, cx);
+        let focus = remember_focus.then(|| window.focused(cx)).flatten();
         let dialog = cx.new(|cx| SignIn::new(self.store.clone(), auth, window, cx));
-        self._sign_in_subscription = Some(cx.subscribe_in(&dialog, window, |this, _, ev: &SignInEvent, window, cx| {
-            this.close_sign_in(window, cx);
+        let events = cx.subscribe_in(&dialog, window, |this, dialog, ev: &SignInEvent, window, cx| {
+            dialog.update(cx, |dialog, _| dialog.cancel());
+            let focus = this.sign_in.close();
+            this.focus_back(focus, window, cx);
             if let SignInEvent::Done { switch: Some(store) } = ev {
                 this.switch_to(store.clone(), window, cx);
             }
-        }));
-        self.sign_in = Some(dialog);
+        });
+        self.sign_in.show(dialog, focus, events);
         cx.notify();
     }
 
@@ -458,7 +429,7 @@ impl Workspace {
     /// Appearance dialog is open it shows the mode being edited instead.
     fn on_system_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let system = cx.try_global::<crate::theme::Choices>().is_none_or(|c| c.mode.is_none());
-        if system && self.appearance.is_none() {
+        if system && !self.appearance.is_open() {
             crate::theme::apply(None, Some(window), cx);
         } else {
             crate::theme::sync_title_bar(window, cx.palette().dark);
@@ -480,28 +451,17 @@ impl Workspace {
 
     /// Show the "Appearance…" dialog (from the rail's theme menu or Ctrl+K).
     pub(crate) fn open_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.appearance.is_some() || self.sign_in.is_some() {
+        if self.dialog_open() {
             return;
         }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-        }
-        self.appearance_return = window.focused(cx);
+        self.close_popups(window, cx);
+        let focus = window.focused(cx);
         let dialog = cx.new(|cx| Appearance::new(self.store.clone(), window, cx));
-        self._appearance_subscription =
-            Some(cx.subscribe_in(&dialog, window, |this, _, _: &AppearanceEvent, window, cx| {
-                this.appearance = None;
-                this._appearance_subscription = None;
-                match this.appearance_return.take() {
-                    Some(focus) => window.focus(&focus, cx),
-                    None => this.focus_active(window, cx),
-                }
-                cx.notify();
-            }));
-        self.appearance = Some(dialog);
+        let events = cx.subscribe_in(&dialog, window, |this, _, _: &AppearanceEvent, window, cx| {
+            let focus = this.appearance.close();
+            this.focus_back(focus, window, cx);
+        });
+        self.appearance.show(dialog, focus, events);
         cx.notify();
     }
 
@@ -509,7 +469,7 @@ impl Workspace {
     /// `font_size`. While the Appearance dialog is open its choice changes
     /// instead: Done saves it, Cancel puts it back.
     pub(crate) fn step_font_size(&mut self, bigger: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.appearance.clone() {
+        if let Some(dialog) = self.appearance.view().cloned() {
             dialog.update(cx, |dialog, cx| dialog.step_size(bigger, window, cx));
             return;
         }
@@ -527,7 +487,7 @@ impl Workspace {
 
     /// The open "Appearance…" dialog, if any.
     pub(crate) fn appearance(&self) -> Option<&Entity<Appearance>> {
-        self.appearance.as_ref()
+        self.appearance.view()
     }
 
     fn on_open_merge_batch(&mut self, action: &OpenMergeBatch, window: &mut Window, cx: &mut Context<Self>) {
@@ -536,58 +496,30 @@ impl Workspace {
 
     /// Show the "Merge all green" dialog for `ids`.
     pub(crate) fn open_merge_batch(&mut self, ids: Vec<fl_types::IssueId>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.merge_batch.is_some() || self.sign_in.is_some() || self.appearance.is_some() {
+        if self.dialog_open() {
             return;
         }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-        }
-        self.merge_batch_return = window.focused(cx);
+        self.close_popups(window, cx);
+        let focus = window.focused(cx);
         let dialog = cx.new(|cx| MergeBatch::new(self.store.clone(), ids, window, cx));
-        self._merge_batch_subscription =
-            Some(cx.subscribe_in(&dialog, window, |this, _, _: &MergeBatchEvent, window, cx| {
-                this.merge_batch = None;
-                this._merge_batch_subscription = None;
-                match this.merge_batch_return.take() {
-                    Some(focus) => window.focus(&focus, cx),
-                    None => this.focus_active(window, cx),
-                }
-                cx.notify();
-            }));
-        self.merge_batch = Some(dialog);
+        let events = cx.subscribe_in(&dialog, window, |this, _, _: &MergeBatchEvent, window, cx| {
+            let focus = this.merge_batch.close();
+            this.focus_back(focus, window, cx);
+        });
+        self.merge_batch.show(dialog, focus, events);
         cx.notify();
     }
 
     /// The open "Merge all green" dialog, if any.
     #[cfg(test)]
     pub(crate) fn merge_batch(&self) -> Option<&Entity<MergeBatch>> {
-        self.merge_batch.as_ref()
-    }
-
-    fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.sign_in.take() {
-            dialog.update(cx, |dialog, _| dialog.cancel());
-        }
-        self._sign_in_subscription = None;
-        match self.sign_in_return.take() {
-            Some(focus) => window.focus(&focus, cx),
-            None => self.focus_active(window, cx),
-        }
-        cx.notify();
+        self.merge_batch.view()
     }
 
     /// Hide the palette and give focus back to where it came from.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        self._palette_subscription = None;
-        match self.palette_return.take() {
-            Some(focus) => window.focus(&focus, cx),
-            None => self.focus_active(window, cx),
-        }
-        cx.notify();
+        let focus = self.palette.close();
+        self.focus_back(focus, window, cx);
     }
 
     fn on_palette_event(&mut self, _: &Entity<Palette>, event: &PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -783,19 +715,19 @@ impl Workspace {
     /// The open sign-in dialog, if any.
     #[cfg(test)]
     pub(crate) fn sign_in(&self) -> Option<&Entity<SignIn>> {
-        self.sign_in.as_ref()
+        self.sign_in.view()
     }
 
     /// The open command palette, if any.
     #[cfg(test)]
     pub(crate) fn palette(&self) -> Option<&Entity<Palette>> {
-        self.palette.as_ref()
+        self.palette.view()
     }
 
     /// The open `Ctrl+Tab` recent-item switcher, if any.
     #[cfg(test)]
     pub(crate) fn recents(&self) -> Option<&Entity<Recents>> {
-        self.recents.as_ref()
+        self.recents.view()
     }
 
     /// Cached views in visit order (active one marked `*`).
@@ -940,11 +872,16 @@ fn warn_on_quit(window: &mut Window, cx: &App) {
     });
 }
 
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Workspace {
+    /// The sidebar or the rail, in a box whose width eases to its own: the
+    /// sidebar is clipped while the box grows, the rail sits at the left of a
+    /// shrinking box.
+    fn navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.window_width != window.viewport_size().width {
+            self.window_width = window.viewport_size().width;
+            self.narrow_open = false;
+        }
         let active = self.nav.active.clone();
-        let titlebar_nav = self.nav.nav_state(cx);
-        cx.set_global(NavContext { back_label: titlebar_nav.back_label.clone() });
         let draft_prs = self.store.read(cx).drafts().read(cx).prs();
         let auth = self.sync.read(cx).auth();
         let signed_in = auth.is_none_or(|a| a.signed_in);
@@ -955,50 +892,77 @@ impl Render for Workspace {
             None => None,
         };
         let (ws, pinned, login) = (cx.entity(), &self.pinned, login.as_deref());
-        if self.window_width != window.viewport_size().width {
-            self.window_width = window.viewport_size().width;
-            self.narrow_open = false;
-        }
-        let nav = if self.shows_sidebar() {
-            sidebar::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login, cx).into_any_element()
+        let (nav, width) = if self.shows_sidebar() {
+            let nav = sidebar::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login, cx).into_any_element();
+            (nav, crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()))
         } else {
-            rail::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login.map(|l| (l, signed_in)), cx).into_any_element()
+            let account = login.map(|l| (l, signed_in));
+            let nav = rail::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, account, cx).into_any_element();
+            (nav, px(RAIL_WIDTH))
         };
-        // The new nav shows at once in a box whose width eases to its own:
-        // the sidebar is clipped while the box grows, the rail sits at the
-        // left of a shrinking box.
-        let nav_width = if self.shows_sidebar() { crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()) } else { px(RAIL_WIDTH) };
-        let nav_width = crate::motion::ease_to("nav-width", f32::from(nav_width), crate::motion::SIDEBAR, window, cx);
-        cx.set_global(NavWidth(nav_width));
-        let nav = div()
+        let width = motion::ease_to("nav-width", f32::from(width), motion::SIDEBAR, window, cx);
+        cx.set_global(NavWidth(width));
+        div()
             .id("nav")
             .test_support()
-            .w(px(nav_width))
+            .w(px(width))
             .h_full()
             .flex_none()
             .overflow_hidden()
             .bg(cx.palette().surface)
-            .child(nav);
-        let main_pane = {
-            let view = self.nav.active_entry().view.clone();
-            let id = ElementId::NamedInteger("view-enter".into(), view.entity_id().as_u64());
-            let content = div()
-                .size_full()
-                .border_l_1()
-                .border_color(cx.palette().border)
-                .child(view);
-            crate::motion::fade_in(id, content, crate::motion::TAB)
-        };
-        // Overlays draw while they enter and, after closing, while they
-        // exit (as an inert copy).
-        let palette = self.palette_exit.sample("palette", self.palette.as_ref(), motion::MENU, window, cx);
-        let recents = self.recents_exit.sample("recents", self.recents.as_ref(), motion::MENU, window, cx);
-        let sign_in = self.sign_in_exit.sample("sign-in", self.sign_in.as_ref(), motion::DIALOG, window, cx);
-        let appearance = self.appearance_exit.sample("appearance", self.appearance.as_ref(), motion::DIALOG, window, cx);
-        let merge_batch = self.merge_batch_exit.sample("merge-batch", self.merge_batch.as_ref(), motion::DIALOG, window, cx);
-        v_flex()
-            .id("workspace")
-            .key_context("Workspace")
+            .child(nav)
+            .into_any_element()
+    }
+
+    /// The active view.
+    fn main_pane(&self, cx: &App) -> impl IntoElement + use<> {
+        let view = self.nav.active_entry().view.clone();
+        let id = ElementId::NamedInteger("view-enter".into(), view.entity_id().as_u64());
+        let content = div().size_full().border_l_1().border_color(cx.palette().border).child(view);
+        motion::fade_in(id, content, motion::TAB)
+    }
+
+    /// The palette, the recent items and the dialogs. They draw while they
+    /// enter and, after closing, while they exit (as an inert copy).
+    fn overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let dim = cx.palette().backdrop;
+        let (menu, dialog) = (motion::MENU, motion::DIALOG);
+        let close_palette = cx.processor(|this, _: (), window, cx| this.close_palette(window, cx));
+        let close_recents = cx.processor(|this, _: (), window, cx| this.close_recents(window, cx));
+        let palette = self.palette.sample("palette", menu, window, cx);
+        let recents = self.recents.sample("recents", menu, window, cx);
+        let sign_in = self.sign_in.sample("sign-in", dialog, window, cx);
+        let merge_batch = self.merge_batch.sample("merge-batch", dialog, window, cx);
+        let appearance = self.appearance.sample("appearance", dialog, window, cx);
+        [
+            palette.map(|o| o.popup("palette-backdrop", move |window, cx| close_palette((), window, cx))),
+            recents.map(|o| o.popup("recents-backdrop", move |window, cx| close_recents((), window, cx))),
+            sign_in.map(|o| o.dialog("signin-backdrop", 120., Some(dim))),
+            merge_batch.map(|o| o.dialog("merge-batch-backdrop", 96., Some(dim))),
+            // Not dimmed: the app behind it shows each change live.
+            appearance.map(|o| o.dialog("appearance-backdrop", 48., None)),
+            motion::closing_menu(cx),
+            self.previewed_menus(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The `--open-menu` menus, with the same enter motion as a menu opened by
+    /// its button.
+    fn previewed_menus(&self) -> Option<AnyElement> {
+        let menus = self.menu_preview.iter().map(|menu| {
+            let id = ElementId::NamedInteger("menu-enter".into(), menu.entity_id().as_u64());
+            motion::enter(id, div().child(menu.clone()), motion::MENU, 6.)
+        });
+        let row = h_flex().absolute().top(px(48.)).left(px(64.)).gap(px(12.)).items_start().children(menus);
+        (!self.menu_preview.is_empty()).then(|| deferred(row).with_priority(3).into_any_element())
+    }
+
+    /// The workspace's actions and the mouse's back / forward buttons.
+    fn with_actions(root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        root.key_context("Workspace")
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_open_view))
             .on_action(cx.listener(Self::on_go_to))
@@ -1027,11 +991,23 @@ impl Render for Workspace {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
             )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let nav_state = self.nav.nav_state(cx);
+        cx.set_global(NavContext { back_label: nav_state.back_label.clone() });
+        let nav = self.navigation(window, cx);
+        let main_pane = self.main_pane(cx);
+        let overlays = self.overlays(window, cx);
+        let p = *cx.palette();
+        Self::with_actions(v_flex().id("workspace"), cx)
             .size_full()
-            .bg(cx.palette().surface)
-            .text_color(cx.palette().text)
+            .bg(p.surface)
+            .text_color(p.text)
             .text_body()
-            .child(crate::titlebar::render(titlebar_nav, cx))
+            .child(crate::titlebar::render(nav_state, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -1041,128 +1017,7 @@ impl Render for Workspace {
                     .child(div().flex_1().min_w_0().h_full().child(main_pane)),
             )
             .child(self.footer.clone())
-            .children(palette.map(|(palette, t, live)| {
-                // Over the main pane; a click outside the box closes it.
-                deferred(
-                    overlay::backdrop("palette-backdrop", live)
-                        .when(live, |d| {
-                            d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
-                        })
-                        .child(
-                            div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
-                                div()
-                                    .id("palette-box")
-                                    .relative()
-                                    .occlude()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .child(palette)
-                                    .when(!live, |d| d.child(motion::shield())),
-                                t,
-                                6.,
-                            )),
-                        ),
-                )
-                .with_priority(1)
-            }))
-            .children(recents.map(|(recents, t, live)| {
-                deferred(
-                    overlay::backdrop("recents-backdrop", live)
-                        .when(live, |d| {
-                            d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_recents(window, cx)))
-                        })
-                        .child(
-                            div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
-                                div()
-                                    .id("recents-box")
-                                    .relative()
-                                    .occlude()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .child(recents)
-                                    .when(!live, |d| d.child(motion::shield())),
-                                t,
-                                6.,
-                            )),
-                        ),
-                )
-                .with_priority(1)
-            }))
-            .children(sign_in.map(|(dialog, t, live)| {
-                // Modal: the backdrop takes clicks but does not close it.
-                let backdrop = cx.palette().backdrop;
-                deferred(
-                    overlay::backdrop("signin-backdrop", live)
-                        .bg(backdrop.opacity(backdrop.a * t))
-                        .flex()
-                        .justify_center()
-                        .pt(px(120.))
-                        .child(motion::surface(
-                            div().relative().child(dialog).when(!live, |d| d.child(motion::shield())),
-                            t,
-                            12.,
-                        )),
-                )
-                .with_priority(2)
-            }))
-            .children(merge_batch.map(|(dialog, t, live)| {
-                // Modal like sign-in: the backdrop takes clicks but does not close it.
-                let backdrop = cx.palette().backdrop;
-                deferred(
-                    overlay::backdrop("merge-batch-backdrop", live)
-                        .bg(backdrop.opacity(backdrop.a * t))
-                        .flex()
-                        .justify_center()
-                        .pt(px(96.))
-                        .child(motion::surface(
-                            div().relative().child(dialog).when(!live, |d| d.child(motion::shield())),
-                            t,
-                            12.,
-                        )),
-                )
-                .with_priority(2)
-            }))
-            .children(appearance.map(|(dialog, t, live)| {
-                // Modal, but without a dimmed backdrop: the app behind it
-                // shows each change live.
-                deferred(
-                    overlay::backdrop("appearance-backdrop", live)
-                        .flex()
-                        .justify_center()
-                        .pt(px(48.))
-                        .pb(px(24.))
-                        .items_start()
-                        // A column with a height limit: the dialog shrinks and
-                        // its body scrolls in a low window.
-                        .child(motion::surface(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .max_h_full()
-                                .child(dialog)
-                                .when(!live, |d| d.child(motion::shield())),
-                            t,
-                            12.,
-                        )),
-                )
-                .with_priority(2)
-            }))
-            .children(motion::closing_menu(cx))
-            .children((!self.menu_preview.is_empty()).then(|| {
-                deferred(
-                    h_flex()
-                        .absolute()
-                        .top(px(48.))
-                        .left(px(64.))
-                        .gap(px(12.))
-                        .items_start()
-                        // The same enter motion as a menu opened by its button.
-                        .children(self.menu_preview.iter().map(|menu| {
-                            let id = gpui_kit::ElementId::NamedInteger("menu-enter".into(), menu.entity_id().as_u64());
-                            crate::motion::enter(id, div().child(menu.clone()), crate::motion::MENU, 6.)
-                        })),
-                )
-                .with_priority(3)
-            }))
+            .children(overlays)
     }
 }
 

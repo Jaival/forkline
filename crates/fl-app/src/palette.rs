@@ -17,7 +17,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 
-use crate::overlay::DialogSurface as _;
+use crate::parts::Floating as _;
 use crate::theme::{ActivePalette as _, RADIUS_SM};
 use crate::store::Store;
 use crate::view_ref::ViewRef;
@@ -388,7 +388,7 @@ impl Render for Palette {
             .id("palette")
             .w(px(560.))
             .overflow_hidden()
-            .dialog_surface(&theme)
+            .floating(&theme)
             .child(command)
             .child(
                 h_flex()
