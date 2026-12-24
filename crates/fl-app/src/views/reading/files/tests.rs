@@ -614,3 +614,18 @@ fn a_rejected_review_keeps_its_drafts_after_a_switch(cx: &mut TestAppContext) {
     wait_for(cx, "the draft is back", |cx| cx.read(|cx| first.read(cx).drafts().read(cx).count(pr) == 1));
     assert_eq!(cx.read(|cx| second.read(cx).drafts().read(cx).count(pr)), 0);
 }
+
+/// A Viewed change the database refuses goes back, and says so.
+#[gpui_kit::test]
+fn a_failed_viewed_change_goes_back_and_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    crate::test_support::drop_table(cx, "pr_viewed_files");
+    press_now(cx, handle, "v");
+    cx.run_until_parked();
+    assert!(!is_viewed(cx, &tab, "a.txt"));
+    assert!(!is_collapsed(cx, &tab, "a.txt"));
+    let text = cx.read(|cx| tab.read(cx).notice.clone().unwrap_or_default());
+    assert!(text.starts_with("Cannot save Viewed: "), "{text}");
+}

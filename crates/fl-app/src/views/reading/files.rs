@@ -76,7 +76,7 @@ pub struct FilesTab {
     /// The open inline comment box: its range and text.
     pub(super) composer: Option<(DiffLineRange, Entity<TextareaState>)>,
     _composer_subscription: Option<Subscription>,
-    /// The last thread action error, shown in the rail.
+    /// The last thread or Viewed error, shown in the rail.
     pub(super) notice: Option<SharedString>,
     _store: Subscription,
     /// Line selection changes of the diff (they show the add button).
@@ -276,6 +276,7 @@ impl FilesTab {
     }
 
     fn set_viewed(&mut self, path: SharedString, viewed: bool, cx: &mut Context<Self>) {
+        self.notice = None;
         let set = Rc::make_mut(&mut self.viewed);
         if viewed { set.insert(path.clone()) } else { set.remove(&path) };
         if let Some(diff) = &self.diff {
@@ -293,9 +294,10 @@ impl FilesTab {
             async move { db.write(|c| pr::set_viewed(c, pr_id, &path, viewed)) }
         });
         cx.spawn(async move |this, cx| {
-            if write.await.is_err() {
+            if let Err(e) = write.await {
                 // Show the state the database holds.
                 let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(format!("Cannot save Viewed: {e}").into());
                     let set = Rc::make_mut(&mut this.viewed);
                     if viewed { set.remove(&path) } else { set.insert(path.clone()) };
                     if let Some(diff) = &this.diff {
