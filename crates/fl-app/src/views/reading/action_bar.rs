@@ -12,14 +12,11 @@
 //! also sent to GitHub (`NotificationDone`); snooze is local only (GitHub has
 //! no snooze). The queue hides the row until it updates or the snooze ends.
 
-use fl_db::queries::{inbox, repo};
-use fl_types::{Action, CheckState, DraftReviewComment, IssueId, IssueState, MergeMethod, ReviewEvent, Scope};
+use fl_db::queries::inbox;
+use fl_types::{Action, DraftReviewComment, IssueId, IssueState, ReviewEvent, Scope};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea};
-use crate::motion::DropdownMenu as _;
-use gpui_kit::component::menu::{PopupMenuItem};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -40,26 +37,6 @@ actions!(reading, [Approve, Reply, ToggleState, Done, Snooze, StartMerge, Cancel
 
 /// `H` snoozes for one day.
 const SNOOZE_SECS: i64 = 86_400;
-
-const METHODS: [(MergeMethod, &str); 3] = [
-    (MergeMethod::Merge, "Merge commit"),
-    (MergeMethod::Squash, "Squash and merge"),
-    (MergeMethod::Rebase, "Rebase and merge"),
-];
-
-fn method_label(method: MergeMethod) -> &'static str {
-    METHODS.iter().find(|(m, _)| *m == method).map_or("Merge", |(_, label)| label)
-}
-
-/// What the Merge button can do for the item on show.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum MergeState {
-    /// Not an open pull request with details: no button.
-    None,
-    Ready,
-    /// A disabled button and the reason.
-    Blocked(&'static str),
-}
 
 /// An approve that waits for Undo, with the inline drafts it took.
 pub(super) struct Approval {
@@ -91,7 +68,7 @@ impl Approval {
 
 impl ReadingPane {
     /// The open pull request on show, if any.
-    fn open_pr(&self) -> Option<i64> {
+    pub(super) fn open_pr(&self) -> Option<i64> {
         let pr = self.detail.as_ref().and_then(Detail::pr)?;
         (pr.row.state == IssueState::Open).then_some(pr.row.id)
     }
@@ -175,23 +152,6 @@ impl ReadingPane {
         });
     }
 
-    pub(super) fn merge_state(&self) -> MergeState {
-        let Some(pr) = self.detail.as_ref().and_then(Detail::pr) else { return MergeState::None };
-        if pr.row.state != IssueState::Open {
-            return MergeState::None;
-        }
-        // The checks of the Tauri merge box; GitHub checks the rest.
-        if pr.is_draft {
-            MergeState::Blocked("Draft")
-        } else if pr.mergeable.as_deref() == Some("CONFLICTING") {
-            MergeState::Blocked("Has conflicts")
-        } else if !pr.pending_fields.is_empty() {
-            MergeState::Blocked("A change is waiting to sync")
-        } else {
-            MergeState::Ready
-        }
-    }
-
     /// `X`: close an open item, reopen a closed one. A merged PR has neither.
     pub(crate) fn toggle_state(&mut self, _: &ToggleState, _: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.detail.as_ref().map(Detail::row) else { return };
@@ -202,114 +162,6 @@ impl ReadingPane {
         };
         let issue_id = row.id;
         self.enqueue(Action::SetState { issue_id, state }, cx);
-    }
-
-    /// A method picked from the Merge menu; the bar then asks to confirm.
-    pub(super) fn pick_merge(&mut self, method: MergeMethod, cx: &mut Context<Self>) {
-        self.merge_confirm = Some(method);
-        cx.notify();
-    }
-
-    /// "Merge…" in the palette: the button's click. It only asks to confirm.
-    pub(crate) fn start_merge(&mut self, _: &StartMerge, _: &mut Window, cx: &mut Context<Self>) {
-        if self.merge_state() == MergeState::Ready {
-            self.pick_merge(self.merge_method, cx);
-        }
-    }
-
-    pub(super) fn confirm_merge(&mut self, cx: &mut Context<Self>) {
-        let Some(method) = self.merge_confirm.take() else { return };
-        cx.notify();
-        if self.merge_state() != MergeState::Ready {
-            return;
-        }
-        let Some(pr_id) = self.open_pr() else { return };
-        let Some(repo_id) = self.detail.as_ref().map(|d| d.row().repo_id) else { return };
-        self.send_approval_now(cx);
-        // Remember it for the repo now, not on GitHub's answer.
-        self.merge_method = method;
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move { db.write(|c| repo::set_merge_method(c, repo_id, method)) }).detach();
-        self.enqueue(Action::Merge { pr_id, method }, cx);
-    }
-
-    /// The PR's combined check state, beside Merge.
-    pub(super) fn check_state(&self) -> Option<CheckState> {
-        let pr = self.detail.as_ref().and_then(Detail::pr)?;
-        CheckState::parse(pr.check_state.as_deref()?)
-    }
-
-    /// Open the reply box under the item and focus it.
-    pub(crate) fn reply(&mut self, _: &Reply, window: &mut Window, cx: &mut Context<Self>) {
-        if self.detail.is_none() {
-            return;
-        }
-        let state = match &self.reply {
-            Some(state) => state.clone(),
-            None => {
-                let state = super::text_box("Reply", 3, 12, window, cx);
-                let subscription = cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| {
-                    match ev {
-                        InputEvent::PressEnter { secondary: true, .. } => this.send_reply(window, cx),
-                        // Request changes needs text.
-                        InputEvent::Change => cx.notify(),
-                        _ => {}
-                    }
-                });
-                self.reply = Some(state.clone());
-                self._reply_subscription = Some(subscription);
-                state
-            }
-        };
-        self.return_focus.save(window, cx);
-        state.update(cx, |state, cx| state.focus(window, cx));
-        cx.notify();
-    }
-
-    /// The text in the reply box, trimmed.
-    fn reply_body(&self, cx: &Context<Self>) -> Option<String> {
-        Some(self.reply.as_ref()?.read(cx).value().trim().to_owned())
-    }
-
-    /// `Ctrl+Enter` / Comment: a comment on the item. On an open PR with
-    /// inline drafts it is a `COMMENT` review that carries them.
-    fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(body_md), Some(detail)) = (self.reply_body(cx), &self.detail) else { return };
-        let issue_id = detail.row().id;
-        if let Some(pr_id) = self.open_pr().filter(|_| self.draft_count(cx) > 0) {
-            self.close_reply(window, cx);
-            self.submit_review(pr_id, ReviewEvent::Comment, body_md, cx);
-            return;
-        }
-        if body_md.is_empty() {
-            return;
-        }
-        self.close_reply(window, cx);
-        self.enqueue(Action::Comment { issue_id, body_md }, cx);
-    }
-
-    /// Approve or Request changes from the composer, with its text as the
-    /// review body and the inline drafts. GitHub rejects Request changes with
-    /// neither.
-    pub(super) fn send_review(&mut self, event: ReviewEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(body_md), Some(pr_id)) = (self.reply_body(cx), self.open_pr()) else { return };
-        if body_md.is_empty() && event != ReviewEvent::Approve && self.draft_count(cx) == 0 {
-            return;
-        }
-        self.close_reply(window, cx);
-        self.submit_review(pr_id, event, body_md, cx);
-    }
-
-    pub(crate) fn cancel_reply(&mut self, _: &CancelReply, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_reply(window, cx);
-    }
-
-    /// Drop the reply box and give focus back to where `R` was pressed.
-    fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reply = None;
-        self._reply_subscription = None;
-        self.return_focus.restore(Some(&self.focus), window, cx);
-        cx.notify();
     }
 
     /// Done here and on GitHub: the local `done_at` hides the row at once,
@@ -564,156 +416,6 @@ impl ReadingPane {
                 .border_color(p.border)
                 .child(thread_btn)
                 .child(diff_btn)
-                .into_any_element(),
-        )
-    }
-
-    /// Merge: the repo's method as a button and the other methods in a menu,
-    /// then Confirm / Cancel; disabled with the reason when GitHub would
-    /// refuse. The PR's check state sits beside it.
-    fn merge_element(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let p = *cx.palette();
-        let checks = self.check_state().map(|state| {
-            let (icon, color, text) = match state {
-                CheckState::Success => (IconName::Check, p.open.fg, "Checks pass"),
-                CheckState::Failure => (IconName::X, p.closed.fg, "Checks fail"),
-                CheckState::Pending => (IconName::Clock, p.pending.fg, "Checks running"),
-            };
-            h_flex()
-                .id("merge-checks")
-                .test_support()
-                .gap(px(3.))
-                .items_center()
-                .text_small()
-                .text_color(color)
-                .child(Icon::new(icon).with_size(px(12.)))
-                .child(text)
-        });
-        let el = match (self.merge_state(), self.merge_confirm) {
-            (MergeState::None, _) => return None,
-            (MergeState::Blocked(reason), _) => h_flex()
-                .gap(px(6.))
-                .items_center()
-                .child(Button::new("action-merge").small().outline().label("Merge").disabled(true))
-                .child(div().text_small().text_color(p.text_muted).child(reason))
-                .into_any_element(),
-            (MergeState::Ready, Some(method)) => h_flex()
-                .gap(px(2.))
-                .items_center()
-                .child(
-                    Button::new("action-merge-confirm")
-                        .small()
-                        .primary()
-                        .label(format!("Confirm: {}", method_label(method)))
-                        .on_click(cx.listener(|this, _, _, cx| this.confirm_merge(cx))),
-                )
-                .child(
-                    Button::new("action-merge-cancel")
-                        .small()
-                        .ghost()
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.merge_confirm = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-            (MergeState::Ready, None) => {
-                let pane = cx.weak_entity();
-                let current = self.merge_method;
-                h_flex()
-                    .items_center()
-                    .child(
-                        Button::new("action-merge")
-                            .small()
-                            .outline()
-                            .label(method_label(current))
-                            .on_click(cx.listener(move |this, _, _, cx| this.pick_merge(current, cx))),
-                    )
-                    .child(Button::new("action-merge-method").small().outline().dropdown_caret(true).dropdown_menu(
-                        move |mut menu, _, _| {
-                            for (method, label) in METHODS {
-                                let pane = pane.clone();
-                                menu = menu.item(PopupMenuItem::new(label).checked(method == current).on_click(
-                                    move |_, _, cx| {
-                                        let _ = pane.update(cx, |pane, cx| pane.pick_merge(method, cx));
-                                    },
-                                ));
-                            }
-                            menu
-                        },
-                    ))
-                    .into_any_element()
-            }
-        };
-        Some(h_flex().gap(px(6.)).items_center().child(el).children(checks).into_any_element())
-    }
-
-    /// The reply box, when open. On an open pull request it also submits a
-    /// review.
-    pub(super) fn reply_box(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let state = self.reply.as_ref()?;
-        let review = self.open_pr().is_some();
-        let drafts = if review { self.draft_count(cx) } else { 0 };
-        let empty = self.reply_body(cx).is_none_or(|b| b.is_empty()) && drafts == 0;
-        let p = *cx.palette();
-        Some(
-            v_flex()
-                .flex_none()
-                .key_context("Reply")
-                .on_action(cx.listener(Self::cancel_reply))
-                .p(px(8.))
-                .gap(px(6.))
-                .border_t_1()
-                .border_color(p.border)
-                .child(Textarea::new(state))
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .items_center()
-                        .text_small()
-                        .text_color(p.text_muted)
-                        .child("Ctrl+Enter to send, Esc to cancel")
-                        .when(drafts > 0, |d| {
-                            let s = if drafts == 1 { "" } else { "s" };
-                            d.child(
-                                div()
-                                    .id("review-drafts")
-                                    .test_support()
-                                    .text_color(p.text)
-                                    .child(format!("{drafts} inline comment{s} go with it")),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .when(review, |d| {
-                            d.child(
-                                Button::new("review-request-changes")
-                                    .small()
-                                    .ghost()
-                                    .label("Request changes")
-                                    .disabled(empty)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_review(ReviewEvent::RequestChanges, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("review-approve")
-                                    .small()
-                                    .ghost()
-                                    .label("Approve")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_review(ReviewEvent::Approve, window, cx)
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("reply-send")
-                                .small()
-                                .primary()
-                                .label("Comment")
-                                .on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx))),
-                        ),
-                )
                 .into_any_element(),
         )
     }

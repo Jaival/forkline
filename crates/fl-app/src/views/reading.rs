@@ -10,8 +10,9 @@ mod action_bar;
 mod conversation;
 mod files;
 mod header;
+mod merge;
 mod pickers;
-mod tabs;
+mod reply;
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +28,7 @@ use rusqlite::Connection;
 
 pub use self::action_bar::{Approve, CancelReply, Done, Reply, Snooze, StartMerge, ToggleState};
 pub use self::pickers::{ClosePicker, EditAssignees, EditLabels};
-use self::conversation::Conversation;
+use self::conversation::{Conversation, strips};
 use self::files::FilesTab;
 use super::Built;
 use crate::bench;
@@ -396,7 +397,7 @@ impl ReadingPane {
     }
 
     fn checks_expanded(&self, pr: &PrDetail) -> bool {
-        self.checks_open.unwrap_or_else(|| tabs::has_failed_check(pr))
+        self.checks_open.unwrap_or_else(|| strips::has_failed_check(pr))
     }
 
     /// Inline Checks and Commits strips shown above the conversation in PR stream mode.
@@ -411,7 +412,7 @@ impl ReadingPane {
         let checks = (!pr.checks.is_empty()).then(|| {
             let expanded = self.checks_expanded(pr);
             let pane = cx.weak_entity();
-            tabs::checks_strip(
+            strips::checks_strip(
                 pr,
                 expanded,
                 new_checks,
@@ -427,7 +428,7 @@ impl ReadingPane {
         let commits = (!pr.commits.is_empty()).then(|| {
             let expanded = self.commits_open;
             let pane = cx.weak_entity();
-            tabs::commits_strip(
+            strips::commits_strip(
                 pr,
                 expanded,
                 new_commits,

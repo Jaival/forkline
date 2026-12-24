@@ -51,12 +51,12 @@ fn link(check: &PrCheck) -> Option<String> {
 }
 
 /// Whether any check on `pr` has failed (used to auto-expand the inline checks strip).
-pub(super) fn has_failed_check(pr: &PrDetail) -> bool {
+pub(in crate::views::reading) fn has_failed_check(pr: &PrDetail) -> bool {
     pr.checks.iter().any(|c| classify(c) == CheckClass::Failed)
 }
 
 /// Inline collapsible Checks strip for the unified PR stream.
-pub(super) fn checks_strip(
+pub(in crate::views::reading) fn checks_strip(
     pr: &PrDetail,
     expanded: bool,
     new_checks: bool,
@@ -164,7 +164,7 @@ pub(super) fn checks_strip(
 }
 
 /// Inline collapsible Commits strip for the unified PR stream.
-pub(super) fn commits_strip(
+pub(in crate::views::reading) fn commits_strip(
     pr: &PrDetail,
     expanded: bool,
     new_commits: bool,

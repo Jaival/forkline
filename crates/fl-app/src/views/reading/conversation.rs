@@ -2,6 +2,8 @@
 //! of one item, oldest first, with markdown bodies. A divider marks what is
 //! new since the last view; the tab opens scrolled to it.
 
+pub(super) mod strips;
+
 use std::rc::Rc;
 
 use fl_types::Timestamp;

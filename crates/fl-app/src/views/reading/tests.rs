@@ -664,7 +664,7 @@ fn x_closes_then_reopens_the_item(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn merge_waits_for_the_confirm(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
-    cx.read(|cx| assert_eq!(reading.read(cx).merge_state(), action_bar::MergeState::Ready));
+    cx.read(|cx| assert_eq!(reading.read(cx).merge_state(), merge::MergeState::Ready));
     reading.update(cx, |pane, cx| pane.pick_merge(fl_types::MergeMethod::Squash, cx));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
     assert!(!kinds(cx).contains(&"merge".to_owned()), "picking a method sends nothing");
@@ -679,7 +679,7 @@ fn merge_waits_for_the_confirm(cx: &mut TestAppContext) {
     assert_eq!(issue_state(cx, 3), "merged");
     // A merged PR has no Merge, Close or Approve.
     wait_for(cx, "merged", |cx| shown_state(cx, &reading) == Some(IssueState::Merged));
-    cx.read(|cx| assert_eq!(reading.read(cx).merge_state(), action_bar::MergeState::None));
+    cx.read(|cx| assert_eq!(reading.read(cx).merge_state(), merge::MergeState::None));
 }
 
 #[gpui_kit::test]
@@ -701,7 +701,7 @@ fn merge_is_blocked_for_a_draft_or_a_conflict(cx: &mut TestAppContext) {
     let (_, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
     crate::test_support::write(cx, "UPDATE pr_details SET is_draft = 1 WHERE issue_id = 3", Scope::ISSUES);
     wait_for(cx, "draft", |cx| {
-        cx.read(|cx| reading.read(cx).merge_state() == action_bar::MergeState::Blocked("Draft"))
+        cx.read(|cx| reading.read(cx).merge_state() == merge::MergeState::Blocked("Draft"))
     });
     crate::test_support::write(
         cx,
@@ -709,7 +709,7 @@ fn merge_is_blocked_for_a_draft_or_a_conflict(cx: &mut TestAppContext) {
         Scope::ISSUES,
     );
     wait_for(cx, "conflict", |cx| {
-        cx.read(|cx| reading.read(cx).merge_state() == action_bar::MergeState::Blocked("Has conflicts"))
+        cx.read(|cx| reading.read(cx).merge_state() == merge::MergeState::Blocked("Has conflicts"))
     });
     // Confirm re-checks: a pick made before the block sends nothing.
     reading.update(cx, |pane, cx| {
@@ -1052,7 +1052,7 @@ fn the_check_state_shows_beside_merge(cx: &mut TestAppContext) {
     // Also beside a blocked Merge.
     crate::test_support::write(cx, "UPDATE pr_details SET is_draft = 1 WHERE issue_id = 3", Scope::ISSUES);
     wait_for(cx, "draft", |cx| {
-        cx.read(|cx| reading.read(cx).merge_state() == action_bar::MergeState::Blocked("Draft"))
+        cx.read(|cx| reading.read(cx).merge_state() == merge::MergeState::Blocked("Draft"))
     });
     assert_eq!(count(cx, handle, "merge-checks"), 1);
 }
