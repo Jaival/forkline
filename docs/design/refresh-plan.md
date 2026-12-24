@@ -1,6 +1,7 @@
 # Plan 1 of 3: visual refresh
 
-Date: 2026-12-24. Status: agreed (D1-D3, each as recommended). Not started.
+Date: 2026-12-24. Status: steps 1-8 are built, each with an "As built"
+note. Open: the full bench run of step 8.
 Followed by `sync-plan.md` (2) and `motion-plan.md` (3), in that order.
 
 Mockups (generated files, do not edit by hand):
@@ -119,12 +120,20 @@ Rules:
 Measured before the refresh (without tests; script
 `target/ui-review/fnlen.py`, not in git):
 
-| | Today | After step 8 |
-|---|---|---|
-| Functions over 100 lines, all crates | 26 of 1,015 | none in a view |
-| Longest view function | 276 (`appearance.rs` `render`) | about 100 |
-| Largest view file | 1,446 (`workspace.rs`) | about 1,000 |
-| Overlays with their own open, close and focus code | 5 | 0 |
+| | Before | Goal after step 8 | Measured in step 8 |
+|---|---|---|---|
+| Functions over 100 lines, all crates | 26 of 1,015 | none in a view | 8 of 1,174, none draws a view |
+| Longest view function | 276 (`appearance.rs` `render`) | about 100 | 97 (`rail.rs` `account_menu`) |
+| Largest view file | 1,446 (`workspace.rs`) | about 1,000 | 1,031 (`workspace.rs`) |
+| Overlays with their own open, close and focus code | 5 | 0 | 0 |
+
+The 8 that are left, not split just to reach the number:
+
+- `Palette::new` (145): the list of all commands, one after the other.
+- `main` (142) and the bench's `run` (109): start-up and measuring in order.
+- `search` (169), `write_pr` (162), `pr::get` (117): search, sync and database
+  code that the refresh did not touch.
+- the two `seed` functions of `fl-fake` (176, 113): test data.
 
 Shared parts, in a new `fl-app/src/parts.rs` (they need the palette, so not in
 `fl-ui`). Each is added in the first step that needs it:
@@ -533,6 +542,15 @@ needs a reason).
 - Measure the table in "Code quality" again and write the result there. List
   what stayed over 100 lines and why; do not split just to reach the number.
 - `docs/HANDOFF.md`, then a new thread for plan 2.
+
+**As built (2026-12-24):**
+
+- `DESIGN.md` has "Layout and colour", and its navigation rules say what the
+  app does now. The README named the footer; it names the sidebar.
+- The measured table is in "Code quality".
+- **The full bench run is open.** The user put it off, while another project was
+  building on the computer. The bench runs of steps 3, 4 and 5 are in their
+  notes.
 
 ## Risks
 
