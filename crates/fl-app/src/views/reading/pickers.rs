@@ -15,11 +15,11 @@ use gpui_kit::{
     div, px,
 };
 
-use super::{Detail, ReadingPane};
+use super::conversation::COLUMN;
+use super::{Detail, ReadingPane, SHEET_PADDING};
 use crate::motion::hover_bg;
 use crate::parts::{DOT_LARGE, dot, search_field};
-use crate::theme::ActivePalette as _;
-use crate::theme::{RADIUS, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS, RADIUS_LG, TextScale as _, scaled};
 
 actions!(reading, [EditLabels, EditAssignees, ClosePicker]);
 
@@ -199,10 +199,15 @@ impl ReadingPane {
                 .flex_none()
                 .key_context("Picker")
                 .on_action(cx.listener(Self::close_picker))
+                .mx(px(SHEET_PADDING - 8.))
+                .max_w(scaled(COLUMN + 16.))
+                .mb(px(8.))
                 .p(px(8.))
                 .gap(px(6.))
-                .border_b_1()
-                .border_color(theme.border)
+                .rounded(RADIUS_LG)
+                .border_1()
+                .border_color(theme.edge)
+                .bg(theme.surface)
                 .child(
                     h_flex()
                         .gap(px(8.))
@@ -211,7 +216,7 @@ impl ReadingPane {
                             PickerKind::Labels => "Labels",
                             PickerKind::Assignees => "Assignees",
                         }))
-                        .child(search_field(&picker.search, theme.surface, &theme).flex_1().min_w_0())
+                        .child(search_field(&picker.search, theme.bg, &theme).flex_1().min_w_0())
                         .child(div().text_small().text_color(theme.text_muted).child("Esc to close")),
                 )
                 .child(list)

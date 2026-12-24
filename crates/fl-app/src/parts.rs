@@ -9,12 +9,13 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Rems, Render, SharedString, Stateful, Styled, Subscription, Window, deferred, div, px,
+    AnyElement, App, ClickEvent, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Rems, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
+    Window, deferred, div, px,
 };
 
 use crate::motion;
-use crate::theme::{ActivePalette as _, FIELD_HEIGHT, Palette, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, RADIUS_SM, SHEET_MARGIN, STEM_LINE, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, FIELD_HEIGHT, Palette, RADIUS, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, RADIUS_SM, SHEET_MARGIN, STEM_LINE, TextScale as _, scaled};
 
 /// A view over the window (palette, dialog): the view while open, the focus
 /// it came from, and its copy while it animates out.
@@ -127,6 +128,26 @@ pub trait Floating: Styled + Sized {
 
 impl<E: Styled> Floating for E {}
 
+/// The title at the top of a dialog.
+pub fn dialog_title(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div().text_dialog_title().font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong).child(text.into())
+}
+
+/// The last line of the palette and the recent items: what `Enter` does, and
+/// the other keys.
+pub fn popup_footer(hint: &'static str, keys: &[&'static str], cx: &App) -> Div {
+    h_flex()
+        .px_3()
+        .pt(px(2.))
+        .pb(px(8.))
+        .gap(px(8.))
+        .items_center()
+        .text_small()
+        .text_color(cx.palette().text_muted)
+        .child(div().flex_1().child(hint))
+        .children(keys.iter().map(|&key| kbd(key, cx)))
+}
+
 /// The page on the frame: `content` on a rounded sheet. The clip is square, so
 /// `content` must not fill its own corners.
 pub fn sheet(content: impl IntoElement, p: &Palette) -> Div {
@@ -194,6 +215,37 @@ pub fn branch_end(stem: f32, end: f32, middle: Rems, color: Hsla) -> [Div; 2] {
 /// A small label: a count, "drafts", "bot". The caller sets its colours.
 pub fn pill(text: impl Into<SharedString>) -> Div {
     div().flex_none().px(px(5.)).rounded(RADIUS_SM).text_label().child(text.into())
+}
+
+/// The box of a segmented control: one [`segment`] per choice.
+pub fn segments(p: &Palette) -> Div {
+    h_flex().p(px(3.)).gap(px(2.)).rounded(RADIUS).bg(p.surface)
+}
+
+/// One button of a segmented control.
+pub fn segment(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let segment = div()
+        .id(id)
+        .test_support()
+        .flex_1()
+        .h(scaled(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(RADIUS_SM)
+        .text_secondary()
+        .cursor_pointer()
+        .when(on, |d| d.text_color(p.text_strong).font_weight(FontWeight::SEMIBOLD))
+        .when(!on, |d| d.text_color(p.text_muted))
+        .on_click(on_click);
+    motion::hover_bg(segment, if on { p.selected } else { p.hover.opacity(0.) }, (!on).then_some(p.hover))
+        .child(label)
 }
 
 /// A key, as a small box.

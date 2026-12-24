@@ -26,6 +26,7 @@ use super::TogglePin;
 use super::queue::{OpenSelected, SelectNext, SelectPrev};
 use crate::github::github_url;
 use crate::store::Store;
+use crate::text::grouped;
 use crate::theme::{ActivePalette as _, PANE_HEADER, RADIUS_LG, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
@@ -101,7 +102,7 @@ pub fn header(title: impl Into<SharedString>, count: Option<u32>, cx: &App) -> D
                 .text_color(p.text_strong)
                 .child(title.into()),
         )
-        .children(count.map(|n| div().flex_none().pt(px(4.)).text_secondary().text_color(p.text_muted).child(n.to_string())))
+        .children(count.map(|n| div().flex_none().pt(px(4.)).text_secondary().text_color(p.text_muted).child(grouped(n))))
 }
 
 /// The start of every row's menu: open it here, or its GitHub page `url`.

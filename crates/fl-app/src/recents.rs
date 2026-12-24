@@ -13,8 +13,8 @@ use gpui_kit::{
 
 use crate::icons::{ListIcons, Mark};
 use crate::motion::hover_bg;
-use crate::parts::{Floating as _, kbd};
-use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, TextScale as _, scaled};
+use crate::parts::{Floating as _, kbd, pill, popup_footer};
+use crate::theme::{ActivePalette as _, Palette, RADIUS, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 
 actions!(recents, [Next, Prev, Confirm, Dismiss]);
@@ -120,71 +120,82 @@ impl Focusable for Recents {
     }
 }
 
+fn drafts_badge(ix: usize, drafts: usize, p: &Palette) -> impl IntoElement {
+    let s = if drafts == 1 { "" } else { "s" };
+    pill(format!("{drafts} draft{s}")).id(("recent-drafts", ix)).test_support().bg(p.pending.fill).text_color(p.pending.on_fill)
+}
+
+fn header(cx: &App) -> impl IntoElement {
+    let p = cx.palette();
+    h_flex()
+        .px_3()
+        .pt(px(10.))
+        .pb(px(4.))
+        .gap(px(8.))
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .text_label()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_muted)
+                .child("Recent items"),
+        )
+        .child(kbd("Ctrl+Tab", cx))
+}
+
+impl Recents {
+    fn row(&self, ix: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let entry = &self.items[ix];
+        let selected = ix == self.selected;
+        let is_pr = matches!(entry.view_ref, ViewRef::Pr { .. });
+        let (icon, color) = match &entry.item {
+            Some(item) => {
+                let mark = Mark::new(is_pr, item.state, item.draft);
+                (mark.icon(ListIcons::get(cx)), mark.color(&p).fg)
+            }
+            None => (Icon::new(entry.view_ref.icon()), if selected { p.accent_text } else { p.text_muted }),
+        };
+        let view_ref = entry.view_ref.clone();
+        let base_bg = if selected { p.highlight } else { p.raised };
+        let row = h_flex()
+            .id(("recent-item", ix))
+            .test_support()
+            .h(scaled(38.))
+            .px_2()
+            .gap(px(10.))
+            .items_center()
+            .rounded(RADIUS)
+            .cursor_pointer()
+            .child(icon.with_size(px(15.)).flex_none().text_color(color))
+            .when_some(entry.item.as_ref(), |d, item| d.child(crate::repo_color::dot(&item.repo, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if selected { p.text_strong } else { p.text })
+                    .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .child(entry.title.clone()),
+            )
+            .when_some(entry.subtitle.clone(), |d, sub| {
+                d.child(div().flex_none().max_w(px(160.)).truncate().text_small().text_color(p.text_muted).child(sub))
+            })
+            .when(entry.drafts > 0, |d| d.child(drafts_badge(ix, entry.drafts, &p)))
+            .when(entry.current && entry.drafts == 0, |d| {
+                d.child(div().flex_none().text_label().text_color(p.text_muted).child("Current"))
+            })
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(RecentsEvent::Open(view_ref.clone()));
+            }));
+        hover_bg(row, base_bg, (!selected).then_some(p.highlight))
+    }
+}
+
 impl Render for Recents {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
-        let list_icons = ListIcons::get(cx);
-        let rows = self.items.iter().enumerate().map(|(ix, entry)| {
-            let selected = ix == self.selected;
-            let is_pr = matches!(entry.view_ref, ViewRef::Pr { .. });
-            let (icon, color) = match &entry.item {
-                Some(item) => {
-                    let mark = Mark::new(is_pr, item.state, item.draft);
-                    (mark.icon(list_icons), mark.color(&p).fg)
-                }
-                None => (Icon::new(entry.view_ref.icon()), if selected { p.accent_text } else { p.text_muted }),
-            };
-            let drafts_badge = (entry.drafts > 0).then(|| {
-                let s = if entry.drafts == 1 { "" } else { "s" };
-                div()
-                    .id(("recent-drafts", ix))
-                    .test_support()
-                    .flex_none()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(RADIUS_SM)
-                    .bg(p.pending.fill)
-                    .text_color(p.pending.on_fill)
-                    .text_label()
-                    .child(format!("{} draft{s}", entry.drafts))
-            });
-            let view_ref = entry.view_ref.clone();
-            let base_bg = if selected { p.highlight } else { p.raised };
-            let row = h_flex()
-                .id(("recent-item", ix))
-                .test_support()
-                .h(scaled(38.))
-                .px(px(10.))
-                .gap(px(10.))
-                .items_center()
-                .rounded(RADIUS)
-                .border_2()
-                .border_color(if selected { p.accent } else { p.raised.opacity(0.) })
-                .cursor_pointer()
-                .child(icon.with_size(px(15.)).flex_none().text_color(color))
-                .when_some(entry.item.as_ref(), |d, item| d.child(crate::repo_color::dot(&item.repo, cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(if selected { p.text_strong } else { p.text })
-                        .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                        .child(entry.title.clone()),
-                )
-                .when_some(entry.subtitle.clone(), |d, sub| {
-                    d.child(div().flex_none().max_w(px(160.)).truncate().text_small().text_color(p.text_muted).child(sub))
-                })
-                .children(drafts_badge)
-                .when(entry.current && entry.drafts == 0, |d| {
-                    d.child(div().flex_none().text_label().text_color(p.text_muted).child("Current"))
-                })
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(RecentsEvent::Open(view_ref.clone()));
-                }));
-            hover_bg(row, base_bg, (!selected).then_some(p.highlight))
-        });
-
         v_flex()
             .id("recents")
             .test_support()
@@ -198,46 +209,16 @@ impl Render for Recents {
             .overflow_hidden()
             .floating(&p)
             .text_body()
-            .child(
-                h_flex()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .gap(px(8.))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_label()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_muted)
-                            .child("Recent items"),
-                    )
-                    .child(kbd("Ctrl+Tab", cx)),
-            )
+            .child(header(cx))
             .child(
                 v_flex()
                     .id("recents-list")
                     .max_h(px(360.))
                     .overflow_y_scroll()
-                    .p(px(6.))
+                    .p_1()
                     .gap(px(2.))
-                    .children(rows),
+                    .children((0..self.items.len()).map(|ix| self.row(ix, cx))),
             )
-            .child(
-                h_flex()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .gap(px(8.))
-                    .items_center()
-                    .border_t_1()
-                    .border_color(p.border)
-                    .text_small()
-                    .text_color(p.text_muted)
-                    .child(div().flex_1().child("Enter to switch"))
-                    .child(kbd("↑ ↓", cx))
-                    .child(kbd("Esc", cx)),
-            )
+            .child(popup_footer("Enter to switch", &["↑ ↓", "Esc"], cx))
     }
 }

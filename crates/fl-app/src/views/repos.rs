@@ -48,10 +48,17 @@ pub(super) fn set_pinned(store: &Entity<Store>, repo_id: i64, pinned: bool, cx: 
     let (db, sync) = (store.read(cx).db().clone(), store.read(cx).sync().clone());
     let task = cx.background_spawn(async move { db.write(|c| repo::set_pinned(c, repo_id, pinned)) });
     cx.spawn(async move |cx| {
-        if let Ok(true) = task.await {
-            cx.update(|cx| Store::emit_changed(&store, Scope::REPOS, cx));
-            if pinned {
-                sync.wake();
+        match task.await {
+            Ok(true) => {
+                cx.update(|cx| Store::emit_changed(&store, Scope::REPOS, cx));
+                if pinned {
+                    sync.wake();
+                }
+            }
+            Ok(false) => {}
+            Err(e) => {
+                let what = if pinned { "pin" } else { "unpin" };
+                cx.update(|cx| Store::notice(&store, format!("Cannot {what} the repository: {e}"), cx));
             }
         }
     })
@@ -65,9 +72,12 @@ pub(super) fn set_sync_mine(store: &Entity<Store>, repo_id: i64, mine: bool, cx:
     let (db, sync) = (store.read(cx).db().clone(), store.read(cx).sync().clone());
     let task = cx.background_spawn(async move { db.write(|c| repo::set_sync_mine(c, repo_id, mine)) });
     cx.spawn(async move |cx| {
-        if task.await.is_ok() {
-            cx.update(|cx| Store::emit_changed(&store, Scope::REPOS, cx));
-            sync.wake();
+        match task.await {
+            Ok(()) => {
+                cx.update(|cx| Store::emit_changed(&store, Scope::REPOS, cx));
+                sync.wake();
+            }
+            Err(e) => cx.update(|cx| Store::notice(&store, format!("Cannot save what is synced: {e}"), cx)),
         }
     })
     .detach();

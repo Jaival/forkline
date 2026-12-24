@@ -23,7 +23,7 @@ use super::reading::{
 };
 use crate::store::{self, Store};
 use crate::parts::sheet;
-use crate::theme::{ActivePalette as _, SHEET_MARGIN, TextScale as _};
+use crate::theme::{ActivePalette as _, RADIUS_LG, ROW_INSET, ROW_PADDING, SHEET_MARGIN, TextScale as _};
 use crate::view_ref::ViewRef;
 use crate::workspace::{NavWidth, OpenView, is_narrow};
 
@@ -172,14 +172,18 @@ impl ListView {
             .id("home-pin-note")
             .test_support()
             .flex_none()
-            .w_full()
-            .px(px(20.))
-            .py(px(8.))
+            .ml(px(ROW_INSET))
+            .mr(px(SHEET_MARGIN))
+            .mb(px(8.))
+            .pl(px(ROW_PADDING))
+            .pr(px(6.))
+            .py(px(6.))
             .gap(px(8.))
             .items_center()
+            .rounded(RADIUS_LG)
+            .border_1()
+            .border_color(p.edge)
             .bg(p.raised)
-            .border_b_1()
-            .border_color(p.border)
             .text_secondary()
             .child(div().flex_1().min_w_0().child(home::auto_pin_text(count)))
             .child(

@@ -1116,6 +1116,17 @@ fn the_merge_button_offers_the_method_last_sent_in_the_repo(cx: &mut TestAppCont
     cx.read(|cx| assert_eq!(next.read(cx).shown.merge_confirm, Some(fl_types::MergeMethod::Squash)));
     let other = open_pr_in(cx, handle, &ws, 8);
     cx.read(|cx| assert_eq!(other.read(cx).shown.merge_method, fl_types::MergeMethod::Merge));
+
+    // A method that cannot be saved says so; the merge goes out.
+    let trigger = "CREATE TRIGGER t BEFORE INSERT ON repo_merge_methods BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    crate::test_support::write(cx, trigger, Scope::REPOS);
+    other.update(cx, |pane, cx| pane.pick_merge(fl_types::MergeMethod::Rebase, cx));
+    click_now(cx, handle, "action-merge-confirm");
+    wait_for(cx, "the notice", |cx| {
+        let notice = cx.read(|cx| ws.read(cx).sync_watch().read(cx).notice().cloned());
+        notice.is_some_and(|n| n.starts_with("Cannot save the merge method: "))
+    });
+    wait_for(cx, "merge queued", |cx| actions(cx).into_iter().any(|(k, p)| k == "merge" && p.contains("rebase")));
 }
 
 #[gpui_kit::test]

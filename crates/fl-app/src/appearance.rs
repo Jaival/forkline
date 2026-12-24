@@ -28,7 +28,7 @@ use crate::motion::hover_bg;
 use crate::icons::{self, ListIcons, Mark};
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
-use crate::parts::{DOT, Floating as _, dot};
+use crate::parts::{DOT, Floating as _, dialog_title, dot, segment, segments};
 use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, RADIUS_LG, RADIUS_SM, THEMES, TextScale as _, contrast};
 
 #[cfg(test)]
@@ -319,7 +319,7 @@ fn icons_card(id: &'static str, style: ListIcons, on: bool, ui: &Palette, cx: &m
         ListIcons::Branch => ("Branch", "GitHub's shapes, drawn from the Forkline logo."),
         ListIcons::Graph => ("Commit graph", "Square: pull request. Circle: issue. Solid: merged or done."),
     };
-    let list = v_flex().py(px(4.)).rounded(RADIUS).border_1().border_color(ui.border).bg(ui.surface).children(
+    let list = v_flex().py(px(4.)).rounded(RADIUS).border_1().border_color(ui.edge).bg(ui.surface).children(
         ROWS.into_iter().enumerate().map(|(ix, (mark, label))| {
             h_flex()
                 .relative()
@@ -467,35 +467,9 @@ fn sample(fonts: &Fonts, p: &Palette) -> impl IntoElement {
         .rounded(RADIUS)
         .bg(p.surface)
         .border_1()
-        .border_color(p.border)
+        .border_color(p.edge)
         .child(row)
         .child(v_flex().gap(px(10.)).p(px(12.)).rounded(RADIUS).border_1().border_color(p.edge).bg(p.bg).child(comment).child(hunk))
-}
-
-/// One button of a segmented control.
-fn segment(
-    id: &'static str,
-    label: &'static str,
-    on: bool,
-    ui: &Palette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let segment = div()
-        .id(id)
-        .test_support()
-        .flex_1()
-        .h(theme::scaled(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(RADIUS_SM)
-        .text_secondary()
-        .cursor_pointer()
-        .when(on, |d| d.text_color(ui.text_strong).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.text_color(ui.text_muted))
-        .on_click(on_click);
-    hover_bg(segment, if on { ui.selected } else { ui.hover.opacity(0.) }, (!on).then_some(ui.hover))
-        .child(label)
 }
 
 /// The hue slider's track: the swatch colour at every hue, left (0°) to
@@ -522,11 +496,7 @@ impl Appearance {
     fn colours_tab(&self, rem: Pixels, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let dark = self.editing_dark;
         let mode = self.choices.mode;
-        let mode_row = h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(RADIUS)
-            .bg(ui.surface)
+        let mode_row = segments(ui)
             .child(segment("appearance-mode-system", "System", mode.is_none(), ui, cx.listener(|this, _, w, cx| this.set_mode(None, w, cx))))
             .child(
                 segment("appearance-mode-light", "Light", mode == Some(ThemeMode::Light), ui, cx.listener(|this, _, w, cx| this.set_mode(Some(ThemeMode::Light), w, cx))),
@@ -534,11 +504,7 @@ impl Appearance {
             .child(
                 segment("appearance-mode-dark", "Dark", mode == Some(ThemeMode::Dark), ui, cx.listener(|this, _, w, cx| this.set_mode(Some(ThemeMode::Dark), w, cx))),
             );
-        let edit_row = h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(RADIUS)
-            .bg(ui.surface)
+        let edit_row = segments(ui)
             .child(segment("appearance-edit-dark", "Dark mode", dark, ui, cx.listener(|this, _, w, cx| this.edit_mode(true, w, cx))))
             .child(segment("appearance-edit-light", "Light mode", !dark, ui, cx.listener(|this, _, w, cx| this.edit_mode(false, w, cx))));
         v_flex()
@@ -644,7 +610,7 @@ impl Appearance {
     /// The Fonts tab: the text size, both fonts, and the sample or licences.
     fn fonts_tab(&self, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let f = self.fonts;
-        let size_row = h_flex().p(px(3.)).gap(px(2.)).rounded(RADIUS).bg(ui.surface).children(SIZES.into_iter().zip(SIZE_BUTTONS).map(
+        let size_row = segments(ui).children(SIZES.into_iter().zip(SIZE_BUTTONS).map(
             |(size, (id, label))| {
                 segment(id, label, f.size == size, ui, cx.listener(move |this, _, w, cx| this.edit_fonts(|fonts| fonts.size = size, w, cx)))
             },
@@ -689,7 +655,7 @@ impl Appearance {
                                     .rounded(RADIUS)
                                     .bg(ui.bg)
                                     .border_1()
-                                    .border_color(ui.border)
+                                    .border_color(ui.edge)
                                     .text_small()
                                     .text_color(ui.text_muted)
                                     .child(text),
@@ -769,11 +735,7 @@ impl Render for Appearance {
         let ui = *cx.palette();
         let rem = window.rem_size();
         let tab = self.tab;
-        let tabs = h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(RADIUS)
-            .bg(ui.surface)
+        let tabs = segments(&ui)
             .child(segment("appearance-tab-colours", "Colours", tab == Tab::Colours, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Colours, cx))))
             .child(segment("appearance-tab-fonts", "Fonts", tab == Tab::Fonts, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Fonts, cx))))
             .child(segment("appearance-tab-icons", "Icons", tab == Tab::Icons, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Icons, cx))));
@@ -794,7 +756,7 @@ impl Render for Appearance {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(div().text_dialog_title().font_weight(FontWeight::SEMIBOLD).text_color(ui.text_strong).child("Appearance"))
+                    .child(dialog_title("Appearance", &ui))
                     .child(div().text_color(ui.text_muted).child(match tab {
                         Tab::Colours => "One choice for dark mode and one for light. System follows Windows.",
                         Tab::Fonts => "The code font is for diffs, code in comments, commit SHAs and branch names.",
