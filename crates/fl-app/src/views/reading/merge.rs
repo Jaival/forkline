@@ -1,6 +1,5 @@
 //! The Merge button of an open pull request: its method menu and the confirm.
 
-use fl_db::queries::repo;
 use fl_types::{Action, CheckState, IssueState, MergeMethod};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -8,13 +7,14 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
     StatefulInteractiveElement as _, TestSupportExt as _, Window, div, px,
 };
 
 use super::action_bar::StartMerge;
 use super::{Detail, ReadingPane};
 use crate::motion::DropdownMenu as _;
+use crate::store::Store;
 use crate::theme::{ActivePalette as _, TextScale as _};
 
 const METHODS: [(MergeMethod, &str); 3] = [
@@ -79,8 +79,7 @@ impl ReadingPane {
         self.send_approval_now(cx);
         // Remember it for the repo now, not on GitHub's answer.
         self.shown.merge_method = method;
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move { db.write(|c| repo::set_merge_method(c, repo_id, method)) }).detach();
+        Store::save_merge_method(&self.store, vec![repo_id], method, cx);
         self.enqueue(Action::Merge { pr_id, method }, cx);
     }
 

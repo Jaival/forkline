@@ -129,6 +129,20 @@ fn result_text_names_the_failures() {
     assert_eq!(result_text(7, 2, Some("not mergeable")), "Merged 5 of 7. 2 failed: not mergeable");
 }
 
+/// The merges go out also when the method cannot be saved for next time.
+#[gpui_kit::test]
+fn a_method_that_is_not_saved_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws, dialog, _gh) = open_dialog(cx, dir.path(), SEED);
+    wait_for(cx, "the refresh ends", |cx| cx.read(|cx| !dialog.read(cx).refreshing()));
+    let trigger = "CREATE TRIGGER t BEFORE INSERT ON repo_merge_methods BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    write(cx, trigger, Scope::REPOS);
+    click(cx, handle, "merge-batch-confirm");
+    wait_for(cx, "the merges are queued", |cx| query_i64(cx, "SELECT count(*) FROM action_queue") == 2);
+    let notice = cx.read(|cx| ws.read(cx).sync_watch().read(cx).notice().map(|n| n.to_string())).unwrap_or_default();
+    assert!(notice.starts_with("Cannot save the merge method: "), "{notice}");
+}
+
 /// The result of a batch is read from the account it was queued in, also
 /// after a switch to another account.
 #[gpui_kit::test]

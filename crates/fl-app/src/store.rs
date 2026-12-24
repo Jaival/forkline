@@ -17,10 +17,10 @@ use std::future::Future;
 use std::sync::Arc;
 
 use fl_db::Db;
-use fl_db::queries::{layout, pr};
+use fl_db::queries::{layout, pr, repo};
 use fl_git::GitStore;
 use fl_sync::Engine;
-use fl_types::{DataChanged, DiffSummary, IssueId, Scope};
+use fl_types::{DataChanged, DiffSummary, IssueId, MergeMethod, RepoId, Scope};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use rusqlite::Connection;
 
@@ -178,6 +178,22 @@ impl Store {
         cx.background_spawn(async move {
             if let Err(e) = db.write(|c| layout::set_settings(c, &rows)) {
                 eprintln!("forkline: cannot save settings: {e:#}");
+            }
+        })
+        .detach();
+    }
+
+    /// Remember `method` for the next merge in each of `repos`, in the
+    /// background. A failed write shows in the error toast.
+    pub fn save_merge_method(store: &Entity<Self>, repos: Vec<RepoId>, method: MergeMethod, cx: &mut App) {
+        let db = store.read(cx).db.clone();
+        let write = cx.background_spawn(async move { db.write(|c| repos.iter().try_for_each(|&id| repo::set_merge_method(c, id, method))) });
+        let store = store.downgrade();
+        cx.spawn(async move |cx| {
+            if let Err(e) = write.await
+                && let Some(store) = store.upgrade()
+            {
+                cx.update(|cx| Self::notice(&store, format!("Cannot save the merge method: {e}"), cx));
             }
         })
         .detach();

@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use fl_db::queries::{queue, repo};
+use fl_db::queries::queue;
 use fl_types::{Action, BatchPr, IssueId, MergeMethod};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
@@ -177,13 +177,10 @@ impl MergeBatch {
         repos.dedup();
         let actions: Vec<Action> = green.iter().map(|r| Action::Merge { pr_id: r.issue_id, method }).collect();
         let total = actions.len();
+        Store::save_merge_method(&self.store, repos, method, cx);
         let store = self.store.read(cx);
-        let db = store.db().clone();
         let engine = store.sync().clone();
-        let task = store.run(cx, async move {
-            let _ = db.write(|c| repos.iter().try_for_each(|&id| repo::set_merge_method(c, id, method)));
-            engine.enqueue_all(actions).await
-        });
+        let task = store.run(cx, async move { engine.enqueue_all(actions).await });
         // The store it was queued on, also after a switch to another account.
         // Weak: a removed account must not stay open for its report.
         let store = self.store.downgrade();
