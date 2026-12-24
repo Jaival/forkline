@@ -1,7 +1,7 @@
-//! Files tab of a pull request: the Review desk (mockup D). Changed files
-//! with their Viewed state on the left, the whole diff in the centre
-//! (gpui-component `Diff`, one virtualized list for all files), review threads
-//! and checks in a right rail.
+//! The diff of a pull request: every file in one virtualized list
+//! (gpui-component `Diff`), with review threads and checks in a right rail.
+//! The file list (`list`) is drawn by the view around the diff: in the place of
+//! the queue, beside the diff in an item's own tab, or over it in a narrow window.
 //!
 //! Keys (bound in `views::init`, handled by the reading pane): `]` / `[` next
 //! and previous file, `v` toggles Viewed on the current file. A viewed file is
@@ -13,7 +13,7 @@
 //! reloads the threads and keeps the card order.
 //!
 //! Inline comments: click or drag line numbers to select lines; the add
-//! button at the end of the selection (or toolbar Comment) opens a box under
+//! button at the end of the selection (or Comment in the header) opens a box under
 //! the last line. The add button shows only while lines are selected: with
 //! a handler set the `Diff` builds one per visible line every frame, which
 //! halves the scroll rate. "Add to
@@ -22,6 +22,7 @@
 //! the review (`SubmitReview.comments`).
 
 mod comments;
+mod headers;
 mod list;
 
 use std::collections::HashSet;
@@ -29,26 +30,22 @@ use std::rc::Rc;
 
 use fl_db::queries::pr;
 use fl_types::{Action, IssueId, PageReq, PrCheck, ReviewThread, Scope};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffState,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScrollStrategy,
+    SharedString, Styled as _, Subscription, UniformListScrollHandle, Window, div,
 };
 
 use self::comments::annotation_element;
+use self::headers::file_header;
 use crate::views::{Load, empty_state};
-use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::{self, Store};
-use crate::theme::{TextScale as _, scaled};
 
 /// Review threads read per PR; the rail says when there are more.
 const THREAD_LIMIT: u32 = 100;
@@ -82,6 +79,9 @@ pub struct FilesTab {
     /// Line selection changes of the diff (they show the add button).
     _diff_events: Option<Subscription>,
     _drafts: Subscription,
+    list_scroll: UniformListScrollHandle,
+    /// In a narrow window: the file list is open over the diff.
+    list_open: bool,
 }
 
 struct Loaded {
@@ -121,6 +121,8 @@ impl FilesTab {
             _store: subscription,
             _diff_events: None,
             _drafts: drafts,
+            list_scroll: UniformListScrollHandle::new(),
+            list_open: false,
         };
         this.start_load(cx);
         this
@@ -170,7 +172,7 @@ impl FilesTab {
                 cx.notify();
             }
         }));
-        self.current = files.iter().position(|f| !viewed.contains(f.path())).or((!files.is_empty()).then_some(0));
+        let todo = files.iter().position(|f| !viewed.contains(f.path()));
         self.files = files;
         self.viewed = Rc::new(viewed);
         self.threads = loaded.threads;
@@ -179,6 +181,11 @@ impl FilesTab {
         self.more_threads = loaded.more_threads;
         self.diff = Some(diff);
         self.load = Load::Ready(());
+        match todo {
+            // The diff starts there.
+            None | Some(0) => self.current = (!self.files.is_empty()).then_some(0),
+            Some(ix) => self.select(ix, cx),
+        }
     }
 
     /// Read the threads again (after a reply or resolve, or a sync). Cards
@@ -235,9 +242,22 @@ impl FilesTab {
         matches!(self.load, Load::Ready(())).then_some(self.files.len())
     }
 
+    pub(super) fn list_open(&self) -> bool {
+        self.list_open
+    }
+
+    /// Close the file list over the diff. Returns whether it was open.
+    pub(super) fn close_list(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        std::mem::take(&mut self.list_open)
+    }
+
+    /// Go to file `ix`, in the diff and in the list.
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(file) = self.files.get(ix) else { return };
         self.current = Some(ix);
+        self.list_open = false;
+        self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         let path = file.path().clone();
         if let Some(diff) = &self.diff {
             diff.update(cx, |diff, cx| diff.scroll_to_file(&path, cx));
@@ -317,58 +337,6 @@ impl FilesTab {
             diff.set_mode(mode, cx);
         });
     }
-
-    fn toolbar(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = *cx.palette();
-        let current = self.current.and_then(|ix| self.files.get(ix));
-        let is_viewed = current.is_some_and(|f| self.viewed.contains(f.path()));
-        let split = self.diff.as_ref().is_some_and(|d| d.read(cx).mode() == DiffMode::Split);
-        h_flex()
-            .flex_none()
-            .h(scaled(32.))
-            .px(px(10.))
-            .gap(px(8.))
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.raised)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_small()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .children(current.map(|f| f.path().clone())),
-            )
-            .child(div().flex_none().text_small().text_color(theme.text_muted).child("[ ] file"))
-            .child(
-                Button::new("files-comment")
-                    .xsmall()
-                    .ghost()
-                    .label("Comment")
-                    .disabled(self.diff.as_ref().is_none_or(|d| d.read(cx).selected_lines().is_none()))
-                    .on_click(cx.listener(|this, _, window, cx| this.comment_on_selection(window, cx))),
-            )
-            .child(
-                Button::new("files-mode")
-                    .xsmall()
-                    .ghost()
-                    .label(if split { "Split" } else { "Unified" })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_mode(cx))),
-            )
-            .child(
-                Button::new("files-viewed")
-                    .xsmall()
-                    .outline()
-                    .selected(is_viewed)
-                    .when(is_viewed, |b| b.icon(IconName::Check))
-                    .label("Viewed")
-                    .child(div().text_small().text_color(theme.text_muted).child("V"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_current(cx))),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for FilesTab {
@@ -381,7 +349,6 @@ impl Render for FilesTab {
             (Load::Ready(()), Some(diff)) => diff.clone(),
         };
         bench::diff_shown(&diff, window, cx);
-        let viewed = self.viewed.clone();
         let this = cx.entity().downgrade();
         let annotate = {
             let this = this.clone();
@@ -390,8 +357,14 @@ impl Render for FilesTab {
                 annotation_element(&tab, annotation, cx)
             }
         };
-        let add = {
+        let header = {
             let this = this.clone();
+            move |file: &DiffFile, window: &mut Window, cx: &mut App| match this.upgrade() {
+                Some(tab) => file_header(&tab, file, window, cx),
+                None => div().into_any_element(),
+            }
+        };
+        let add = {
             move |range: &DiffLineRange, window: &mut Window, cx: &mut App| {
                 let range = range.clone();
                 let _ = this.update(cx, |this, cx| this.open_composer(range, window, cx));
@@ -400,29 +373,16 @@ impl Render for FilesTab {
         let selecting = diff.read(cx).selected_lines().is_some();
         let body = Diff::new(&diff)
             .size_full()
+            // It fills the pane; the sheet has the edge.
+            .border_0()
+            .render_header(header)
             .decorations(self.decorations(cx))
             .annotations(self.annotations(cx))
             .render_annotation(annotate)
-            .when(selecting, |d| d.on_add_annotation(add))
-            .render_header_suffix(move |file, _, cx| {
-                let path = file.path().clone();
-                let on = viewed.contains(&path);
-                let this = this.clone();
-                Button::new(SharedString::from(format!("files-viewed-{path}")))
-                    .xsmall()
-                    .ghost()
-                    .selected(on)
-                    .when(on, |b| b.icon(IconName::Check))
-                    .label("Viewed")
-                    .text_color(cx.palette().text_muted)
-                    .on_click(move |_, _, cx| {
-                        let _ = this.update(cx, |this, cx| this.set_viewed(path.clone(), !on, cx));
-                    })
-            });
+            .when(selecting, |d| d.on_add_annotation(add));
         h_flex()
             .size_full()
-            .child(self.file_list(cx))
-            .child(v_flex().flex_1().min_w_0().h_full().child(self.toolbar(cx)).child(div().flex_1().min_h_0().child(body)))
+            .child(div().flex_1().min_w_0().h_full().child(body))
             .child(self.rail(cx))
             .into_any_element()
     }

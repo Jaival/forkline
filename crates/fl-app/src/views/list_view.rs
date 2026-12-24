@@ -18,14 +18,14 @@ use super::Built;
 use super::home;
 use super::queue::{FocusFilter, Queue, QueueEvent, SaveView, ToggleGrouped};
 use super::reading::{
-    Approve, CopyLink, Done, EditAssignees, EditLabels, NextFile, OpenOnGitHub, PrevFile, ReadingPane, Reply, ShowChecks,
+    Approve, CopyLink, Done, EditAssignees, EditLabels, LeaveDiff, NextFile, OpenOnGitHub, PrevFile, ReadingPane, Reply, ShowChecks,
     ShowCommits, ShowConversation, ShowFiles, Snooze, StartMerge, ToggleDiff, ToggleState, ToggleViewed,
 };
 use crate::store::{self, Store};
 use crate::parts::sheet;
 use crate::theme::{ActivePalette as _, SHEET_MARGIN, TextScale as _};
 use crate::view_ref::ViewRef;
-use crate::workspace::{NavWidth, OpenView};
+use crate::workspace::{NavWidth, OpenView, is_narrow};
 
 /// An Inbox row counts as read once it stays selected this long, so j / k
 /// skimming does not mark rows read on GitHub.
@@ -78,7 +78,7 @@ impl ListView {
         let kind = query.kind;
         let queue = cx.new(|cx| Queue::new(store.clone(), query, title, window, cx));
         let focus = queue.read(cx).focus.clone();
-        let reading = cx.new(|cx| ReadingPane::new(store.clone(), inbox, cx));
+        let reading = cx.new(|cx| ReadingPane::new(store.clone(), inbox, Some(focus.clone()), cx));
         let pin_note = if kind == QueueKind::Home {
             store.read(cx).db().read(home::read_auto_pin_note).ok().flatten()
         } else {
@@ -264,6 +264,10 @@ impl ListView {
         self.reading.update(cx, |pane, cx| pane.toggle_diff(a, window, cx));
     }
 
+    fn leave_diff(&mut self, a: &LeaveDiff, window: &mut Window, cx: &mut Context<Self>) {
+        self.reading.update(cx, |pane, cx| pane.leave_diff(a, window, cx));
+    }
+
     fn open_on_github(&mut self, a: &OpenOnGitHub, window: &mut Window, cx: &mut Context<Self>) {
         self.reading.update(cx, |pane, cx| pane.open_on_github(a, window, cx));
     }
@@ -274,6 +278,8 @@ impl ListView {
 
     // `/` and Save view work from the reading pane too; the queue owns the bar.
     fn focus_filter(&mut self, a: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
+        // The queue comes back first.
+        self.reading.update(cx, |pane, cx| pane.show_conversation(&ShowConversation, window, cx));
         self.queue.update(cx, |queue, cx| queue.focus_filter(a, window, cx));
     }
 
@@ -301,6 +307,36 @@ impl Render for ListView {
         self.fit_list(window, cx);
         let widest = (self.pane - SHEET_MARGIN - READING_MIN).clamp(LIST_MIN, LIST_MAX);
         let this = cx.weak_entity();
+        let p = *cx.palette();
+        let files = self.reading.read(cx).files_on_show();
+        let content = if files.is_some() && is_narrow(window) {
+            // The reading pane opens the file list over the diff.
+            sheet(self.reading.clone(), &p).into_any_element()
+        } else {
+            let list = match &files {
+                Some(files) => {
+                    let back = self.queue.read(cx).title.clone();
+                    files.update(cx, |files, cx| files.file_list(back, p.surface, cx))
+                }
+                None => self.queue.clone().into_any_element(),
+            };
+            h_resizable("list-view")
+                .with_state(&self.panes)
+                // Once per drag, at its end.
+                .on_resize(move |panes, _, cx| {
+                    let width = f32::from(panes.read(cx).sizes()[0]);
+                    let _ = this.update(cx, |this, _| {
+                        this.dragged = Some(width);
+                        this.width = width;
+                    });
+                })
+                .child(
+                    resizable_panel().size(px(self.width)).size_range(px(LIST_MIN)..px(widest)).fixed().child(list),
+                )
+                .child(resizable_panel().child(sheet(self.reading.clone(), &p)))
+                .with_handle_appearance(quiet_handle())
+                .into_any_element()
+        };
         div()
             .size_full()
             .on_action(cx.listener(Self::approve))
@@ -319,6 +355,7 @@ impl Render for ListView {
             .on_action(cx.listener(Self::show_commits))
             .on_action(cx.listener(Self::show_checks))
             .on_action(cx.listener(Self::toggle_diff))
+            .on_action(cx.listener(Self::leave_diff))
             .on_action(cx.listener(Self::open_on_github))
             .on_action(cx.listener(Self::copy_link))
             .on_action(cx.listener(Self::focus_filter))
@@ -329,27 +366,12 @@ impl Render for ListView {
                     .size_full()
                     .when_some(self.pin_note, |d, count| d.child(self.pin_note_element(count, cx)))
                     .child(
-                        div().flex_1().min_h_0().child(
-                            h_resizable("list-view")
-                                .with_state(&self.panes)
-                                // Once per drag, at its end.
-                                .on_resize(move |panes, _, cx| {
-                                    let width = f32::from(panes.read(cx).sizes()[0]);
-                                    let _ = this.update(cx, |this, _| {
-                                        this.dragged = Some(width);
-                                        this.width = width;
-                                    });
-                                })
-                                .child(
-                                    resizable_panel()
-                                        .size(px(self.width))
-                                        .size_range(px(LIST_MIN)..px(widest))
-                                        .fixed()
-                                        .child(self.queue.clone()),
-                                )
-                                .child(resizable_panel().child(sheet(self.reading.clone(), cx.palette())))
-                                .with_handle_appearance(quiet_handle()),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            // The keys of the diff work from the file list too.
+                            .when(files.is_some(), |d| d.key_context("DiffView").track_focus(&self.queue.read(cx).focus))
+                            .child(content),
                     ),
             )
     }

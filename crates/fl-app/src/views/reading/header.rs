@@ -24,6 +24,8 @@ pub(super) struct Extra<'a> {
     pub labels_pending: bool,
     pub assignees_pending: bool,
     pub back_label: Option<SharedString>,
+    /// Over a diff: one line, with the title in it.
+    pub compact: bool,
     /// The buttons at the right end of the path line.
     pub actions: AnyElement,
 }
@@ -68,12 +70,26 @@ impl<'a> Item<'a> {
 pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Extra<'_>, cx: &App) -> AnyElement {
     let Some(item) = Item::new(row, detail) else { return div().into_any_element() };
     let p = cx.palette();
+    if extra.compact {
+        let title: SharedString = item.title.to_owned().into();
+        let tip = title.clone();
+        let title = div()
+            .id("reading-title")
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text_strong)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(title);
+        return div().flex_none().py(px(11.)).child(path(&item, extra.back_label, title, extra.actions, cx)).into_any_element();
+    }
     let people = people(detail, &extra, p);
     v_flex()
         .flex_none()
         .pt(px(11.))
         .pb(px(12.))
-        .child(path(&item, extra.back_label, extra.actions, cx))
+        .child(path(&item, extra.back_label, div().flex_1(), extra.actions, cx))
         .child(
             div()
                 .px(px(SHEET_PADDING))
@@ -88,8 +104,8 @@ pub(super) fn render(row: Option<&QueueRow>, detail: Option<&Detail>, extra: Ext
         .into_any_element()
 }
 
-/// The way back, repository and number, and the actions.
-fn path(item: &Item<'_>, back_label: Option<SharedString>, actions: AnyElement, cx: &App) -> Div {
+/// The way back, repository and number, `middle`, and the actions.
+fn path(item: &Item<'_>, back_label: Option<SharedString>, middle: impl gpui_kit::IntoElement, actions: AnyElement, cx: &App) -> Div {
     let p = cx.palette();
     let back = back_label.map(|label| {
         let back = h_flex()
@@ -133,7 +149,7 @@ fn path(item: &Item<'_>, back_label: Option<SharedString>, actions: AnyElement, 
             )
         })
         .children(item.number.map(|number| div().flex_none().child(format!("#{number}"))))
-        .child(div().flex_1())
+        .child(middle)
         .child(actions)
 }
 

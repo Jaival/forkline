@@ -33,14 +33,17 @@ pub struct Built {
 }
 
 /// Where the action keys of the reading pane work.
-const TRIAGE: &str = "(Queue || Reading) && !Input";
+const TRIAGE: &str = "(Queue || Reading || DiffView) && !Input";
+
+/// While a diff is on show, in its pane and in the file list beside it.
+const DIFF: &str = "DiffView && !Input";
 
 /// Where the list keys work: the queue and the plain lists of step 7
 /// (Repositories, Starred, Explore, Search, Home; key context `List`).
 const LIST: &str = "(Queue || List) && !Input";
 
 /// Where `/` works: a view with a query bar or a filter input.
-const SLASH: &str = "(Queue || Reading || List) && !Input";
+const SLASH: &str = "(Queue || Reading || DiffView || List) && !Input";
 
 actions!(views, [TogglePin]);
 
@@ -82,6 +85,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("[", reading::PrevFile, Some(TRIAGE)),
         KeyBinding::new("v", reading::ToggleViewed, Some(TRIAGE)),
         KeyBinding::new("escape", reading::LeaveReading, Some("StandaloneReading && !Input")),
+        // After `LeaveReading`: Esc goes from the diff to the thread first.
+        KeyBinding::new("escape", reading::LeaveDiff, Some(DIFF)),
+        // The file list stands in for the queue, and so do its keys.
+        KeyBinding::new("j", reading::NextFile, Some(DIFF)),
+        KeyBinding::new("down", reading::NextFile, Some(DIFF)),
+        KeyBinding::new("k", reading::PrevFile, Some(DIFF)),
+        KeyBinding::new("up", reading::PrevFile, Some(DIFF)),
         KeyBinding::new("escape", reading::CancelReply, Some("Reply")),
         KeyBinding::new("escape", reading::ClosePicker, Some("Picker")),
     ]);

@@ -144,18 +144,19 @@ impl FilesTab {
         self.enqueue(Action::ResolveThread { thread_id: id, resolved }, cx);
     }
 
-    pub(super) fn show_thread(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(thread) = self.threads.get(ix) else { return };
-        let Some(line) = thread.line else { return };
+    /// Scroll to thread `id` and select its lines.
+    pub(super) fn show_thread(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(thread) = self.threads.iter().find(|t| t.id == id) else { return };
+        let path = SharedString::from(thread.path.clone());
+        let Some(file) = self.files.iter().position(|f| *f.path() == path) else { return };
+        // An outdated thread has no line: its file has to do.
+        let Some(line) = thread.line else { return self.select(file, cx) };
         let side = match thread.side {
             fl_types::DiffSide::Left => DiffSide::Original,
             fl_types::DiffSide::Right => DiffSide::Modified,
         };
-        let path = SharedString::from(thread.path.clone());
         let start = thread.start_line.unwrap_or(line).min(line) as usize;
-        if let Some(file) = self.files.iter().position(|f| *f.path() == path) {
-            self.current = Some(file);
-        }
+        self.select(file, cx);
         if let Some(diff) = &self.diff {
             diff.update(cx, |diff, cx| {
                 diff.scroll_to_line(DiffLinePosition::new(path.clone(), side, line as usize), cx);
@@ -220,7 +221,7 @@ impl FilesTab {
                         .id(("files-thread", ix))
                         .when(resolved, |d| d.opacity(0.6))
                         .when(t.line.is_some(), |d| d.cursor_pointer())
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_thread(ix, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_thread(id, cx)))
                         .map(|d| hover_bg(d, theme.raised.opacity(0.), t.line.map(|_| theme.raised)))
                         .child(
                             h_flex()

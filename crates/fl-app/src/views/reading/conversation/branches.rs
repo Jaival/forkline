@@ -11,16 +11,13 @@ use gpui_kit::{
 };
 
 use crate::motion::hover_bg;
-use crate::parts::{DOT, dot};
-use crate::theme::{ActivePalette as _, Palette, RADIUS_MD, TextScale as _, scaled};
+use crate::parts::{BRANCH_ARM, DOT, branch_end, dot};
+use crate::theme::{ActivePalette as _, Palette, RADIUS_MD, STEM_LINE, TextScale as _, scaled};
 
-/// The line's centre from the left edge of the column, and its width.
+/// The line's centre from the left edge of the column.
 const STEM: f32 = 13.;
-const LINE: f32 = 2.;
 /// The centre of the dot at the end of a branch.
 const DOT_CENTER: f32 = 29.;
-/// How far a branch bends down to the line.
-const ARM: f32 = 10.;
 /// Where the text starts, past the line and its marks.
 pub(super) const TEXT_LEFT: f32 = 40.;
 /// An author's picture: the line runs behind its centre.
@@ -28,7 +25,7 @@ pub(super) const AVATAR: f32 = 2. * STEM;
 /// The height of a branch at the default font size.
 const EVENT_ROW: f32 = 31.;
 /// Where the line starts when a branch is the first entry.
-pub(super) const BRANCH_TOP: f32 = EVENT_ROW / 2. + ARM;
+pub(super) const BRANCH_TOP: f32 = EVENT_ROW / 2. + BRANCH_ARM;
 /// The failed checks that a closed row names.
 const NAMED: usize = 2;
 
@@ -178,7 +175,7 @@ pub(super) fn event(who: &str, what: Div, when: Option<String>, color: Hsla, p: 
 /// The line behind an entry. `top`: where it starts, at the default font
 /// size; `None` when it comes from the entry above.
 pub(super) fn stem(top: Option<f32>, p: &Palette) -> Div {
-    let line = div().absolute().left(px(STEM - LINE / 2.)).w(px(LINE)).bottom_0().bg(p.stem);
+    let line = div().absolute().left(px(STEM - STEM_LINE / 2.)).w(px(STEM_LINE)).bottom_0().bg(p.stem);
     match top {
         Some(top) => line.top(scaled(top)),
         // One pixel into the entry above: heights end on part of a pixel,
@@ -189,20 +186,8 @@ pub(super) fn stem(top: Option<f32>, p: &Palette) -> Div {
 
 /// `row` at the end of a branch: a bend off the line and a dot.
 fn branch(row: impl IntoElement, color: Hsla, p: &Palette) -> Div {
-    let middle = scaled(EVENT_ROW / 2.);
-    let bend = div()
-        .absolute()
-        .left(px(STEM - LINE / 2.))
-        .top(middle)
-        .mt(px(-LINE / 2.))
-        .w(px(DOT_CENTER - STEM))
-        .h(scaled(ARM + LINE))
-        .border_l_2()
-        .border_t_2()
-        .rounded_tl(px(ARM))
-        .border_color(color);
-    let end = dot(DOT, color).absolute().left(px(DOT_CENTER - DOT / 2.)).top(middle).mt(px(-DOT / 2.));
-    div().relative().pl(px(TEXT_LEFT)).text_secondary().text_color(p.text_muted).child(bend).child(end).child(row)
+    let end = branch_end(STEM, DOT_CENTER, scaled(EVENT_ROW / 2.), color);
+    div().relative().pl(px(TEXT_LEFT)).text_secondary().text_color(p.text_muted).children(end).child(row)
 }
 
 fn event_row() -> Div {

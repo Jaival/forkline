@@ -10,11 +10,11 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, SharedString, Stateful, Styled, Subscription, Window, deferred, div, px,
+    Rems, Render, SharedString, Stateful, Styled, Subscription, Window, deferred, div, px,
 };
 
 use crate::motion;
-use crate::theme::{ActivePalette as _, FIELD_HEIGHT, Palette, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, RADIUS_SM, SHEET_MARGIN, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, FIELD_HEIGHT, Palette, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, RADIUS_SM, SHEET_MARGIN, STEM_LINE, TextScale as _, scaled};
 
 /// A view over the window (palette, dialog): the view while open, the focus
 /// it came from, and its copy while it animates out.
@@ -142,6 +142,26 @@ pub const DOT_LARGE: f32 = 10.;
 
 pub fn dot(size: f32, color: Hsla) -> Div {
     div().size(px(size)).flex_none().rounded_full().bg(color)
+}
+
+/// How far a branch bends down to its line.
+pub const BRANCH_ARM: f32 = 10.;
+
+/// A branch off a vertical line: a bend from the line's centre at `stem` up to
+/// `middle`, and a dot at `end`. Both are absolute in their row.
+pub fn branch_end(stem: f32, end: f32, middle: Rems, color: Hsla) -> [Div; 2] {
+    let bend = div()
+        .absolute()
+        .left(px(stem - STEM_LINE / 2.))
+        .top(middle)
+        .mt(px(-STEM_LINE / 2.))
+        .w(px(end - stem))
+        .h(scaled(BRANCH_ARM + STEM_LINE))
+        .border_l_2()
+        .border_t_2()
+        .rounded_tl(px(BRANCH_ARM))
+        .border_color(color);
+    [bend, dot(DOT, color).absolute().left(px(end - DOT / 2.)).top(middle).mt(px(-DOT / 2.))]
 }
 
 /// A small label: a count, "drafts", "bot". The caller sets its colours.
