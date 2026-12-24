@@ -780,3 +780,40 @@ fn home_offers_merge_all_green_for_green_bot_prs(cx: &mut TestAppContext) {
     // Nothing is sent before Confirm.
     assert_eq!(crate::test_support::query_i64(cx, "SELECT count(*) FROM action_queue"), 0);
 }
+
+/// A new filter or another repository shows its first rows, not the place
+/// the old rows were scrolled to.
+#[gpui_kit::test]
+fn a_new_filter_or_repo_scrolls_to_the_top(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let sql = "
+        INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 90)
+        INSERT INTO issues(id,node_id,repo_id,number,is_pr,state,title,created_at,updated_at)
+          SELECT i,'I',1,i,1,'open','pr',0,i FROM n;";
+    let (handle, ws) = start(cx, dir.path(), sql);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open(ViewRef::Pulls { repo_id: None }, window, cx));
+    })
+    .unwrap();
+    let queue = queue_of(cx, handle, &ws);
+    let draw = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.read(|cx| queue.read(cx).scroll.base_handle().offset().y)
+    };
+    let scroll_down = |cx: &mut TestAppContext| {
+        queue.update(cx, |q, cx| {
+            q.scroll.scroll_to_item(60, ScrollStrategy::Top);
+            cx.notify();
+        });
+        assert!(draw(cx) < px(0.), "scrolled down");
+    };
+    draw(cx);
+    scroll_down(cx);
+    cx.update_window(handle, |_, window, cx| queue.update(cx, |q, cx| q.set_filter_text("is:open", window, cx))).unwrap();
+    assert_eq!(draw(cx), px(0.), "a new filter");
+    scroll_down(cx);
+    queue.update(cx, |q, cx| q.set_repo(Some(1), cx));
+    assert_eq!(draw(cx), px(0.), "another repository");
+}

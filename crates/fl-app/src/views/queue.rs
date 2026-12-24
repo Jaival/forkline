@@ -424,6 +424,7 @@ impl Queue {
 
     fn set_repo(&mut self, repo_id: Option<i64>, cx: &mut Context<Self>) {
         self.query.repo_id = repo_id;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         let totals = self.rows.show_now(fetch(self.query, self.filter.clone()), cx, |c| totals(c, &self.query, &self.filter));
         self.counts = Vec::new();
         self.set_totals(totals);
@@ -462,6 +463,7 @@ impl Queue {
     fn change_filter(&mut self, filter: String, cx: &mut Context<Self>) {
         self.filter = filter;
         self.counts_ready = false;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.rows.reset_then(fetch(self.query, self.filter.clone()), cx, |this, cx| {
             this.filter_applied = true;
             this.read_counts(cx);
