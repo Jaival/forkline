@@ -817,3 +817,17 @@ fn a_new_filter_or_repo_scrolls_to_the_top(cx: &mut TestAppContext) {
     queue.update(cx, |q, cx| q.set_repo(Some(1), cx));
     assert_eq!(draw(cx), px(0.), "another repository");
 }
+
+/// A repository pinned while the list is open joins its repo filter.
+#[gpui_kit::test]
+fn a_repo_pinned_later_is_in_the_filter_menu(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), &format!("{SEED} UPDATE repos SET pinned = 0 WHERE id = 2;"));
+    let queue = queue_of(cx, handle, &ws);
+    let names = |cx: &mut TestAppContext| {
+        cx.read(|cx| queue.read(cx).repos.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(names(cx), ["o/a"]);
+    crate::test_support::write(cx, "UPDATE repos SET pinned = 1 WHERE id = 2;", Scope::REPOS);
+    assert_eq!(names(cx), ["o/a", "o/b"]);
+}

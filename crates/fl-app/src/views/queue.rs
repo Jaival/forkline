@@ -95,6 +95,12 @@ fn totals(conn: &Connection, query: &QueueQuery, filter: &str) -> rusqlite::Resu
     Ok(Totals { counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned, green })
 }
 
+/// `(owner/name, id)` of the pinned repositories.
+fn pinned_repos(db: &fl_db::Db) -> Rc<Vec<(String, i64)>> {
+    let pinned = db.read(repo::pinned).unwrap_or_default();
+    Rc::new(pinned.into_iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect())
+}
+
 /// The rows of `query` under the `/` filter text.
 fn fetch(query: QueueQuery, filter: String) -> Fetch<QueueRow> {
     Arc::new(move |c, req| {
@@ -140,7 +146,7 @@ pub struct Queue {
     /// unless Undo drops the task first.
     pending_done: Vec<String>,
     _done_timer: Option<Task<()>>,
-    _store: [Subscription; 2],
+    _store: [Subscription; 3],
     _input: Subscription,
     /// Rows mark PRs with unsent inline drafts.
     _drafts: Subscription,
@@ -181,15 +187,16 @@ impl Queue {
         let mut rows = Rows::new(store.clone(), fetch(query, String::new()), PAGE_MAX, |a: &QueueRow, b| a.key == b.key);
         let first_totals = rows.load_now_with(cx, |c| totals(c, &query, ""));
         let db = store.read(cx).db().clone();
-        let repos = db
-            .read(repo::pinned)
-            .map(|pinned| pinned.into_iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect())
-            .unwrap_or_default();
+        let repos = pinned_repos(&db);
         let saved = db.read(views::list).unwrap_or_default();
         let subscriptions = [
             store::on_change(cx, &store, Scope::INBOX | Scope::ISSUES | Scope::PR, Self::reload),
             store::on_change(cx, &store, Scope::VIEWS, |this, cx| {
                 this.views = this.store.read(cx).db().read(views::list).unwrap_or_default();
+                cx.notify();
+            }),
+            store::on_change(cx, &store, Scope::REPOS, |this, cx| {
+                this.repos = pinned_repos(this.store.read(cx).db());
                 cx.notify();
             }),
         ];
@@ -214,7 +221,7 @@ impl Queue {
             sizes_rem: crate::theme::TEXT_BODY,
             scroll: VirtualListScrollHandle::new(),
             focus: cx.focus_handle(),
-            repos: Rc::new(repos),
+            repos,
             filter: String::new(),
             input,
             filter_applied: false,
