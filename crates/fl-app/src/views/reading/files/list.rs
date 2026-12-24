@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use super::FilesTab;
 use crate::motion::hover_bg;
-use crate::parts::{DOT, branch_end, dot, stem};
+use crate::parts::{DOT, branch_end, dot, stem, stem_gap};
 use crate::theme::{ActivePalette as _, Palette, RADIUS_LG, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
 use crate::views::reading::ToggleDiff;
 use crate::views::rows;
@@ -133,20 +133,11 @@ fn mark(viewed: bool, current: bool, only: bool, fill: Hsla, p: &Palette) -> Vec
     if current {
         return branch_end(STEM, DOT_CENTER, scaled(FILE_ROW / 2.), p.accent).into_iter().skip(usize::from(only)).collect();
     }
-    const CLEAR: f32 = 16.;
-    let hole = h_flex()
-        .absolute()
-        .left(px(STEM - CLEAR / 2.))
-        .top_1_2()
-        .mt(px(-CLEAR / 2.))
-        .size(px(CLEAR))
-        .justify_center()
-        .rounded_full()
-        .bg(fill);
+    let gap = stem_gap(STEM, 16., fill);
     vec![if viewed {
-        hole.child(Icon::new(IconName::Check).with_size(px(13.)).text_color(p.text_muted))
+        gap.child(Icon::new(IconName::Check).with_size(px(13.)).text_color(p.text_muted))
     } else {
-        hole.child(ring(8., p))
+        gap.child(ring(8., p))
     }]
 }
 

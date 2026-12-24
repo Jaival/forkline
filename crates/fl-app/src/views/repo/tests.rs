@@ -24,11 +24,12 @@ fn open(cx: &mut TestAppContext, dir: &std::path::Path, repo_id: i64) -> (gpui_k
 }
 
 #[test]
-fn shares_sort_largest_first() {
-    let langs = |l: &[(&str, u64)]| l.iter().map(|(n, b)| LanguageShare { name: (*n).into(), bytes: *b }).collect::<Vec<_>>();
-    assert_eq!(language_shares(&langs(&[("Go", 1), ("Rust", 3)])), [("Rust".to_owned(), 75.), ("Go".to_owned(), 25.)]);
-    assert!(language_shares(&langs(&[("Go", 0)])).is_empty());
-    assert_eq!(language_color("Rust"), language_color("Rust"));
+fn star_growth_names_the_days_it_covers() {
+    let growth = |points: &[(i64, u32)]| growth(&points.iter().map(|&(day, stars)| StarPoint { day, stars }).collect::<Vec<_>>());
+    assert_eq!(growth(&[(1, 10), (20, 1_200), (61, 1_310)]).as_deref(), Some("+1,300 in 60 days"));
+    assert_eq!(growth(&[(1, 10), (2, 8)]).as_deref(), Some("\u{2212}2 in 1 day"));
+    assert_eq!(growth(&[(1, 10)]), None);
+    assert_eq!(growth(&[]), None);
 }
 
 #[test]

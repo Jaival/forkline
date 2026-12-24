@@ -157,6 +157,20 @@ pub fn stem(center: f32, up: bool, down: bool, p: &Palette) -> Div {
         .map(|d| if down { d.bottom_0() } else { d.bottom_1_2() })
 }
 
+/// A round gap in a [`stem`], `size` wide, for the mark in it. `fill`: what
+/// lies behind the line.
+pub fn stem_gap(center: f32, size: f32, fill: Hsla) -> Div {
+    h_flex()
+        .absolute()
+        .left(px(center - size / 2.))
+        .top_1_2()
+        .mt(px(-size / 2.))
+        .size(px(size))
+        .justify_center()
+        .rounded_full()
+        .bg(fill)
+}
+
 /// How far a branch bends down to its line.
 pub const BRANCH_ARM: f32 = 10.;
 
