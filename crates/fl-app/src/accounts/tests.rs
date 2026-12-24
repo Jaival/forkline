@@ -644,7 +644,7 @@ fn removing_the_root_account_deletes_its_files_and_token_only(cx: &mut TestAppCo
 }
 
 /// "Remove account…" asks first; Remove switches to the other account and
-/// deletes the one that was on screen. Not offered with one account.
+/// deletes the one that was on screen.
 #[gpui_kit::test]
 fn remove_account_asks_then_switches_and_deletes(cx: &mut TestAppContext) {
     let dir = two_accounts("", "");
@@ -691,11 +691,146 @@ fn remove_account_asks_then_switches_and_deletes(cx: &mut TestAppContext) {
     wait_for(cx, "me auth read", |cx| cx.read(|cx| ws_me.read(cx).footer().read(cx).auth().is_some()));
     let errors = cx.read(|cx| ws_me.read(cx).footer().read(cx).errors_for_test());
     assert!(errors.is_empty(), "the removed account is not reported as signed out: {errors:?}");
+}
 
-    // One account left: nothing to remove.
-    crate::test_support::click(cx, handle, "nav-account");
-    cx.update_window(handle, |_, window, _| {
-        assert!(window.within("popup-menu").try_find_by_label("Remove account…").is_none());
-    })
-    .unwrap();
+/// Remove the only account from the palette; resolves to the store shown
+/// after it.
+fn remove_only(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Entity<Store> {
+    let old = shown_store(cx, handle);
+    let old_ws = shown_workspace(cx, handle);
+    let asked = cx.read(|cx| old_ws.read(cx).sign_in().is_some());
+    crate::test_support::press(cx, handle, "ctrl-k");
+    crate::test_support::type_text(cx, handle, "remove account");
+    crate::test_support::press(cx, handle, "enter");
+    let window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(window.has_pending_prompt());
+    window.simulate_prompt_answer("Remove");
+    wait_for(cx, "another account shows", |cx| shown_store(cx, handle) != old);
+    assert_eq!(cx.read(|cx| old_ws.read(cx).sign_in().is_some()), asked, "the removed account asks nobody to sign in");
+    shown_store(cx, handle)
+}
+
+/// A sign-in while the only account goes would list it again.
+#[gpui_kit::test]
+fn nobody_signs_in_while_the_only_account_is_removed(cx: &mut TestAppContext) {
+    let dir = seeded(ME);
+    open_seeded(cx, dir.path(), "");
+    cx.update(Accounts::persist);
+    let (removed, refused) = cx.update(|cx| {
+        let removed = Accounts::remove(Accounts::active(cx), cx);
+        (removed, Accounts::sign_in(Identity::unchecked(10, "me", "me-token"), cx))
+    });
+    assert!(finish(cx, refused).unwrap_err().to_string().contains("being removed"));
+    finish(cx, removed).unwrap();
+    assert_eq!(File::load(dir.path()).unwrap(), Some(File { version: 1, active: 0, accounts: vec![] }));
+    assert!(!cx.read(Accounts::removing));
+}
+
+/// Without its only account the app shows an empty, signed-out one in the
+/// data directory with the same look, which the next user to sign in gets.
+#[gpui_kit::test]
+fn removing_the_only_account_leaves_an_empty_one(cx: &mut TestAppContext) {
+    let dir = seeded(&format!(
+        "{ME} INSERT INTO settings(key, value_json) VALUES ('theme', '\"light\"'); \
+         INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1);"
+    ));
+    std::fs::create_dir_all(dir.path().join("git/o/a.git")).unwrap();
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    cx.update(Accounts::persist);
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+
+    let empty = remove_only(cx, handle);
+    assert_eq!(cx.read(Accounts::active), empty);
+    assert_eq!(viewer(cx, &empty), None);
+    let pinned = cx.read(|cx| empty.read(cx).db().read(fl_db::queries::repo::pinned).unwrap());
+    assert!(pinned.is_empty());
+    assert_eq!(setting(cx, &empty, "theme").as_deref(), Some("\"light\""));
+    assert!(setting(cx, &empty, fl_sync::engine::SIGNED_OUT).is_some(), "a gh token must not claim it");
+    assert!(!dir.path().join("git").exists());
+    assert_eq!(File::load(dir.path()).unwrap(), Some(File { version: 1, active: 0, accounts: vec![] }));
+    let ws = shown_workspace(cx, handle);
+    wait_for(cx, "sign-in dialog", |cx| cx.read(|cx| ws.read(cx).sign_in().is_some()));
+    assert!(cx.read(|cx| Accounts::list(&empty, cx)).is_empty(), "nothing left to remove");
+
+    assert_eq!(sign_in(cx, 30, "eve"), None, "the empty account becomes eve's");
+    assert_eq!(viewer(cx, &empty), Some(30));
+    let file = File::load(dir.path()).unwrap().unwrap();
+    assert_eq!((file.active, file.accounts.len(), file.accounts[0].dir.as_str()), (30, 1, ROOT));
+}
+
+/// The only account can be a later one, after the root account was removed.
+#[gpui_kit::test]
+fn removing_an_only_account_outside_the_root_opens_the_root(cx: &mut TestAppContext) {
+    let dir = two_accounts("", "");
+    let mut file = File::load(dir.path()).unwrap().unwrap();
+    file.active = 20;
+    file.accounts.remove(0);
+    file.save(dir.path()).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(format!("forkline.db{suffix}")));
+    }
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    cx.update(Accounts::persist);
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+
+    let empty = remove_only(cx, handle);
+    assert_eq!(viewer(cx, &empty), None);
+    assert!(!dir.path().join("accounts/20").exists());
+    assert!(dir.path().join("forkline.db").exists());
+    assert_eq!(open_count(cx), 1);
+}
+
+/// A database that cannot be deleted keeps its user, who stays listed: the
+/// removal can be tried again.
+#[cfg(windows)]
+#[gpui_kit::test]
+fn the_only_account_can_be_removed_again_after_a_failure(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let dir = seeded(ME);
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    cx.update(Accounts::persist);
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    // Others may read and write (1 | 2), not delete (4).
+    let db = fl_db::db_path(dir.path());
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(db).unwrap();
+
+    let kept = remove_only(cx, handle);
+    drop(held);
+    assert_eq!(viewer(cx, &kept), Some(10));
+    assert_eq!(cx.read(|cx| Accounts::login_of(&kept, cx)).as_deref(), Some("me"));
+    let me = Entry { id: 10, login: "me".into(), dir: ROOT.into(), signed_out: true };
+    assert_eq!(File::load(dir.path()).unwrap(), Some(File { version: 1, active: 10, accounts: vec![me] }));
+
+    let ws = shown_workspace(cx, handle);
+    wait_for(cx, "sign-in dialog", |cx| cx.read(|cx| ws.read(cx).sign_in().is_some()));
+    crate::test_support::press(cx, handle, "escape");
+    let empty = remove_only(cx, handle);
+    assert_eq!(viewer(cx, &empty), None);
+    assert_eq!(cx.read(Accounts::known), 0);
+}
+
+/// A clone that cannot be deleted: an account still opens, and the failure
+/// shows in it.
+#[cfg(windows)]
+#[gpui_kit::test]
+fn a_failed_removal_of_the_only_account_is_reported(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let dir = seeded(ME);
+    std::fs::create_dir_all(dir.path().join("git")).unwrap();
+    let locked = dir.path().join("git/locked");
+    std::fs::write(&locked, "").unwrap();
+    let (handle, ws) = open_seeded(cx, dir.path(), "");
+    cx.update(Accounts::persist);
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
+
+    let shown = remove_only(cx, handle);
+    drop(held);
+    assert_eq!(cx.read(Accounts::active), shown);
+    let ws = shown_workspace(cx, handle);
+    wait_for(cx, "the failure shows", |cx| {
+        cx.read(|cx| ws.read(cx).footer().read(cx).errors_for_test()).iter().any(|e| e.contains("Cannot finish removing"))
+    });
 }

@@ -19,7 +19,8 @@ A. By hand, the user (needs a second GitHub account):
 
 1. Add the second account, switch between the two, sign out of each.
 2. Remove one account, add it again, then remove the other, so that the root
-   (first) account is removed once too. The only account cannot be removed.
+   (first) account is removed once too. Last, remove the only account left:
+   an empty, signed-out one shows.
 3. After each removal, check that its `dev.forkline.app` / `github:<id>` entry
    is gone from Credential Manager.
 
@@ -52,10 +53,8 @@ them. If one occurs, the `foreground:` line now shows whether it was not.
 
 ## Open decisions
 
-- Removing the only account: left out (the window needs one; sign out keeps
-  the cache). About 30 lines. See the plan's "Left out, ask first".
-- Untracked `audit/` and `ui/` in the repo root: keep, commit or delete is the
-  user's choice. Leave them until then.
+- None. Decided 2026-12-24: the only account can be removed (built, see the
+  plan's step 6), and the untracked `audit/` and `ui/` are deleted.
 
 ## Gotchas
 

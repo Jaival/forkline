@@ -281,8 +281,13 @@ One branch and PR per step. Each ends with
      the old workspace may still hold the store: `Db::close` swaps each
      connection for an empty in-memory one instead of waiting for the last
      `Arc` to drop. ADR: `docs/adr/0002-one-database-per-account.md`.
-   - Left out: removing the only account (the window needs one; sign out
-     instead).
+   - Removing the only account, added 2026-12-24: `Accounts::remove` accepts
+     the account on screen if it is the only one. After its files are gone it
+     opens the data directory's own database, empty and signed out, with the
+     look (D5) of the removed account; then the new workspace is built. Until
+     then the old workspace stays on screen over its closed database, and
+     nobody can sign in. If the database file cannot be deleted, its user
+     stays listed, signed out, so that the removal can be tried again.
 
 Every step can merge alone. Step 4 comes before step 5 because a switcher
 without background accounts would strand queued actions after a restart.
@@ -293,4 +298,3 @@ without background accounts would strand queued actions after a restart.
 |---|---|---|---|
 | Already signed out at upgrade (so `viewer` is gone), then a different user signs in | Rare, once | About 15 lines and a question to the user | They claim the old cache and its unsent actions, as today |
 | Two accounts share clones of one repo | Some users | Reference counts on removal | The repo is cloned twice |
-| Remove the only account | Some users, once | A fresh empty root store and a new workspace, about 30 lines | Sign out keeps the cache; delete the data directory by hand |

@@ -236,7 +236,9 @@ impl Footer {
 
     fn set_auth(&mut self, auth: AuthState, cx: &mut Context<Self>) {
         let was_signed_in = self.auth.as_ref().map(|a| a.signed_in);
-        if !auth.signed_in && was_signed_in != Some(false) && !self.signing_out {
+        // An account being removed signs out too: the empty one that follows
+        // it asks.
+        if !auth.signed_in && was_signed_in != Some(false) && !self.signing_out && !Accounts::removing(cx) {
             cx.emit(FooterEvent::SignIn);
         }
         self.auth = Some(auth);

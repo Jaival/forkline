@@ -108,6 +108,22 @@ fn entry_in(db: &fl_db::Db, dir: &str) -> anyhow::Result<Option<Entry>> {
     Ok(viewer.map(|v| Entry { id: v.id, login: v.login, dir: dir.to_owned(), signed_out }))
 }
 
+/// The values of [`SHARED_SETTINGS`], in order.
+fn shared_settings(db: &fl_db::Db) -> rusqlite::Result<Vec<Option<String>>> {
+    db.read(|c| SHARED_SETTINGS.iter().map(|key| layout::setting(c, key)).collect())
+}
+
+/// Write `values` of [`SHARED_SETTINGS`]; `None` deletes the key.
+fn set_shared_settings(c: &rusqlite::Connection, values: &[Option<String>]) -> rusqlite::Result<()> {
+    for (key, value) in SHARED_SETTINGS.iter().zip(values) {
+        match value {
+            Some(v) => layout::set_setting(c, key, v)?,
+            None => layout::delete_setting(c, key)?,
+        }
+    }
+    Ok(())
+}
+
 /// A deletion's result: a file that is gone already is fine.
 fn remove(result: std::io::Result<()>, path: &Path) -> anyhow::Result<()> {
     match result {
@@ -254,9 +270,17 @@ impl Accounts {
         self.open.iter().find(|(_, s)| *s == self.active).map_or(ROOT, |(d, _)| d)
     }
 
+    /// Whether the active account is being removed: the only one, whose
+    /// files must go before an empty account can open in its place.
+    pub fn removing(cx: &App) -> bool {
+        let this = cx.global::<Self>();
+        !this.open.iter().any(|(_, s)| *s == this.active)
+    }
+
     /// List the active account if a token claimed it after launch (`gh`, an
     /// old credential entry): it would be lost from `accounts.json` else.
     fn track_active(cx: &mut App) -> anyhow::Result<()> {
+        anyhow::ensure!(!Self::removing(cx), "The account is being removed. Try again in a moment.");
         let this = cx.global::<Self>();
         let entry = entry_in(this.active.read(cx).db(), this.active_dir())?;
         let this = cx.global_mut::<Self>();
@@ -314,14 +338,21 @@ impl Accounts {
                             return;
                         }
                     };
-                    let (config, offline, read_only) = (this.sync_config.clone(), this.offline, this.read_only);
-                    let runtime = this.runtime.handle().clone();
-                    let store = Store::with_db(&path, db, config, offline, read_only, runtime, cx);
-                    cx.global_mut::<Self>().open.push((dir, store));
+                    Self::add_open(dir, db, cx);
                 });
             })
             .detach();
         }
+    }
+
+    /// The store of the account in `dir`, whose database is open already.
+    fn add_open(dir: String, db: std::sync::Arc<fl_db::Db>, cx: &mut App) -> Entity<Store> {
+        let this = cx.global::<Self>();
+        let (config, offline, read_only) = (this.sync_config.clone(), this.offline, this.read_only);
+        let (path, runtime) = (this.data_dir.join(&dir), this.runtime.handle().clone());
+        let store = Store::with_db(&path, db, config, offline, read_only, runtime, cx);
+        cx.global_mut::<Self>().open.push((dir, store.clone()));
+        store
     }
 
     /// How many accounts `accounts.json` lists.
@@ -423,31 +454,45 @@ impl Accounts {
         cx.global::<Self>().persist
     }
 
-    /// Delete the account of `store`, which is not on screen (D6). It leaves
-    /// the list at once, so no menu offers it meanwhile. Then its engine
-    /// stops, its token is deleted, its files are closed and deleted. The
-    /// root account deletes its files, never the data directory: that also
-    /// holds `accounts.json` and `accounts/`.
+    /// Delete the account of `store` (D6), which is on screen only if it is
+    /// the only one. It leaves the list at once, so no menu offers it
+    /// meanwhile. Then its engine stops, its token is deleted, its files are
+    /// closed and deleted. The root account deletes its files, never the data
+    /// directory: that also holds `accounts.json` and `accounts/`.
+    ///
+    /// In place of the only account, the data directory's own database opens
+    /// as the active one, signed out: empty, or as it was if its file could
+    /// not be deleted.
     pub fn remove(store: Entity<Store>, cx: &mut App) -> Task<anyhow::Result<()>> {
         let this = cx.global_mut::<Self>();
         if !this.persist {
             return Task::ready(Err(anyhow::anyhow!("Cannot remove the account: an offline or bench run keeps every account")));
         }
-        if store == this.active {
-            return Task::ready(Err(anyhow::anyhow!("Cannot remove the account on screen")));
-        }
         let Some(dir) = this.open.iter().find(|(_, s)| *s == store).map(|(d, _)| d.clone()) else {
             return Task::ready(Err(anyhow::anyhow!("Cannot remove the account: it is not open")));
         };
-        // Saved first: if that fails, nothing has changed yet.
         let mut file = this.file.clone();
         file.accounts.retain(|a| a.dir != dir);
-        if let Err(e) = file.save(&this.data_dir) {
-            return Task::ready(Err(e.context("Cannot remove the account")));
+        let on_screen = store == this.active;
+        if on_screen && !file.accounts.is_empty() {
+            return Task::ready(Err(anyhow::anyhow!("Cannot remove the account on screen")));
         }
+        if on_screen {
+            // The next user to sign in becomes the active one.
+            file.active = 0;
+        }
+        // The look of the app outlives its only account. Read and saved
+        // first: if that fails, nothing has changed yet.
+        let look = on_screen.then(|| shared_settings(store.read(cx).db())).transpose();
+        let this = cx.global_mut::<Self>();
+        let look = match look.map_err(anyhow::Error::from).and_then(|look| file.save(&this.data_dir).map(|()| look)) {
+            Ok(look) => look,
+            Err(e) => return Task::ready(Err(e.context("Cannot remove the account"))),
+        };
         this.file = file;
         this.open.retain(|(d, _)| *d != dir);
-        let path = this.data_dir.join(&dir);
+        let root = this.data_dir.clone();
+        let path = root.join(&dir);
         let stop = store.update(cx, |s, cx| s.stop(cx));
         let s = store.read(cx);
         let (engine, db, git) = (s.sync().clone(), s.db().clone(), s.git_root().to_owned());
@@ -458,7 +503,8 @@ impl Accounts {
             // goes before the database closes. Its failure does not keep the
             // files: it is reported after they are gone.
             let sign_out = cx.background_executor().spawn(runtime.spawn(async move { engine.sign_out().await })).await;
-            cx.background_executor()
+            let deleted = cx
+                .background_executor()
                 .spawn(async move {
                     db.close()?;
                     if dir == ROOT {
@@ -474,7 +520,37 @@ impl Accounts {
                     }
                 })
                 .await
-                .map_err(|e| e.context("Cannot finish removing the account"))?;
+                .map_err(|e: anyhow::Error| e.context("Cannot finish removing the account"));
+            if let Some(look) = look {
+                let db = cx.background_executor().spawn(async move {
+                    let db = Store::open_db(&root)?;
+                    db.write(|c| {
+                        let tx = c.transaction()?;
+                        // Or a `gh` token would bring the account back.
+                        layout::set_setting(&tx, fl_sync::engine::SIGNED_OUT, "true")?;
+                        set_shared_settings(&tx, &look)?;
+                        tx.commit()
+                    })?;
+                    anyhow::Ok(db)
+                });
+                let db = match db.await {
+                    Ok(db) => db,
+                    // A file that could not be deleted is the likely cause.
+                    Err(e) => {
+                        let cause = deleted.err().unwrap_or(e);
+                        return Err(cause.context("Restart Forkline. No account can be opened"));
+                    }
+                };
+                cx.update(|cx| {
+                    let root = Self::add_open(ROOT.to_owned(), db, cx);
+                    Self::make_active(root, cx)?;
+                    // Its old user is still there if its file could not be
+                    // deleted: listed, so that it can be removed again.
+                    Self::track_active(cx)?;
+                    cx.global::<Self>().save()
+                })?;
+            }
+            deleted?;
             match sign_out {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(e)) => Err(anyhow::Error::new(e).context("The account is removed, but its GitHub token was not deleted")),
@@ -515,18 +591,18 @@ impl Accounts {
     pub fn activate(store: Entity<Store>, cx: &mut App) -> anyhow::Result<()> {
         let this = cx.global::<Self>();
         let (from, to) = (this.active.read(cx).db().clone(), store.read(cx).db().clone());
-        let values =
-            from.read(|c| SHARED_SETTINGS.iter().map(|key| layout::setting(c, key)).collect::<rusqlite::Result<Vec<_>>>())?;
+        let values = shared_settings(&from)?;
         to.write(|c| {
             let tx = c.transaction()?;
-            for (key, value) in SHARED_SETTINGS.iter().zip(&values) {
-                match value {
-                    Some(v) => layout::set_setting(&tx, key, v)?,
-                    None => layout::delete_setting(&tx, key)?,
-                }
-            }
+            set_shared_settings(&tx, &values)?;
             tx.commit()
         })?;
+        Self::make_active(store, cx)
+    }
+
+    /// Make `store` the active account, with its repo colours.
+    fn make_active(store: Entity<Store>, cx: &mut App) -> anyhow::Result<()> {
+        let to = store.read(cx).db().clone();
         let colors = to.read(fl_db::queries::repo::colors)?;
         cx.set_global(crate::theme::RepoColors::new(colors));
         let owner = to.read(fl_sync::sync::viewer)?;
