@@ -1,7 +1,7 @@
 # Plan 2 of 3: sync, engine and interface
 
-Date: 2026-12-24. Status: ready. `refresh-plan.md` is merged; S1-S3 are
-decided. Open: the activity tray of step 7 (T1-T3), before that step starts.
+Date: 2026-12-24. Status: ready. `refresh-plan.md` is merged; S1-S3 and T1-T3
+(the activity tray of step 7) are decided.
 
 ## Goal
 
@@ -168,16 +168,16 @@ minute, before and after.
 
 The user asked on 2026-12-24 for a tray that shows everything while it
 happens: sending, updating, deleting. It takes the place of the "sync panel"
-this step had before. Mockup with three places for it and every state:
+this step had before. Mockup with every state:
 `docs/design/mockups/activity-tray.html`.
 
-For the user to decide, before this step starts:
+Decided by the user on 2026-12-24:
 
-| | Question | Recommendation |
+| | Question | Decision |
 |---|---|---|
-| T1 | Where is the tray? A: on the sidebar, as branches on a line from the avatar. B: a pill that floats over the page. C: one line in the title bar. | A. It covers nothing, is where the sync state already is, and is the line of the logo. |
+| T1 | Where is the tray? | On the sidebar, as branches on a line that rises from the avatar. It covers nothing, is where the sync state already is, and is the line of the logo. Not picked: a pill that floats over the page, one line in the title bar (both are in the mockup of commit `e342d06`). |
 | T2 | Does the routine sync show as a task? | No. It runs every minute and would never let the tray rest. The first sync, "Sync now" and a failure do show. |
-| T3 | Can you cancel a change that still waits, for example offline? | Yes, until it is being sent. This changes the action queue, which this plan otherwise leaves alone (see "Risks"). |
+| T3 | Can you cancel a change that still waits, for example offline? | Yes, until it is being sent. |
 
 **What a task is:** every change in the action queue; what runs outside it
 (first sync, "Sync now", removing an account); and the 6 seconds in which
@@ -193,6 +193,22 @@ task: "Marking 48 as done, 31 of 48". The closed tray shows at most three and
 **What the engine has to add:** which action is being sent now, and what was
 sent lately. A finished action leaves the queue at once, so the last ones are
 kept in memory, not in the database.
+
+**Cancel (T3)** is a new `queue::cancel`, beside `discard`: in one transaction,
+roll the change back and delete the row, only if it is `pending` and not
+`in_flight`. If the worker took it a moment before, nothing happens and the
+tray shows it as running. Changes made in one go are cancelled together, and
+only before the first of them is sent. `run_actions` stays as it is.
+
+- A change that waits after a network error may have reached GitHub all the
+  same. After a cancel, refresh that item (`Engine::refresh`), so that the page
+  shows what GitHub has. A notification comes back with the next poll.
+- `own` keeps the last value GitHub confirmed when a newer change of the same
+  field replaces an older one. Cancelling the newer one goes back to that
+  value, not to the older change.
+- The text of a cancelled comment is gone, as with `Discard` today. Open, not
+  blocking: put it back into the reply field if that is empty (T4,
+  recommended).
 
 **Account block** (bottom of the sidebar; in the rail, the ring and the
 tooltip):
@@ -231,7 +247,9 @@ Error messages say what happened and what to do, for example: "GitHub does not
 let you see tidepool/relay any more. Unpin it or ask for access."
 
 **Verify:** a UI test for each row of the table; captures in dark, light and
-High contrast; the sign-in and two-account tests from plan 1 still pass.
+High contrast; the sign-in and two-account tests from plan 1 still pass. For
+cancel: a waiting change of each kind is rolled back and never sent; one that
+is being sent is not touched; two changes of one field.
 
 ### 8. Close
 
@@ -242,6 +260,7 @@ plan 3.
 
 - **GraphQL budget.** Steps 3 and 4 add requests. Stop and ask if a normal day
   of use would take more than half of the hourly limit.
-- **Lost changes.** `run_actions` and its queue stay as they are. If a step
-  seems to need a change there, stop and ask.
+- **Lost changes.** `run_actions` and its queue stay as they are, except for
+  `queue::cancel` in step 7 (T3). If a step seems to need another change there,
+  stop and ask.
 - **Not testable here:** two real accounts. The tests cover it.
