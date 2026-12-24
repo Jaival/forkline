@@ -36,6 +36,35 @@ use crate::store::{self, Store};
 use crate::theme::scaled;
 use crate::workspace::{GoBack, NavContext};
 
+/// Where focus goes back when a box or picker closes.
+#[derive(Default)]
+struct ReturnFocus(Option<FocusHandle>);
+
+impl ReturnFocus {
+    /// Remember the focused element, unless one is remembered already.
+    fn save(&mut self, window: &Window, cx: &App) {
+        if self.0.is_none() {
+            self.0 = window.focused(cx);
+        }
+    }
+
+    /// Focus the remembered element, else `fallback`, and forget it.
+    fn restore(&mut self, fallback: Option<&FocusHandle>, window: &mut Window, cx: &mut App) {
+        if let Some(focus) = self.0.take().or_else(|| fallback.cloned()) {
+            window.focus(&focus, cx);
+        }
+    }
+}
+
+/// A textarea that grows from `min` to `max` rows.
+fn text_box(placeholder: &'static str, min: usize, max: usize, window: &mut Window, cx: &mut App) -> Entity<TextareaState> {
+    cx.new(|cx| {
+        let mut state = TextareaState::new(window, cx).placeholder(placeholder);
+        state.set_auto_grow(min, max, cx);
+        state
+    })
+}
+
 /// Everything the pane shows for one item.
 #[expect(clippy::large_enum_variant, reason = "one value per pane")]
 pub(super) enum Detail {
@@ -161,7 +190,7 @@ pub struct ReadingPane {
     pub(super) reply: Option<Entity<TextareaState>>,
     _reply_subscription: Option<Subscription>,
     /// Focus before `R`; it returns there when the reply box closes.
-    return_focus: Option<FocusHandle>,
+    return_focus: ReturnFocus,
     /// The last action error, shown in the action bar.
     pub(super) notice: Option<SharedString>,
     /// The merge method picked, waiting for Confirm.
@@ -203,7 +232,7 @@ impl ReadingPane {
             commits_open: false,
             reply: None,
             _reply_subscription: None,
-            return_focus: None,
+            return_focus: ReturnFocus::default(),
             notice: None,
             merge_confirm: None,
             approval: None,
@@ -251,7 +280,7 @@ impl ReadingPane {
         // focus only if the user clicked into the pane; then it stays there.
         self.reply = None;
         self._reply_subscription = None;
-        self.return_focus = None;
+        self.return_focus = ReturnFocus::default();
         self.notice = None;
         self.merge_confirm = None;
         self.picker = None;

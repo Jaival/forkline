@@ -142,9 +142,7 @@ impl ListView {
     /// Close the auto-pin note for good.
     fn close_pin_note(&mut self, cx: &mut Context<Self>) {
         self.pin_note = None;
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move { db.write(|c| fl_db::queries::layout::delete_setting(c, home::AUTO_PIN_NOTE)) })
-            .detach();
+        self.store.read(cx).save_settings(vec![(home::AUTO_PIN_NOTE, None)], cx);
         cx.notify();
     }
 

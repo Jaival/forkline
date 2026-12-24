@@ -13,7 +13,6 @@
 //! here while the dialog is open ([`Appearance::step_size`]). Like the sign-in dialog it never closes itself: it
 //! emits [`AppearanceEvent`] and the workspace closes it.
 
-use fl_db::queries::layout;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
@@ -29,6 +28,7 @@ use crate::motion::hover_bg;
 use crate::icons::{self, ListIcons, Mark};
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
+use crate::overlay::DialogSurface as _;
 use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, RADIUS_LG, RADIUS_SM, THEMES, TextScale as _, contrast};
 
 #[cfg(test)]
@@ -222,19 +222,7 @@ impl Appearance {
         window.refresh();
         let mut rows = self.choices.settings().to_vec();
         rows.extend(self.fonts.settings().into_iter().chain([self.icons.setting()]).map(|(key, value)| (key, Some(value))));
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move {
-            let _ = db.write(|c| {
-                for (key, value) in &rows {
-                    match value {
-                        Some(v) => layout::set_setting(c, key, v)?,
-                        None => layout::delete_setting(c, key)?,
-                    }
-                }
-                Ok(())
-            });
-        })
-        .detach();
+        self.store.read(cx).save_settings(rows, cx);
         cx.emit(AppearanceEvent::Close);
     }
 
@@ -728,13 +716,8 @@ impl Render for Appearance {
             .min_h_0()
             .p(px(20.))
             .gap(px(16.))
-            .rounded(RADIUS_LG)
-            .border_1()
-            .border_color(ui.border)
-            .bg(ui.control)
-            .text_color(ui.text)
+            .dialog_surface(&ui)
             .text_secondary()
-            .shadow_lg()
             .child(
                 v_flex()
                     .gap(px(2.))

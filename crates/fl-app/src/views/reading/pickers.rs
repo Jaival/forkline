@@ -91,9 +91,7 @@ impl ReadingPane {
             _ => {}
         });
         self.picker = Some(Picker { kind, choices: None, selected, search: search.clone(), _subscription: subscription });
-        if self.return_focus.is_none() {
-            self.return_focus = window.focused(cx);
-        }
+        self.return_focus.save(window, cx);
         search.update(cx, |search, cx| search.focus(window, cx));
 
         let task = self.store.read(cx).read(cx, move |c| issue::edit_options(c, repo_id));
@@ -122,8 +120,7 @@ impl ReadingPane {
             return;
         }
         if self.reply.is_none() {
-            let focus = self.return_focus.take().unwrap_or_else(|| self.focus.clone());
-            window.focus(&focus, cx);
+            self.return_focus.restore(Some(&self.focus), window, cx);
         }
         cx.notify();
     }

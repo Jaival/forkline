@@ -6,23 +6,21 @@ use std::sync::Arc;
 use fl_db::queries::explore;
 use fl_types::{ExploreRow, PAGE_MAX, Scope};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 
-use super::repos::set_pinned;
+use super::repos::{pin_button, repo_description, repo_language, repo_stars, repo_title, set_pinned};
 use super::{Built, TogglePin};
 use super::rows::{self, FlatList, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
-use crate::theme::{TextScale as _, scaled};
+use crate::theme::TextScale as _;
 
 const ROW_HEIGHT: f32 = 62.;
 
@@ -73,25 +71,8 @@ impl ExploreView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .text_body()
-                            .child(div().text_color(muted).child(format!("{} /", r.owner)))
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(r.name.clone()))
-                            .when(r.starred, |d| {
-                                d.child(Icon::new(IconName::Star).with_size(px(12.)).text_color(theme.pending.fg))
-                            })
-                            .when(pinned, |d| d.child(Icon::new(IconName::Pin).with_size(px(12.)).text_color(muted))),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_small()
-                            .text_color(muted)
-                            .child(r.description.clone().unwrap_or_else(|| "No description.".into())),
-                    )
+                    .child(repo_title(&r.owner, &r.name, r.starred, pinned, &theme))
+                    .child(repo_description(r.description.as_deref(), &theme))
                     .child(
                         div()
                             .truncate()
@@ -107,24 +88,10 @@ impl ExploreView {
                     .items_center()
                     .text_small()
                     .text_color(muted)
-                    .child(div().w(px(72.)).truncate().child(r.language.clone().unwrap_or_default()))
-                    .child(
-                        h_flex()
-                            .w(px(64.))
-                            .justify_end()
-                            .gap(px(4.))
-                            .child(Icon::new(IconName::Star).with_size(px(12.)))
-                            .child(r.stars.to_string()),
-                    ),
+                    .child(repo_language(r.language.as_deref()))
+                    .child(repo_stars(r.stars)),
             )
-            .child(
-                Button::new(("explore-pin", ix))
-                    .ghost()
-                    .xsmall()
-                    .w(px(52.))
-                    .label(if pinned { "Unpin" } else { "Pin" })
-                    .on_click(move |_, _, cx| set_pinned(&store, id, !pinned, cx)),
-            )
+            .child(pin_button("explore-pin", ix, store, id, pinned))
             .into_any_element()
     }
 
@@ -156,14 +123,7 @@ impl Render for ExploreView {
             bench::ready("explore", window, cx);
         }
         let theme = *cx.palette();
-        let header = h_flex()
-            .flex_none()
-            .h(scaled(36.))
-            .px(px(12.))
-            .gap(px(8.))
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
+        let header = rows::header(cx)
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Explore"))
             .child(div().text_small().text_color(theme.text_muted).child("Recent stars from people you follow"));
         let body = if self.rows.items.is_empty() {

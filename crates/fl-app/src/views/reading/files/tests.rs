@@ -267,6 +267,23 @@ fn resolve_then_unresolve_a_thread(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_newest_thread_reload_wins(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    // The first reload reads the thread open; it is resolved before the second.
+    tab.update(cx, |tab, cx| tab.reload_threads(cx));
+    cx.read(|cx| {
+        let db = tab.read(cx).store.read(cx).db().clone();
+        db.write(|c| c.execute_batch("UPDATE review_threads SET is_resolved = 1")).unwrap();
+    });
+    tab.update(cx, |tab, cx| tab.reload_threads(cx));
+    wait_for(cx, "resolved", |cx| thread(cx, &tab).0);
+    cx.run_until_parked();
+    assert!(thread(cx, &tab).0, "the older read does not overwrite the newer one");
+}
+
+#[gpui_kit::test]
 fn reply_in_a_thread_with_ctrl_enter(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());

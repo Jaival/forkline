@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use fl_types::{Page, PageReq};
 
+use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
@@ -73,6 +74,19 @@ pub trait FlatList: HasRows {
     fn open_ref(&self, row: &Self::Row) -> Option<ViewRef>;
     /// The right-click menu of a row.
     fn menu(&self, row: &Self::Row, menu: PopupMenu) -> PopupMenu;
+}
+
+/// The bar above a flat list: fixed height, bottom border. Add the title and
+/// controls as children.
+pub fn header(cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .h(scaled(36.))
+        .px(px(12.))
+        .gap(px(8.))
+        .items_center()
+        .border_b_1()
+        .border_color(cx.palette().border)
 }
 
 /// The start of every row's menu: open it here, or its GitHub page `url`.

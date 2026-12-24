@@ -300,3 +300,12 @@ fn thread_reads_comments_pending_and_links() {
     // The PR sees the issue it fixes.
     assert_eq!(db.read(|c| queries::issue::thread(c, 2)).unwrap().linked[0].id, 1);
 }
+
+#[test]
+fn set_settings_sets_and_deletes() {
+    let (_dir, db) = fresh();
+    db.write(|c| queries::layout::set_settings(c, &[("a", Some("1")), ("b", Some("2"))])).unwrap();
+    db.write(|c| queries::layout::set_settings(c, &[("a", None), ("b", Some("3"))])).unwrap();
+    assert_eq!(db.read(|c| queries::layout::setting(c, "a")).unwrap(), None);
+    assert_eq!(db.read(|c| queries::layout::setting(c, "b")).unwrap().as_deref(), Some("3"));
+}

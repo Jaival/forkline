@@ -12,7 +12,7 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 
@@ -23,7 +23,7 @@ use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
-use crate::theme::{TextScale as _, scaled};
+use crate::theme::{Palette, TextScale as _};
 
 const ROW_HEIGHT: f32 = 48.;
 
@@ -71,6 +71,52 @@ pub(super) fn set_sync_mine(store: &Entity<Store>, repo_id: i64, mine: bool, cx:
         }
     })
     .detach();
+}
+
+/// `owner / name` with the starred and pinned marks.
+pub(super) fn repo_title(owner: &str, name: &str, starred: bool, pinned: bool, p: &Palette) -> Div {
+    h_flex()
+        .gap(px(6.))
+        .items_center()
+        .text_body()
+        .child(div().text_color(p.text_muted).child(format!("{owner} /")))
+        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
+        .when(starred, |d| d.child(Icon::new(IconName::Star).with_size(px(12.)).text_color(p.pending.fg)))
+        .when(pinned, |d| d.child(Icon::new(IconName::Pin).with_size(px(12.)).text_color(p.text_muted)))
+}
+
+/// The description line, or "No description.".
+pub(super) fn repo_description(description: Option<&str>, p: &Palette) -> Div {
+    div()
+        .truncate()
+        .text_small()
+        .text_color(p.text_muted)
+        .child(description.unwrap_or("No description.").to_owned())
+}
+
+/// The language column.
+pub(super) fn repo_language(language: Option<&str>) -> Div {
+    div().w(px(72.)).truncate().child(language.unwrap_or_default().to_owned())
+}
+
+/// The star count column.
+pub(super) fn repo_stars(stars: u32) -> Div {
+    h_flex()
+        .w(px(64.))
+        .justify_end()
+        .gap(px(4.))
+        .child(Icon::new(IconName::Star).with_size(px(12.)))
+        .child(stars.to_string())
+}
+
+/// The Pin / Unpin button of row `ix`.
+pub(super) fn pin_button(id: &'static str, ix: usize, store: Entity<Store>, repo_id: i64, pinned: bool) -> Button {
+    Button::new((id, ix))
+        .ghost()
+        .xsmall()
+        .w(px(52.))
+        .label(if pinned { "Unpin" } else { "Pin" })
+        .on_click(move |_, _, cx| set_pinned(&store, repo_id, !pinned, cx))
 }
 
 impl ReposView {
@@ -131,23 +177,8 @@ impl ReposView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .text_body()
-                            .child(div().text_color(muted).child(format!("{} /", r.owner)))
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(r.name.clone()))
-                            .when(r.starred, |d| d.child(Icon::new(IconName::Star).with_size(px(12.)).text_color(theme.pending.fg)))
-                            .when(r.pinned, |d| d.child(Icon::new(IconName::Pin).with_size(px(12.)).text_color(muted))),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_small()
-                            .text_color(muted)
-                            .child(r.description.clone().unwrap_or_else(|| "No description.".into())),
-                    ),
+                    .child(repo_title(&r.owner, &r.name, r.starred, pinned, &theme))
+                    .child(repo_description(r.description.as_deref(), &theme)),
             )
             .child(
                 h_flex()
@@ -157,24 +188,10 @@ impl ReposView {
                     .text_small()
                     .text_color(muted)
                     .child(format!("{} PRs \u{b7} {} issues", r.open_prs, r.open_issues))
-                    .child(div().w(px(72.)).truncate().child(r.language.clone().unwrap_or_default()))
-                    .child(
-                        h_flex()
-                            .w(px(64.))
-                            .justify_end()
-                            .gap(px(4.))
-                            .child(Icon::new(IconName::Star).with_size(px(12.)))
-                            .child(r.stars.to_string()),
-                    ),
+                    .child(repo_language(r.language.as_deref()))
+                    .child(repo_stars(r.stars)),
             )
-            .child(
-                Button::new(("repo-pin", ix))
-                    .ghost()
-                    .xsmall()
-                    .w(px(52.))
-                    .label(if pinned { "Unpin" } else { "Pin" })
-                    .on_click(move |_, _, cx| set_pinned(&store, id, !pinned, cx)),
-            )
+            .child(pin_button("repo-pin", ix, store, id, pinned))
             .into_any_element()
     }
 
@@ -211,14 +228,7 @@ impl Render for ReposView {
             bench::ready(if self.starred { "starred" } else { "repos" }, window, cx);
         }
         let theme = *cx.palette();
-        let header = h_flex()
-            .flex_none()
-            .h(scaled(36.))
-            .px(px(12.))
-            .gap(px(8.))
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
+        let header = rows::header(cx)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.starred { "Starred" } else { "Repositories" }))
             .child(div().flex_1())
             .child(

@@ -4,8 +4,6 @@
 
 use fl_db::rusqlite::{Result, Transaction, params};
 
-const NOW: i64 = 1_798_000_000;
-
 const REVIEWERS: [(i64, &str); 4] = [
     (9001, "pr-ana"),
     (9002, "pr-bo"),
@@ -36,7 +34,7 @@ fn oid(seed: i64) -> String {
     format!("{:040x}", (seed as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835) >> 8)
 }
 
-pub fn seed(tx: &Transaction<'_>) -> Result<()> {
+pub fn seed(tx: &Transaction<'_>, now: i64) -> Result<()> {
     for (id, login) in REVIEWERS {
         tx.execute(
             "INSERT OR IGNORE INTO users(id, login, name) VALUES (?1, ?2, ?2)",
@@ -111,7 +109,7 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
                     c,
                     format!("Step {} of change {number}", pos + 1),
                     REVIEWERS[(k + pos) % 4].1,
-                    NOW - 40_000 + (pos as i64) * 3_600,
+                    now - 40_000 + (pos as i64) * 3_600,
                 ],
             )?;
         }
@@ -128,8 +126,8 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
                     status,
                     conclusion,
                     format!("https://example.invalid/runs/{id}/{name}"),
-                    NOW - 30_000,
-                    conclusion.map(|_| NOW - 29_000),
+                    now - 30_000,
+                    conclusion.map(|_| now - 29_000),
                 ],
             )?;
         }
@@ -149,7 +147,7 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
                     REVIEW_STATE[(k + n) % 4],
                     "<p>Looks reasonable overall. A few notes inline.</p>",
                     "Looks reasonable overall. A few notes inline.",
-                    NOW - 20_000 + (n as i64) * 1_000,
+                    now - 20_000 + (n as i64) * 1_000,
                 ],
             )?;
         }
@@ -188,7 +186,7 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
                         REVIEWERS[(k + n + c) % 4].0,
                         format!("<p>Comment {} on <code>{path}</code>: can this handle the empty case?</p>", c + 1),
                         format!("Comment {} on `{path}`: can this handle the empty case?", c + 1),
-                        NOW - 19_000 + (c as i64) * 500,
+                        now - 19_000 + (c as i64) * 500,
                     ],
                 )?;
             }
@@ -205,7 +203,7 @@ pub fn seed(tx: &Transaction<'_>) -> Result<()> {
                     REVIEWERS[(k + n) % 4].0,
                     "<p>Thanks, I will <strong>update</strong> this today.</p>",
                     "Thanks, I will **update** this today.",
-                    NOW - 15_000 + (n as i64) * 700,
+                    now - 15_000 + (n as i64) * 700,
                 ],
             )?;
         }

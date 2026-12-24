@@ -17,7 +17,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use fl_db::Db;
-use fl_db::queries::pr;
+use fl_db::queries::{layout, pr};
 use fl_git::GitStore;
 use fl_sync::Engine;
 use fl_types::{DataChanged, DiffSummary, IssueId, Scope};
@@ -169,6 +169,18 @@ impl Store {
 
     pub fn read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Save settings on a background thread (`None` deletes the key). A failed
+    /// write is logged.
+    pub fn save_settings(&self, rows: Vec<(&'static str, Option<String>)>, cx: &App) {
+        let db = self.db.clone();
+        cx.background_spawn(async move {
+            if let Err(e) = db.write(|c| layout::set_settings(c, &rows)) {
+                eprintln!("forkline: cannot save settings: {e:#}");
+            }
+        })
+        .detach();
     }
 
     /// Tell the views that local rows of `scopes` changed (a write the sync

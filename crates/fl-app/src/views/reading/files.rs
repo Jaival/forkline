@@ -36,7 +36,7 @@ use gpui_kit::component::diff::{
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, div, px,
 };
@@ -63,6 +63,8 @@ pub struct FilesTab {
     pub(super) viewed: Rc<HashSet<SharedString>>,
     threads: Vec<ReviewThread>,
     more_threads: bool,
+    /// Bumped per thread reload; a read that finishes after a newer one started is dropped.
+    threads_generation: u32,
     checks: Vec<PrCheck>,
     /// Index in `files` of the file `]`, `[` and `v` act on.
     pub(super) current: Option<usize>,
@@ -71,7 +73,7 @@ pub struct FilesTab {
     pub(super) reply: Option<(i64, Entity<TextareaState>)>,
     _reply_subscription: Option<Subscription>,
     /// Focus before Reply; it returns there when the box closes.
-    return_focus: Option<FocusHandle>,
+    return_focus: super::ReturnFocus,
     /// The open inline comment box: its range and text.
     pub(super) composer: Option<(DiffLineRange, Entity<TextareaState>)>,
     _composer_subscription: Option<Subscription>,
@@ -107,12 +109,13 @@ impl FilesTab {
             viewed: Rc::default(),
             threads: Vec::new(),
             more_threads: false,
+            threads_generation: 0,
             checks,
             current: None,
             diff: None,
             reply: None,
             _reply_subscription: None,
-            return_focus: None,
+            return_focus: super::ReturnFocus::default(),
             composer: None,
             _composer_subscription: None,
             notice: None,
@@ -182,6 +185,8 @@ impl FilesTab {
     /// Read the threads again (after a reply or resolve, or a sync). Cards
     /// keep their place; new threads go last.
     fn reload_threads(&mut self, cx: &mut Context<Self>) {
+        self.threads_generation += 1;
+        let generation = self.threads_generation;
         let pr_id = self.pr_id;
         let task = self.store
             .read(cx)
@@ -189,6 +194,9 @@ impl FilesTab {
         cx.spawn(async move |this, cx| {
             let Ok(page) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
+                if this.threads_generation != generation {
+                    return;
+                }
                 let old: Vec<i64> = this.threads.iter().map(|t| t.id).collect();
                 let mut threads = page.items;
                 threads.sort_by_key(|t| {
@@ -207,11 +215,7 @@ impl FilesTab {
         let state = match &self.reply {
             Some((open, state)) if *open == id => state.clone(),
             _ => {
-                let state = cx.new(|cx| {
-                    let mut state = TextareaState::new(window, cx).placeholder("Reply");
-                    state.set_auto_grow(2, 8, cx);
-                    state
-                });
+                let state = super::text_box("Reply", 2, 8, window, cx);
                 let subscription = cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| match ev {
                     InputEvent::PressEnter { secondary: true, .. } => this.send_reply(window, cx),
                     InputEvent::Change => cx.notify(),
@@ -222,9 +226,7 @@ impl FilesTab {
                 state
             }
         };
-        if self.return_focus.is_none() {
-            self.return_focus = window.focused(cx);
-        }
+        self.return_focus.save(window, cx);
         state.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
@@ -247,9 +249,7 @@ impl FilesTab {
     fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reply = None;
         self._reply_subscription = None;
-        if let Some(focus) = self.return_focus.take() {
-            window.focus(&focus, cx);
-        }
+        self.return_focus.restore(None, window, cx);
         cx.notify();
     }
 
@@ -259,11 +259,7 @@ impl FilesTab {
         let state = match self.composer.take() {
             Some((_, state)) => state,
             None => {
-                let state = cx.new(|cx| {
-                    let mut state = TextareaState::new(window, cx).placeholder("Leave a comment");
-                    state.set_auto_grow(2, 10, cx);
-                    state
-                });
+                let state = super::text_box("Leave a comment", 2, 10, window, cx);
                 self._composer_subscription =
                     Some(cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| match ev {
                         InputEvent::PressEnter { secondary: true, .. } => this.add_draft(window, cx),
@@ -274,9 +270,7 @@ impl FilesTab {
             }
         };
         self.composer = Some((range, state.clone()));
-        if self.return_focus.is_none() {
-            self.return_focus = window.focused(cx);
-        }
+        self.return_focus.save(window, cx);
         state.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
@@ -302,9 +296,7 @@ impl FilesTab {
     fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer = None;
         self._composer_subscription = None;
-        if let Some(focus) = self.return_focus.take() {
-            window.focus(&focus, cx);
-        }
+        self.return_focus.restore(None, window, cx);
         cx.notify();
     }
 

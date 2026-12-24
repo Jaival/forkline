@@ -21,7 +21,7 @@ use crate::drafts;
 use crate::footer::{Footer, FooterEvent};
 use crate::palette::{Palette, PaletteEvent, Run};
 use crate::recents::{RecentItem, Recents, RecentsEvent};
-use crate::{motion, rail, sidebar, titlebar, views as app_views};
+use crate::{motion, overlay, rail, sidebar, titlebar, views as app_views};
 use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
 use crate::store::{self, Store};
@@ -800,12 +800,7 @@ impl Workspace {
         cx.set_global(fonts);
         gpui_kit::component::Theme::update(cx, |t| crate::fonts::write_kit(&fonts, t));
         window.refresh();
-        let db = self.store.read(cx).db().clone();
-        let value = size.to_string();
-        cx.background_spawn(async move {
-            let _ = db.write(|c| layout::set_setting(c, "font_size", &value));
-        })
-        .detach();
+        self.store.read(cx).save_settings(vec![("font_size", Some(size.to_string()))], cx);
     }
 
     /// The open "Appearance…" dialog, if any.
@@ -923,14 +918,7 @@ impl Workspace {
         crate::theme::apply(mode, Some(window), cx);
         window.refresh();
         let value = choices.settings().into_iter().find(|(key, _)| *key == "theme").and_then(|(_, v)| v);
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move {
-            let _ = db.write(|c| match &value {
-                Some(v) => layout::set_setting(c, "theme", v),
-                None => layout::delete_setting(c, "theme"),
-            });
-        })
-        .detach();
+        self.store.read(cx).save_settings(vec![("theme", value)], cx);
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
@@ -957,14 +945,8 @@ impl Workspace {
         if narrow || !self.save_layout {
             return;
         }
-        let open = self.sidebar_open;
-        let db = self.store.read(cx).db().clone();
-        cx.background_spawn(async move {
-            let _ = db.write(|c| {
-                if open { layout::delete_setting(c, SIDEBAR_KEY) } else { layout::set_setting(c, SIDEBAR_KEY, "\"closed\"") }
-            });
-        })
-        .detach();
+        let value = (!self.sidebar_open).then(|| "\"closed\"".to_owned());
+        self.store.read(cx).save_settings(vec![(SIDEBAR_KEY, value)], cx);
     }
 
     #[cfg(test)]
@@ -1153,7 +1135,7 @@ impl Workspace {
         }
         self._save_task = None;
         if let Ok(json) = serde_json::to_string(&self.nav.dump(cx)) {
-            let _ = self.store.read(cx).db().write(|c| layout::set_setting(c, NAV_KEY, &json));
+            write_layout(self.store.read(cx).db(), &json);
         }
     }
 
@@ -1170,11 +1152,16 @@ impl Workspace {
             });
             let Ok(Some(json)) = json else { return };
             cx.background_executor()
-                .spawn(async move {
-                    let _ = db.write(|c| layout::set_setting(c, NAV_KEY, &json));
-                })
+                .spawn(async move { write_layout(&db, &json) })
                 .await;
         }));
+    }
+}
+
+/// Save the active view. A failed write is logged.
+fn write_layout(db: &fl_db::Db, json: &str) {
+    if let Err(e) = db.write(|c| layout::set_setting(c, NAV_KEY, json)) {
+        eprintln!("forkline: cannot save the layout: {e:#}");
     }
 }
 
@@ -1320,15 +1307,9 @@ impl Render for Workspace {
             .children(palette.map(|(palette, t, live)| {
                 // Over the main pane; a click outside the box closes it.
                 deferred(
-                    div()
-                        .id("palette-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
+                    overlay::backdrop("palette-backdrop", live)
                         .when(live, |d| {
-                            d.occlude()
-                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
+                            d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
                         })
                         .child(
                             div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
@@ -1348,15 +1329,9 @@ impl Render for Workspace {
             }))
             .children(recents.map(|(recents, t, live)| {
                 deferred(
-                    div()
-                        .id("recents-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
+                    overlay::backdrop("recents-backdrop", live)
                         .when(live, |d| {
-                            d.occlude()
-                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_recents(window, cx)))
+                            d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_recents(window, cx)))
                         })
                         .child(
                             div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
@@ -1378,13 +1353,7 @@ impl Render for Workspace {
                 // Modal: the backdrop takes clicks but does not close it.
                 let backdrop = cx.palette().backdrop;
                 deferred(
-                    div()
-                        .id("signin-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .when(live, |d| d.occlude())
+                    overlay::backdrop("signin-backdrop", live)
                         .bg(backdrop.opacity(backdrop.a * t))
                         .flex()
                         .justify_center()
@@ -1401,13 +1370,7 @@ impl Render for Workspace {
                 // Modal like sign-in: the backdrop takes clicks but does not close it.
                 let backdrop = cx.palette().backdrop;
                 deferred(
-                    div()
-                        .id("merge-batch-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .when(live, |d| d.occlude())
+                    overlay::backdrop("merge-batch-backdrop", live)
                         .bg(backdrop.opacity(backdrop.a * t))
                         .flex()
                         .justify_center()
@@ -1424,13 +1387,7 @@ impl Render for Workspace {
                 // Modal, but without a dimmed backdrop: the app behind it
                 // shows each change live.
                 deferred(
-                    div()
-                        .id("appearance-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .when(live, |d| d.occlude())
+                    overlay::backdrop("appearance-backdrop", live)
                         .flex()
                         .justify_center()
                         .pt(px(48.))

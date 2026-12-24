@@ -15,7 +15,7 @@
 use fl_db::queries::{inbox, repo};
 use fl_types::{Action, CheckState, DraftReviewComment, IssueId, IssueState, MergeMethod, ReviewEvent, Scope};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Textarea};
 use crate::motion::DropdownMenu as _;
 use gpui_kit::component::menu::{PopupMenuItem};
 use gpui_kit::assets::IconName;
@@ -246,11 +246,7 @@ impl ReadingPane {
         let state = match &self.reply {
             Some(state) => state.clone(),
             None => {
-                let state = cx.new(|cx| {
-                    let mut state = TextareaState::new(window, cx).placeholder("Reply");
-                    state.set_auto_grow(3, 12, cx);
-                    state
-                });
+                let state = super::text_box("Reply", 3, 12, window, cx);
                 let subscription = cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| {
                     match ev {
                         InputEvent::PressEnter { secondary: true, .. } => this.send_reply(window, cx),
@@ -264,9 +260,7 @@ impl ReadingPane {
                 state
             }
         };
-        if self.return_focus.is_none() {
-            self.return_focus = window.focused(cx);
-        }
+        self.return_focus.save(window, cx);
         state.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
@@ -313,8 +307,7 @@ impl ReadingPane {
     fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reply = None;
         self._reply_subscription = None;
-        let focus = self.return_focus.take().unwrap_or_else(|| self.focus.clone());
-        window.focus(&focus, cx);
+        self.return_focus.restore(Some(&self.focus), window, cx);
         cx.notify();
     }
 
