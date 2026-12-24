@@ -35,26 +35,16 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
     let key = format!("repo:{repo_id}");
 
     // Labels first: issues reference them by name.
-    let labels = list_cached(gh, token, db, &format!("{key}:labels"), &format!("/repos/{owner}/{name}/labels?per_page=100"), now).await?;
-    // GitHub answers 204 for an empty repo; `list_cached` returns no rows then.
-    let contributors =
-        list_cached(gh, token, db, &format!("{key}:contributors"), &format!("/repos/{owner}/{name}/contributors?per_page=100"), now).await?;
+    let path = format!("/repos/{owner}/{name}/labels?per_page=100");
+    list_cached(gh, token, db, &format!("{key}:labels"), &path, now, move |tx, items| Ok(write_labels(tx, repo_id, items)?)).await?;
+    let path = format!("/repos/{owner}/{name}/contributors?per_page=100");
+    list_cached(gh, token, db, &format!("{key}:contributors"), &path, now, move |tx, items| {
+        Ok(write_contributors(tx, repo_id, items)?)
+    })
+    .await?;
     let ov = gh.graphql(token, OVERVIEW_QUERY, json!({ "owner": owner, "name": name })).await?;
     write(db, move |c| {
         let tx = c.transaction()?;
-        if let Some(labels) = &labels {
-            write_labels(&tx, repo_id, labels)?;
-        }
-        if let Some(contributors) = &contributors {
-            tx.prepare_cached("DELETE FROM repo_contributors WHERE repo_id = ?1")?.execute([repo_id])?;
-            for u in contributors {
-                // Anonymous contributors have no account.
-                if let Some(uid) = user(&tx, u)? {
-                    tx.prepare_cached("INSERT OR REPLACE INTO repo_contributors (repo_id, user_id, contributions) VALUES (?1, ?2, ?3)")?
-                        .execute(params![repo_id, uid, u["contributions"].as_i64().unwrap_or(0)])?;
-                }
-            }
-        }
         write_overview(&tx, repo_id, &ov["repository"])?;
         tx.commit()?;
         Ok(())
@@ -149,6 +139,20 @@ fn write_labels(tx: &Transaction<'_>, repo_id: i64, labels: &[Value]) -> rusqlit
         "DELETE FROM labels WHERE repo_id = ?1 AND id NOT IN (SELECT value FROM json_each(?2))",
         params![repo_id, ids_json(&ids)],
     )?;
+    Ok(())
+}
+
+/// Replace the repo's contributors. GitHub answers 204 (no items) for an
+/// empty repo.
+fn write_contributors(tx: &Transaction<'_>, repo_id: i64, contributors: &[Value]) -> rusqlite::Result<()> {
+    tx.prepare_cached("DELETE FROM repo_contributors WHERE repo_id = ?1")?.execute([repo_id])?;
+    for u in contributors {
+        // Anonymous contributors have no account.
+        if let Some(uid) = user(tx, u)? {
+            tx.prepare_cached("INSERT OR REPLACE INTO repo_contributors (repo_id, user_id, contributions) VALUES (?1, ?2, ?3)")?
+                .execute(params![repo_id, uid, u["contributions"].as_i64().unwrap_or(0)])?;
+        }
+    }
     Ok(())
 }
 

@@ -983,3 +983,68 @@ async fn refresh_fetches_items_even_when_github_updated_at_did_not_move() {
     assert_eq!(env.q::<String>("SELECT title FROM issues WHERE id = 1"), "Title 1");
     assert!(env.emits(Scope::PR) > 0);
 }
+
+/// The list answers 304 from the second request on, as GitHub does while it
+/// does not change.
+async fn mount_list_once(env: &common::Env, list: &str, etag: &str, items: Value) {
+    Mock::given(method("GET"))
+        .and(path(list))
+        .and(header("If-None-Match", etag))
+        .respond_with(ResponseTemplate::new(304))
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(list))
+        .respond_with(ResponseTemplate::new(200).insert_header("etag", etag).set_body_json(items))
+        .with_priority(2)
+        .mount(&env.server)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn labels_and_contributors_survive_a_failed_overview() {
+    let env = deep_env(ResponseTemplate::new(204)).await;
+    mount_list_once(&env, "/repos/o/r/labels", "\"l1\"", json!([{ "id": 102, "name": "new", "color": "00f" }])).await;
+    mount_list_once(&env, "/repos/o/r/contributors", "\"c1\"", json!([{ "id": 11, "login": "alice", "contributions": 40 }])).await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("languages(first"))
+        .respond_with(ResponseTemplate::new(502))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    mount_issues(&env, issue_node(3, 3, "2024-02-01T00:00:00Z")).await;
+
+    env.engine.sync_once().await;
+    assert!(env.engine.status().await.unwrap().error.is_some(), "the overview failed");
+    env.db.write(|c| c.execute("UPDATE sync_state SET last_synced_at = 0 WHERE key = 'repo:1'", [])).unwrap();
+    env.engine.sync_once().await;
+    assert_eq!(env.engine.status().await.unwrap().error, None);
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM labels WHERE repo_id = 1 AND name = 'new'"), 1);
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM repo_contributors WHERE repo_id = 1"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_repos_survive_a_failed_star_list() {
+    let env = common::env().await;
+    only_repos(&env).await;
+    mount_list_once(&env, "/user/repos", "\"r1\"", json!([repo_json(3000, "new")])).await;
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .respond_with(ResponseTemplate::new(502))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET")).and(path("/user/starred")).respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).mount(&env.server).await;
+
+    env.engine.sync_once().await;
+    env.db.write(|c| c.execute("UPDATE sync_state SET last_synced_at = 0 WHERE key = 'repos'", [])).unwrap();
+    env.engine.sync_once().await;
+    assert_eq!(env.engine.status().await.unwrap().error, None);
+    assert_eq!(env.q::<i64>("SELECT member FROM repos WHERE id = 3000"), 1);
+}
