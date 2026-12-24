@@ -2,13 +2,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account_block;
 mod accounts;
 mod appearance;
 mod assets;
 mod bench;
 mod drafts;
 mod fonts;
-mod footer;
 mod github;
 mod icons;
 mod menu_preview;

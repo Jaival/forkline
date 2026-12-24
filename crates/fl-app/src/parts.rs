@@ -1,15 +1,19 @@
-//! Parts that more than one view draws: overlays and floating boxes.
+//! Parts that more than one view draws: overlays, floating boxes, the sheet
+//! and the frame's icon buttons.
 
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, Stateful, Styled, Subscription, Window, deferred, div, px,
+    Render, SharedString, Stateful, Styled, Subscription, Window, deferred, div, px,
 };
 
 use crate::motion;
-use crate::theme::{Palette, RADIUS_LG};
+use crate::theme::{ActivePalette as _, Palette, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, SHEET_MARGIN};
 
 /// A view over the window (palette, dialog): the view while open, the focus
 /// it came from, and its copy while it animates out.
@@ -121,3 +125,24 @@ pub trait Floating: Styled + Sized {
 }
 
 impl<E: Styled> Floating for E {}
+
+/// The page on the frame: `content` on a rounded sheet. The clip is square, so
+/// `content` must not fill its own corners.
+pub fn sheet(content: impl IntoElement, p: &Palette) -> Div {
+    div().size_full().pr(px(SHEET_MARGIN)).pb(px(SHEET_MARGIN)).child(
+        div().size_full().overflow_hidden().rounded(RADIUS_SHEET).border_1().border_color(p.edge).bg(p.bg).child(content),
+    )
+}
+
+/// A button on the frame: no fill until the mouse is over it.
+pub fn frame_button(id: &'static str, cx: &App) -> Button {
+    let p = cx.palette();
+    let style = ButtonCustomVariant::new(cx).foreground(p.text_muted).hover(p.hover).active(p.hover);
+    // The kit's padding grows with the text and would cut the icon.
+    Button::new(id).custom(style).p_0().justify_center().rounded(RADIUS_MD)
+}
+
+/// A [`frame_button`] with one icon.
+pub fn icon_button(id: &'static str, icon: IconName, tip: impl Into<SharedString>, cx: &App) -> Button {
+    frame_button(id, cx).size(px(30.)).icon(Icon::new(icon).with_size(px(16.))).tooltip(tip)
+}

@@ -47,7 +47,7 @@ use crate::views::{Load, empty_state};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::store::{self, Store};
-use crate::theme::{RADIUS, TextScale as _, scaled};
+use crate::theme::{RADIUS, RADIUS_SHEET, TextScale as _, scaled};
 
 /// Review threads read per PR; the rail says when there are more.
 const THREAD_LIMIT: u32 = 100;
@@ -511,6 +511,8 @@ impl FilesTab {
             .border_r_1()
             .border_color(theme.border)
             .bg(theme.surface)
+            // The corner of the sheet, inside its border.
+            .rounded_bl(RADIUS_SHEET - px(1.))
             .child(
                 div()
                     .px(px(4.))

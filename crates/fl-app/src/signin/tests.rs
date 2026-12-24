@@ -88,7 +88,7 @@ fn signed_out_opens_the_dialog_until_dismissed(cx: &mut TestAppContext) {
     assert!(dialog(cx, &ws).is_none());
 
     // The footer link opens it again.
-    click(cx, handle, "footer-sign-in");
+    click(cx, handle, "sync-sign-in");
     assert!(dialog(cx, &ws).is_some());
 }
 

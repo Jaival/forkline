@@ -1,10 +1,11 @@
 //! The labelled sidebar on the left edge (the default): navigation with
-//! names and the inbox count, pinned repositories, then the account, the theme menu and the collapse button. Ctrl+B swaps it for the
-//! icon rail (`rail.rs`); both use the same `nav-*` element ids.
+//! names and the inbox count, pinned repositories, then the account
+//! (`account_block.rs`) and the theme menu. Ctrl+B swaps it for the icon rail
+//! (`rail.rs`); both use the same `nav-*` element ids.
 
 use fl_types::{IssueId, RepoSummary};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use crate::motion::DropdownMenu as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,8 +14,10 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
+use crate::account_block::AccountBlock;
+use crate::parts::icon_button;
 use crate::{icons, rail};
-use crate::theme::{ActivePalette as _, RADIUS, RADIUS_SM, SIDEBAR_WIDTH, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::{OpenRecents, Workspace};
 
@@ -27,18 +30,19 @@ pub struct Nav<'a> {
     pub pinned: &'a [RepoSummary],
     /// PRs with unsent inline review comments, and how many each has.
     pub draft_prs: &'a [(IssueId, usize)],
+    pub account: &'a Entity<AccountBlock>,
 }
 
-/// `login`: the account, shown at the bottom.
-pub fn render(nav: &Nav, login: Option<&str>, cx: &App) -> impl IntoElement + use<> {
+pub fn render(nav: &Nav, cx: &App) -> impl IntoElement + use<> {
     let entry = |id: &'static str, view_ref: ViewRef| entry(nav, id, view_ref, cx);
     v_flex()
         .id("sidebar")
         .w(scaled(SIDEBAR_WIDTH))
         .h_full()
         .flex_none()
-        .p(px(8.))
-        .bg(cx.palette().surface)
+        .pt(px(6.))
+        .px(px(10.))
+        .pb(px(12.))
         .text_body()
         .child(entry("nav-home", ViewRef::Home))
         .child(entry("nav-inbox", ViewRef::Inbox))
@@ -53,7 +57,14 @@ pub fn render(nav: &Nav, login: Option<&str>, cx: &App) -> impl IntoElement + us
         .child(entry("nav-search", ViewRef::Search { q: String::new() }))
         .child(pinned_heading(nav, cx))
         .child(pinned_list(nav, cx))
-        .child(account_block(nav.ws, login, cx))
+        .child(
+            h_flex()
+                .pt(px(6.))
+                .gap(px(4.))
+                .items_center()
+                .child(div().flex_1().min_w_0().child(nav.account.clone()))
+                .child(theme_button(nav.ws, cx)),
+        )
 }
 
 /// One view's row.
@@ -63,7 +74,7 @@ fn entry(nav: &Nav, id: &'static str, view_ref: ViewRef, cx: &App) -> impl IntoE
     let ws = nav.ws.clone();
     // A filtered Pulls tab or a Search tab with a query still lights its row.
     let selected = nav.active.same_kind(&view_ref);
-    let (bg, fg) = if selected { (p.selected, p.text_strong) } else { (p.surface, p.text_muted) };
+    let (bg, fg) = if selected { (p.selected, p.text_strong) } else { (p.hover.opacity(0.), p.text_muted) };
     let count = (count > 0).then(|| {
         let text = crate::text::count(count);
         div().text_small().text_color(if selected { p.accent_text } else { p.text_muted }).child(text)
@@ -73,9 +84,9 @@ fn entry(nav: &Nav, id: &'static str, view_ref: ViewRef, cx: &App) -> impl IntoE
         .test_support()
         .h(scaled(30.))
         .px(px(10.))
-        .gap(px(10.))
+        .gap(px(11.))
         .items_center()
-        .rounded(RADIUS)
+        .rounded(RADIUS_MD)
         .text_color(fg)
         .cursor_pointer()
         .child(icons::nav(&view_ref, 16., selected, p.text_muted, p))
@@ -98,12 +109,6 @@ fn heading(text: &'static str, cx: &App) -> Div {
         .child(div().flex_1().child(text))
 }
 
-fn icon_button(id: &'static str, icon: IconName, tip: &str, cx: &App) -> Button {
-    let p = cx.palette();
-    let style = ButtonCustomVariant::new(cx).color(p.surface).foreground(p.text_muted).hover(p.hover).active(p.hover);
-    Button::new(id).custom(style).small().icon(Icon::new(icon).with_size(px(16.))).tooltip(tip.to_string())
-}
-
 fn pinned_heading(nav: &Nav, cx: &App) -> Div {
     let colours: Vec<(String, i64)> = nav.pinned.iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect();
     heading("Pinned", cx).when(!colours.is_empty(), |h| {
@@ -121,11 +126,11 @@ fn pinned_row(ws: &Entity<Workspace>, r: &RepoSummary, cx: &App) -> impl IntoEle
     let row = h_flex()
         .id(SharedString::from(format!("nav-pinned-{repo_id}")))
         .test_support()
-        .h(scaled(28.))
+        .h(scaled(30.))
         .px(px(10.))
-        .gap(px(10.))
+        .gap(px(11.))
         .items_center()
-        .rounded(RADIUS)
+        .rounded(RADIUS_MD)
         .text_color(p.text_muted)
         .cursor_pointer()
         .child(crate::repo_color::dot(&name, cx))
@@ -182,11 +187,11 @@ fn drafts_row(nav: &Nav, cx: &App) -> Option<impl IntoElement + use<>> {
         .id("nav-drafts")
         .test_support()
         .mt(px(4.))
-        .h(scaled(28.))
+        .h(scaled(30.))
         .px(px(10.))
-        .gap(px(8.))
+        .gap(px(11.))
         .items_center()
-        .rounded(RADIUS)
+        .rounded(RADIUS_MD)
         .text_secondary()
         .text_color(p.text)
         .cursor_pointer()
@@ -205,42 +210,11 @@ fn drafts_row(nav: &Nav, cx: &App) -> Option<impl IntoElement + use<>> {
             Some(id) => ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id }, window, cx)),
             None => window.dispatch_action(Box::new(OpenRecents), cx),
         });
-    Some(crate::motion::hover_bg(row, p.surface, Some(p.hover)))
+    Some(crate::motion::hover_bg(row, p.hover.opacity(0.), Some(p.hover)))
 }
 
-/// The account, the theme menu and the collapse button.
-fn account_block(ws: &Entity<Workspace>, login: Option<&str>, cx: &App) -> Div {
-    let p = cx.palette();
-    let account = login.map(|login| {
-        let style = ButtonCustomVariant::new(cx).color(p.surface).foreground(p.text).hover(p.hover).active(p.hover);
-        Button::new("nav-account")
-            .custom(style)
-            .flex_1()
-            .min_w_0()
-            .justify_start()
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .items_center()
-                    .child(fl_ui::avatar(login, 26., p.avatar(login)))
-                    .child(div().min_w_0().truncate().child(login.to_owned())),
-            )
-            .dropdown_menu(rail::account_menu(ws))
-    });
-    let theme_icon = if p.dark { IconName::Moon } else { IconName::Sun };
-    let collapse = {
-        let ws = ws.clone();
-        icon_button("nav-collapse", IconName::PanelLeftClose, "Collapse sidebar (Ctrl+B)", cx)
-            .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.toggle_sidebar(window, cx)))
-    };
-    h_flex()
-        .pt(px(6.))
-        .px(px(4.))
-        .gap(px(4.))
-        .items_center()
-        .children(account)
-        .when(login.is_none(), |h| h.child(div().flex_1()))
-        .child(icon_button("nav-theme", theme_icon, "Theme", cx).dropdown_menu(rail::theme_menu(ws)))
-        .child(collapse)
+/// The theme menu's button (also in the rail).
+pub fn theme_button(ws: &Entity<Workspace>, cx: &App) -> impl IntoElement + use<> {
+    let icon = if cx.palette().dark { IconName::Moon } else { IconName::Sun };
+    icon_button("nav-theme", icon, "Theme", cx).dropdown_menu(rail::theme_menu(ws))
 }

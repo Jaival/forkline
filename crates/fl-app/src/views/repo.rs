@@ -443,7 +443,6 @@ impl Render for RepoView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle_pin))
             .size_full()
-            .bg(cx.palette().bg)
             .child(body)
     }
 }

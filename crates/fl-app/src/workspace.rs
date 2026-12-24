@@ -1,4 +1,4 @@
-//! The main window: title bar, sidebar or rail, active view, footer.
+//! The main window: title bar, sidebar or rail, active view.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,14 +14,15 @@ use gpui_kit::{
     Stateful, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
 };
 
+use crate::account_block::AccountBlock;
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::merge_batch::{MergeBatch, MergeBatchEvent};
 use crate::nav::{SavedNav, SingleNav};
 use crate::drafts;
-use crate::footer::Footer;
 use crate::palette::{Palette, PaletteEvent, Run};
-use crate::parts::Overlay;
+use crate::parts::{Overlay, sheet};
 use crate::recents::{Recents, RecentsEvent};
+use crate::sidebar::Nav;
 use crate::{motion, rail, sidebar};
 use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
@@ -124,7 +125,7 @@ pub struct Workspace {
     store: Entity<Store>,
     nav: SingleNav,
     sync: Entity<SyncWatch>,
-    footer: Entity<Footer>,
+    account: Entity<AccountBlock>,
     pinned: Vec<RepoSummary>,
     inbox_unread: u32,
     /// The labelled sidebar is shown; false: the icon rail (Ctrl+B). The
@@ -174,7 +175,8 @@ impl Workspace {
         let nav = SingleNav::new(store.clone(), initial, flat, window, cx);
 
         let sync = cx.new(|cx| SyncWatch::new(store.clone(), cx));
-        let footer = cx.new(|cx| Footer::new(sync.clone(), cx));
+        let ws = cx.weak_entity();
+        let account = cx.new(|cx| AccountBlock::new(ws, store.clone(), sync.clone(), cx));
         let drafts = store.read(cx).drafts().clone();
         let subscriptions = vec![
             cx.subscribe_in(&sync, window, |this, _, ev: &SyncEvent, window, cx| match ev {
@@ -207,7 +209,7 @@ impl Workspace {
             store,
             nav,
             sync,
-            footer,
+            account,
             pinned: Vec::new(),
             inbox_unread: 0,
             sidebar_open,
@@ -885,26 +887,20 @@ impl Workspace {
         }
         let active = self.nav.active.clone();
         let draft_prs = self.store.read(cx).drafts().read(cx).prs();
-        let auth = self.sync.read(cx).auth();
-        let signed_in = auth.is_none_or(|a| a.signed_in);
-        let login = match auth {
-            Some(a) if a.signed_in => Some(a.login.clone().unwrap_or_else(|| "?".to_owned())),
-            Some(_) => Accounts::login_of(&self.store, cx),
-            None if !self.store.read(cx).read_only() => Accounts::login_of(&self.store, cx),
-            None => None,
-        };
-        let (ws, login) = (cx.entity(), login.as_deref());
-        let nav = sidebar::Nav {
-            ws: &ws,
+        let sidebar = self.shows_sidebar();
+        self.account.update(cx, |account, _| account.rail = !sidebar);
+        let nav = Nav {
+            ws: &cx.entity(),
             active: &active,
             inbox_unread: self.inbox_unread,
             pinned: &self.pinned,
             draft_prs: &draft_prs,
+            account: &self.account,
         };
-        let (nav, width) = if self.shows_sidebar() {
-            (sidebar::render(&nav, login, cx).into_any_element(), crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()))
+        let (nav, width) = if sidebar {
+            (sidebar::render(&nav, cx).into_any_element(), crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()))
         } else {
-            (rail::render(&nav, login.map(|l| (l, signed_in)), cx).into_any_element(), px(RAIL_WIDTH))
+            (rail::render(&nav, cx).into_any_element(), px(RAIL_WIDTH))
         };
         let width = motion::ease_to("nav-width", f32::from(width), motion::SIDEBAR, window, cx);
         cx.set_global(NavWidth(width));
@@ -915,16 +911,19 @@ impl Workspace {
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .bg(cx.palette().surface)
             .child(nav)
             .into_any_element()
     }
 
-    /// The active view.
+    /// The active view. One item or page fills a sheet; a list sits on the
+    /// frame (and has a sheet for its reading pane).
     fn main_pane(&self, cx: &App) -> impl IntoElement + use<> {
         let view = self.nav.active_entry().view.clone();
         let id = ElementId::NamedInteger("view-enter".into(), view.entity_id().as_u64());
-        let content = div().size_full().border_l_1().border_color(cx.palette().border).child(view);
+        let content = match self.nav.active {
+            ViewRef::Repo { .. } | ViewRef::Issue { .. } | ViewRef::Pr { .. } | ViewRef::Settings => sheet(view, cx.palette()),
+            _ => div().size_full().child(view),
+        };
         motion::fade_in(id, content, motion::TAB)
     }
 
@@ -1013,7 +1012,7 @@ impl Render for Workspace {
             .bg(p.surface)
             .text_color(p.text)
             .text_body()
-            .child(crate::titlebar::render(nav_state, cx))
+            .child(crate::titlebar::render(nav_state, self.shows_sidebar(), cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -1022,7 +1021,6 @@ impl Render for Workspace {
                     .child(nav)
                     .child(div().flex_1().min_w_0().h_full().child(main_pane)),
             )
-            .child(self.footer.clone())
             .children(overlays)
     }
 }

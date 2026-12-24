@@ -1,5 +1,5 @@
 //! What needs the user's eye about sync: status, sign-in state, failed actions,
-//! errors and notices. Not drawn itself; [`crate::footer`] shows it, and the
+//! errors and notices. Not drawn itself; [`crate::account_block`] shows it, and the
 //! account menus and the palette call [`SyncWatch::sign_out`].
 //!
 //! It emits [`SyncEvent::SignIn`] when it first reads "signed out" and
@@ -399,7 +399,7 @@ mod tests {
             .unwrap();
         };
         wait_for(cx, "2 failed", |cx| cx.read(|cx| watch.read(cx).status.as_ref().is_some_and(|s| s.failed_actions == 2)));
-        click(cx, "footer-failed".into());
+        click(cx, "sync-failed".into());
         wait_for(cx, "the list loads", |cx| cx.read(|cx| watch.read(cx).failed_ids() == [7, 8]));
 
         // Retry: back in the queue as pending, and applied locally again.
@@ -413,6 +413,30 @@ mod tests {
         wait_for(cx, "8 discarded", |cx| cx.read(|cx| watch.read(cx).popover.is_none()));
         assert_eq!(query_i64(cx, "SELECT COUNT(*) FROM action_queue WHERE id = 8"), 0);
         assert!(cx.read(|cx| watch.read(cx).notice.is_none()));
+    }
+
+    /// In the rail the dot on the avatar opens the list, not the account menu
+    /// below it.
+    #[gpui_kit::test]
+    fn the_rails_dot_opens_the_failed_list(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = open_seeded(cx, dir.path(), SEED);
+        let watch = cx.read(|cx| ws.read(cx).sync_watch().clone());
+        wait_for(cx, "2 failed", |cx| cx.read(|cx| watch.read(cx).status.as_ref().is_some_and(|s| s.failed_actions == 2)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+            window.click("sync-failed", cx);
+        })
+        .unwrap();
+        wait_for(cx, "the list loads", |cx| cx.read(|cx| watch.read(cx).failed_ids() == [7, 8]));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("failed-discard", 0usize), cx);
+        })
+        .unwrap();
+        wait_for(cx, "7 discarded", |cx| cx.read(|cx| watch.read(cx).failed_ids() == [8]));
     }
 
     #[gpui_kit::test]
@@ -430,7 +454,7 @@ mod tests {
         };
         let open_list = |cx: &mut TestAppContext| {
             wait_for(cx, "2 failed", |cx| cx.read(|cx| watch.read(cx).status.as_ref().is_some_and(|s| s.failed_actions == 2)));
-            click(cx, "footer-failed");
+            click(cx, "sync-failed");
             wait_for(cx, "the list loads", |cx| cx.read(|cx| watch.read(cx).failed_ids() == [7, 8]));
         };
 
@@ -448,7 +472,7 @@ mod tests {
         assert!(cx.read(|cx| watch.read(cx).notice.is_none()));
     }
 
-    /// An error is not in the footer line: the alert opens a toast with it,
+    /// An error is not in the status line: the alert opens a toast with it,
     /// and Close dismisses it.
     #[gpui_kit::test]
     fn the_alert_opens_an_error_toast(cx: &mut TestAppContext) {
@@ -468,17 +492,17 @@ mod tests {
                     window.click(id, cx);
                     window.render_frame(cx);
                 }
-                window.try_find("footer-toast").is_some()
+                window.try_find("sync-toast").is_some()
             })
             .unwrap()
         };
         assert!(!frame(cx, None), "closed until clicked");
-        assert!(frame(cx, Some("footer-error")));
-        assert!(!frame(cx, Some("footer-toast-close")));
+        assert!(frame(cx, Some("sync-error")));
+        assert!(!frame(cx, Some("sync-toast-close")));
         assert!(cx.read(|cx| watch.read(cx).notice.is_none()));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find("footer-error").is_none(), "no errors left");
+            assert!(window.try_find("sync-error").is_none(), "no errors left");
         })
         .unwrap();
     }

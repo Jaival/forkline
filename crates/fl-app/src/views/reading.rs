@@ -33,7 +33,7 @@ use super::Built;
 use crate::bench;
 use crate::github::github_url;
 use crate::store::{self, Store};
-use crate::theme::{ActivePalette as _, scaled};
+use crate::theme::scaled;
 use crate::workspace::{GoBack, NavContext};
 
 /// Where focus goes back when a box or picker closes.
@@ -569,8 +569,7 @@ impl Render for ReadingPane {
             .on_action(cx.listener(Self::leave_reading))
             .on_action(cx.listener(Self::open_on_github))
             .on_action(cx.listener(Self::copy_link))
-            .size_full()
-            .bg(cx.palette().bg);
+            .size_full();
         if self.item.is_none() && self.target.is_none() {
             return root.child(super::empty_state(&["Select an item"], cx));
         }
