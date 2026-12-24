@@ -1,4 +1,4 @@
-# Handoff: no planned work open (2026-12-24)
+# Handoff: visual refresh is next (2026-12-24)
 
 Current state only. Older notes: `docs/handoff/archive/2026-12-17.md` (G0-G5,
 multi-account steps 1-4, full "Not investigated" bench notes) and
@@ -20,7 +20,13 @@ Merged since then:
 
 ## Next
 
-Nothing is planned.
+Three phases, in this order, one thread each. No app code has changed yet.
+Each plan also has a "Code quality" part: clean-up happens in the step that
+changes the code anyway, not as a phase of its own.
+
+1. `docs/design/refresh-plan.md`: new look and colours. Agreed; start with step 1.
+2. `docs/design/sync-plan.md`: sync, engine and interface. Draft; S1-S3 are open.
+3. `docs/design/motion-plan.md`: animations. Draft; starts with a prototype.
 
 ## Not tested: two accounts on real GitHub
 
