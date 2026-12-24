@@ -33,6 +33,8 @@ pub use self::pickers::{ClosePicker, EditAssignees, EditLabels};
 use self::conversation::{Conversation, Group};
 use self::files::FilesTab;
 use super::Built;
+use super::empty::empty_state;
+use super::queue::Queue;
 use crate::bench;
 use crate::github::github_url;
 use crate::parts::Floating as _;
@@ -230,9 +232,9 @@ pub struct ReadingPane {
     /// Beside the Inbox queue: the item is a notification, so Done and
     /// Snooze apply.
     inbox: bool,
-    /// The focus of the queue beside the pane, or of the file list in its
-    /// place. `None`: an item's own tab (`ViewRef::Pr` / `ViewRef::Issue`).
-    queue: Option<FocusHandle>,
+    /// The queue beside the pane; the file list takes its place and its focus.
+    /// `None`: an item's own tab (`ViewRef::Pr` / `ViewRef::Issue`).
+    queue: Option<Entity<Queue>>,
     /// An approve that Undo can still take back.
     approval: Option<action_bar::Approval>,
     pub focus: FocusHandle,
@@ -244,9 +246,9 @@ pub struct ReadingPane {
 }
 
 impl ReadingPane {
-    /// `inbox`: the pane sits beside the Inbox queue. `queue`: the focus of
-    /// the queue it sits beside.
-    pub fn new(store: Entity<Store>, inbox: bool, queue: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
+    /// `inbox`: the pane sits beside the Inbox queue. `queue`: the queue it
+    /// sits beside.
+    pub fn new(store: Entity<Store>, inbox: bool, queue: Option<Entity<Queue>>, cx: &mut Context<Self>) -> Self {
         let subscription = store::on_change(cx, &store, Scope::ISSUES | Scope::PR, Self::load);
         let drafts = store.read(cx).drafts().clone();
         Self {
@@ -417,7 +419,8 @@ impl ReadingPane {
             return;
         }
         // The pane first: with the diff on show it is inside the other one.
-        let holder = [Some(&self.focus), self.queue.as_ref()].into_iter().flatten().find(|f| f.contains_focused(window, cx));
+        let queue = self.queue.as_ref().map(|queue| &queue.read(cx).focus);
+        let holder = [Some(&self.focus), queue].into_iter().flatten().find(|f| f.contains_focused(window, cx));
         if let Some(focus) = holder.cloned() {
             window.focus(&focus, cx);
         }
@@ -588,7 +591,7 @@ impl ReadingPane {
         if self.shown.tab == PaneTab::Files && self.shown.detail.as_ref().and_then(Detail::pr).is_some() {
             return match &self.shown.files {
                 Some(files) => self.diff(files.clone(), window, cx),
-                None => super::empty_state(&[], cx).into_any_element(),
+                None => div().into_any_element(),
             };
         }
         let pane = cx.weak_entity();
@@ -635,7 +638,7 @@ impl Render for ReadingPane {
             .relative()
             .size_full();
         if self.item.is_none() && self.target.is_none() {
-            return root.child(super::empty_state(&["Select an item"], cx));
+            return root.children(self.queue.as_ref().map(|queue| queue.read(cx).nothing_selected(cx)));
         }
         let extra = self.header_extra(window, cx);
         let root = root
@@ -645,7 +648,7 @@ impl Render for ReadingPane {
             bench::ready("item", window, cx);
             root.child(div().flex_1().min_h_0().child(self.body(window, cx)))
         } else {
-            root.child(super::empty_state(&[self.empty_text()], cx))
+            root.child(empty_state(&[self.empty_text()], cx))
         };
         root.children(self.reply_bar(cx))
     }

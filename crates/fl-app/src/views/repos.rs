@@ -248,7 +248,7 @@ impl Render for ReposView {
             } else {
                 "No repositories cached yet."
             };
-            super::empty_state(&[text], cx).into_any_element()
+            super::empty::empty_state(&[text], cx).into_any_element()
         } else {
             rows::list("repos-list", cx, self, Self::row)
         };

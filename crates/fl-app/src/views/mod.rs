@@ -1,5 +1,6 @@
 //! Tab content. Each G1 area adds its arm to [`build`] and its module here.
 
+mod empty;
 mod explore;
 pub(crate) mod home;
 mod list_view;
@@ -22,7 +23,6 @@ use gpui_kit::{AnyView, App, Entity, FocusHandle, KeyBinding, Window, actions};
 
 use crate::store::Store;
 
-use crate::theme::ActivePalette as _;
 use crate::view_ref::ViewRef;
 
 /// A built tab view and the focus handle of its root element. The panel
@@ -176,23 +176,6 @@ pub(crate) enum Load<T> {
     Loading,
     Failed(gpui_kit::SharedString),
     Ready(T),
-}
-
-/// Centred muted text that fills the free space: an empty list, a load
-/// state. Lines after the first are small (details).
-pub(crate) fn empty_state(lines: &[&str], cx: &App) -> gpui_kit::Div {
-    use gpui_kit::{ParentElement as _, Styled as _};
-    gpui_kit::component::v_flex()
-        .flex_1()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap(gpui_kit::px(4.))
-        .text_color(cx.palette().text_muted)
-        .children(lines.iter().enumerate().map(|(i, line)| {
-            let text = gpui_kit::div().child(line.to_string());
-            if i == 0 { text } else { crate::theme::TextScale::text_small(text) }
-        }))
 }
 
 #[cfg(test)]

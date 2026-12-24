@@ -491,9 +491,9 @@ impl RepoView {
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.load {
-            Load::Loading => super::empty_state(&["Loading repository\u{2026}"], cx).into_any_element(),
-            Load::Ready(None) => super::empty_state(&["Repository not found in the local cache."], cx).into_any_element(),
-            Load::Failed(_) => super::empty_state(&["Could not read the local repository cache."], cx).into_any_element(),
+            Load::Loading => super::empty::loading("Loading repository\u{2026}", cx).into_any_element(),
+            Load::Ready(None) => super::empty::empty_state(&["Repository not found in the local cache."], cx).into_any_element(),
+            Load::Failed(_) => super::empty::empty_state(&["Could not read the local repository cache."], cx).into_any_element(),
             Load::Ready(Some(o)) => {
                 bench::ready("repo", window, cx);
                 v_flex()

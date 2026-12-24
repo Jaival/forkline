@@ -334,6 +334,27 @@ fn enter_on_a_row_without_an_item_does_nothing(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx, &ws), ["*Inbox"]);
 }
 
+/// The reading pane says it while nothing is selected.
+#[gpui_kit::test]
+fn the_summary_counts_the_rows_of_the_list(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), SEED);
+    let summary = |cx: &mut TestAppContext, queue: &Entity<Queue>| {
+        cx.read(|cx| queue.read(cx).summary()).map(|(first, rest)| format!("{first} {rest}"))
+    };
+    let inbox = queue_of(cx, handle, &ws);
+    assert_eq!(summary(cx, &inbox).as_deref(), Some("4 unread of 5 in the inbox"));
+
+    cx.update_window(handle, |_, window, cx| inbox.update(cx, |q, cx| q.set_filter_text("is:pr", window, cx))).unwrap();
+    assert_eq!(summary(cx, &inbox), None, "not counted yet");
+    crate::test_support::wait_for(cx, "the counts", |cx| cx.read(|cx| inbox.read(cx).counts_ready));
+    assert_eq!(summary(cx, &inbox).as_deref(), Some("1 item with this filter"));
+
+    cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.open(ViewRef::Issues { repo_id: None }, window, cx))).unwrap();
+    let issues = queue_of(cx, handle, &ws);
+    assert_eq!(summary(cx, &issues).as_deref(), Some("1 item in Issues"));
+}
+
 #[gpui_kit::test]
 fn a_failed_read_says_so(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
