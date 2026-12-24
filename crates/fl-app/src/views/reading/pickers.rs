@@ -184,7 +184,7 @@ impl ReadingPane {
                         .cursor_pointer()
                         .text_body()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_choice(id, cx)))
-                        .map(|d| hover_bg(d, theme.selected.opacity(0.), Some(theme.selected)))
+                        .map(|d| hover_bg(d, theme.highlight.opacity(0.), Some(theme.highlight)))
                         .child(
                             div().w(px(14.)).when(on, |d| d.child(Icon::new(IconName::Check).xsmall())),
                         )

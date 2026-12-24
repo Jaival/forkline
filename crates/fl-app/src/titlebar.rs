@@ -38,8 +38,8 @@ pub fn render(nav: NavState, cx: &App) -> impl IntoElement + use<> {
         ButtonCustomVariant::new(cx)
             .color(p.surface)
             .foreground(fg)
-            .hover(if enabled { p.raised } else { p.surface })
-            .active(if enabled { p.raised } else { p.surface })
+            .hover(if enabled { p.hover } else { p.surface })
+            .active(if enabled { p.hover } else { p.surface })
     };
     let back_tip = match &nav.back_label {
         Some(label) => format!("Back to {label} (Alt+Left)"),
@@ -133,7 +133,7 @@ pub fn render(nav: NavState, cx: &App) -> impl IntoElement + use<> {
         .justify_end()
         .items_center()
         .pr(px(8.))
-        .child(crate::motion::hover_bg(recent_btn, p.surface, Some(p.raised)));
+        .child(crate::motion::hover_bg(recent_btn, p.surface, Some(p.hover)));
     TitleBar::new()
         .h(scaled(TITLE_BAR_HEIGHT))
         .pl(px(14.))

@@ -98,7 +98,7 @@ fn ctrl_k_opens_appearance(cx: &mut TestAppContext) {
 fn changes_apply_live(cx: &mut TestAppContext) {
     let (handle, ws, _dir) = start(cx);
     open_dialog(cx, handle, &ws);
-    // Dark cards: Midnight 0, Graphite 1, Fjord 2, ...; the accent is last (6).
+    // Dark cards: Midnight 0, Graphite 1, High contrast 2, the accent 3.
     click(cx, handle, ("appearance-card", 1usize));
     assert_eq!(palette_name(cx), "graphite");
     // A preset swatch (Green 150) switches this mode to the accent.
@@ -143,16 +143,16 @@ fn esc_restores_the_choices_from_when_it_opened(cx: &mut TestAppContext) {
 fn done_saves_the_settings(cx: &mut TestAppContext) {
     let (handle, ws, _dir) = start(cx);
     open_dialog(cx, handle, &ws);
-    click(cx, handle, ("appearance-card", 2usize)); // Fjord
+    click(cx, handle, ("appearance-card", 1usize)); // Graphite
     click(cx, handle, "appearance-edit-light");
     click(cx, handle, ("appearance-swatch", 4usize)); // Teal 185, light mode
     click(cx, handle, "appearance-muted");
     click(cx, handle, "appearance-mode-dark");
     click(cx, handle, "appearance-done");
     assert!(!is_open(cx, &ws));
-    assert_eq!(palette_name(cx), "fjord");
+    assert_eq!(palette_name(cx), "graphite");
     wait_for_setting(cx, "theme", Some("\"dark\""));
-    assert_eq!(setting(cx, "colors_dark").as_deref(), Some(r#"{"kind":"theme","name":"fjord"}"#));
+    assert_eq!(setting(cx, "colors_dark").as_deref(), Some(r#"{"kind":"theme","name":"graphite"}"#));
     assert_eq!(setting(cx, "colors_light").as_deref(), Some(r#"{"kind":"accent"}"#));
     let accent = setting(cx, "accent");
     assert_eq!(

@@ -166,7 +166,7 @@ fn card(id: &'static str, count: u32, label: &'static str, view: ViewRef, cx: &A
         .border_color(theme.border)
         .cursor_pointer()
         .on_click(move |_, window, cx| window.dispatch_action(Box::new(OpenView(view.clone())), cx));
-    hover_bg(card, theme.hover.opacity(0.), Some(theme.hover))
+    hover_bg(card, theme.raised.opacity(0.), Some(theme.raised))
         .child(div().text_size(scaled(24.)).line_height(scaled(30.)).font_weight(FontWeight::SEMIBOLD).child(count.to_string()))
         .child(div().text_body().text_color(theme.text_muted).child(label))
         .into_any_element()
@@ -443,6 +443,7 @@ impl Render for RepoView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle_pin))
             .size_full()
+            .bg(cx.palette().bg)
             .child(body)
     }
 }

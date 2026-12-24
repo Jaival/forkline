@@ -631,7 +631,7 @@ impl FilesTab {
                         .when(resolved, |d| d.opacity(0.6))
                         .when(t.line.is_some(), |d| d.cursor_pointer())
                         .on_click(cx.listener(move |this, _, _, cx| this.show_thread(ix, cx)))
-                        .map(|d| hover_bg(d, theme.hover.opacity(0.), t.line.map(|_| theme.hover)))
+                        .map(|d| hover_bg(d, theme.raised.opacity(0.), t.line.map(|_| theme.raised)))
                         .child(
                             h_flex()
                                 .px(px(8.))

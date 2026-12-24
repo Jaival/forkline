@@ -163,7 +163,7 @@ impl Render for Recents {
                     .child(format!("{} draft{s}", entry.drafts))
             });
             let view_ref = entry.view_ref.clone();
-            let base_bg = if selected { p.selected } else { p.control };
+            let base_bg = if selected { p.highlight } else { p.raised };
             let row = h_flex()
                 .id(("recent-item", ix))
                 .test_support()
@@ -173,7 +173,7 @@ impl Render for Recents {
                 .items_center()
                 .rounded(RADIUS)
                 .border_2()
-                .border_color(if selected { p.accent } else { p.control.opacity(0.) })
+                .border_color(if selected { p.accent } else { p.raised.opacity(0.) })
                 .cursor_pointer()
                 .child(icon.with_size(px(15.)).flex_none().text_color(color))
                 .when_some(entry.item.as_ref(), |d, item| d.child(crate::repo_color::dot(&item.repo, cx)))
@@ -191,12 +191,12 @@ impl Render for Recents {
                 })
                 .children(drafts_badge)
                 .when(entry.current && entry.drafts == 0, |d| {
-                    d.child(div().flex_none().text_label().text_color(p.text_faint).child("Current"))
+                    d.child(div().flex_none().text_label().text_color(p.text_muted).child("Current"))
                 })
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(RecentsEvent::Open(view_ref.clone()));
                 }));
-            hover_bg(row, base_bg, (!selected).then_some(p.raised))
+            hover_bg(row, base_bg, (!selected).then_some(p.highlight))
         });
 
         v_flex()

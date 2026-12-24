@@ -36,7 +36,7 @@ pub fn render(
     // box and a bar on the rail's left edge.
     let frame = |id: &'static str, tip: SharedString, selected: bool| {
         let (bg, fg) = if selected { (p.accent_fill.opacity(0.16), p.accent_text) } else { (p.surface.opacity(0.), p.text_faint) };
-        let style = ButtonCustomVariant::new(cx).color(bg).foreground(fg).hover(p.raised).active(p.raised);
+        let style = ButtonCustomVariant::new(cx).color(bg).foreground(fg).hover(p.hover).active(p.hover);
         Button::new(id)
             .custom(style)
             .size(px(RAIL_BUTTON))
@@ -116,7 +116,7 @@ pub fn render(
     let theme_button = button("nav-theme", theme_icon, "Theme".into()).dropdown_menu(theme_menu(ws));
 
     let account = account.map(|(login, signed_in)| {
-        let style = ButtonCustomVariant::new(cx).color(p.surface.opacity(0.)).foreground(p.text).hover(p.raised).active(p.raised);
+        let style = ButtonCustomVariant::new(cx).color(p.surface.opacity(0.)).foreground(p.text).hover(p.hover).active(p.hover);
         let tip = if signed_in { format!("Signed in as {login}") } else { format!("{login} (signed out)") };
         Button::new("nav-account")
             .custom(style)
@@ -218,7 +218,7 @@ pub fn account_menu(
             let mut item = PopupMenuItem::element(move |_, cx| {
                 let p = cx.palette();
                 let right = if row_signed_out {
-                    Some(div().text_small().text_color(p.text_faint).child("Signed out"))
+                    Some(div().text_small().text_color(p.text_muted).child("Signed out"))
                 } else {
                     unread.filter(|&n| n > 0).map(|n| {
                         div()

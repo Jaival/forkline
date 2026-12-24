@@ -11,12 +11,12 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ListAlignment, ListOffset, ListState,
+    AnyElement, App, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement as _, ListAlignment, ListOffset, ListState,
     ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, div, list, px,
 };
 
 use super::{Detail, Seen};
-use crate::theme::{ActivePalette as _, LINE_CODE, RADIUS_LG, TEXT_CODE, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, LINE_CODE, Palette, RADIUS_LG, TEXT_CODE, TextScale as _, scaled};
 
 /// The widest column: about 100 characters on a line.
 const COLUMN: f32 = 860.;
@@ -63,11 +63,12 @@ struct Entry {
     body: Option<Body>,
 }
 
-/// Code blocks at the diff's code size; the kit's own does not follow the
-/// font size setting.
-fn body_style() -> TextViewStyle {
-    let code = StyleRefinement::default().text_size(scaled(TEXT_CODE.into())).line_height(scaled(LINE_CODE.into()));
-    TextViewStyle::default().code_block(code)
+/// Code blocks at the diff's code size (the kit's own does not follow the
+/// font size setting); code on the code fill.
+fn body_style(p: &Palette) -> TextViewStyle {
+    let block = StyleRefinement::default().text_size(scaled(TEXT_CODE.into())).line_height(scaled(LINE_CODE.into())).bg(p.code);
+    let inline = HighlightStyle { background_color: Some(p.code), ..Default::default() };
+    TextViewStyle::default().code_block(block).inline_code(inline)
 }
 
 fn review_verb(state: &str) -> (&'static str, Tone) {
@@ -277,10 +278,10 @@ impl Conversation {
                     };
                     let body = match &entry.body {
                         Some(Body::Markdown(text)) => {
-                            Some(TextView::markdown(entry.key.clone(), text.clone()).style(body_style()).selectable(true).into_any_element())
+                            Some(TextView::markdown(entry.key.clone(), text.clone()).style(body_style(cx.palette())).selectable(true).into_any_element())
                         }
                         Some(Body::Html(text)) => {
-                            Some(TextView::html(entry.key.clone(), text.clone()).style(body_style()).selectable(true).into_any_element())
+                            Some(TextView::html(entry.key.clone(), text.clone()).style(body_style(cx.palette())).selectable(true).into_any_element())
                         }
                         None if *kind == Kind::Description => {
                             Some(div().text_color(p.text_muted).child("No description.").into_any_element())

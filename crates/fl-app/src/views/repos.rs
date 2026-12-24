@@ -261,6 +261,7 @@ impl Render for ReposView {
             .on_action(cx.listener(Self::focus_filter))
             .on_action(cx.listener(Self::toggle_pin))
             .size_full()
+            .bg(cx.palette().surface)
             .child(header)
             .child(body);
         rows::list_keys(root, cx)

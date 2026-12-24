@@ -14,7 +14,7 @@ pub fn backdrop(id: &'static str, live: bool) -> Stateful<Div> {
 pub trait DialogSurface: Styled + Sized {
     /// The corners, border, fill, text colour and shadow of a dialog box.
     fn dialog_surface(self, p: &Palette) -> Self {
-        self.rounded(RADIUS_LG).border_1().border_color(p.border).bg(p.control).text_color(p.text).shadow_lg()
+        self.rounded(RADIUS_LG).border_1().border_color(p.edge).bg(p.raised).text_color(p.text).shadow(p.shadows())
     }
 }
 

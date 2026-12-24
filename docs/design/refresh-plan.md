@@ -197,6 +197,32 @@ one function for each of its three tabs and one for the bottom row.
 **Verify:** the contrast tests pass for all themes and all 360 hues; captures
 of the Inbox in each theme.
 
+**As built (2026-12-24):**
+
+- One more token, `highlight` (dark .299, light .930): the hovered or picked
+  row on `raised`, so in menus, dialogs and on buttons. `hover` is darker than
+  `raised` in dark mode and could not do that job.
+- A pressed toggle on the frame takes `selected`, not `raised`: in light mode
+  `raised` is almost the frame's grey.
+- The lists (Inbox, Pulls, Issues, Repositories, Explore, Search) have the
+  frame colour already. In light mode `selected` is the sheet's white, so a
+  selected row could not be seen on `bg`. Only the fill changed, no layout.
+- The window itself is filled with `surface`, and the sheet pages (reading
+  pane, repository, Settings) paint `bg`. Before, a list faded in over the
+  sheet's white in light mode and flashed.
+- A switch that is off takes `stem`: the knob is near-black in dark mode now
+  and could not be seen on `border_strong`.
+- The kit draws the ring and the shadow of its own menus and gives no way to
+  set them. Menus take `raised`; dialogs and the footer's boxes also take
+  `edge` and `shadow`. The error toast takes the menu fill and keeps the kit's
+  shadow.
+- The kit's markdown already underlines links; nothing to set.
+- The tests are stricter than the plan: GitHub states, syntax colours and the
+  `+N` / `-N` counts reach 4.5:1 on every fill they can stand on, also on a
+  diff line tinted by a review thread. Two values of High contrast missed that
+  and moved: the selected row is the mockup's darker yellow (`#332f00`), and the
+  red is a little lighter.
+
 ### 2. Window frame
 
 Files: `workspace.rs`, `titlebar.rs`, `sidebar.rs`, `rail.rs`, `footer.rs`,

@@ -233,42 +233,50 @@ impl Appearance {
         let bar = |w: f32, c: Hsla| div().w(px(w)).h(px(5.)).rounded(px(2.)).bg(c);
         let row = |sel: bool, unread: bool| {
             h_flex()
-                .h(px(16.))
-                .px(px(5.))
+                .h(px(14.))
+                .px(px(4.))
                 .gap(px(4.))
                 .items_center()
                 .rounded(px(3.))
                 .when(sel, |d| d.bg(p.selected))
-                .child(div().size(px(4.)).rounded_full().when(unread, |d| d.bg(p.accent)))
-                .child(bar(if unread { 46. } else { 38. }, if unread { p.text } else { p.text_muted }))
+                .child(div().size(px(4.)).flex_none().rounded_full().when(unread, |d| d.bg(p.accent)))
+                .child(bar(if unread { 32. } else { 26. }, if unread { p.text_strong } else { p.text_muted }))
         };
+        let rail = v_flex()
+            .w(px(16.))
+            .flex_none()
+            .items_center()
+            .pt(px(8.))
+            .gap(px(5.))
+            .child(div().size(px(7.)).rounded(px(2.)).bg(p.accent))
+            .child(div().size(px(5.)).rounded(px(2.)).bg(p.text_faint))
+            .child(div().size(px(5.)).rounded(px(2.)).bg(p.text_faint));
+        let sheet = v_flex()
+            .flex_1()
+            .my(px(5.))
+            .mr(px(5.))
+            .p(px(6.))
+            .gap(px(4.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(p.edge)
+            .bg(p.bg)
+            .child(bar(36., p.text_strong))
+            .child(bar(44., p.text_muted))
+            .child(div().flex_1())
+            .child(div().w(px(22.)).h(px(9.)).rounded(px(2.)).bg(p.accent_fill));
+        // The list lies on the frame, the open item on its sheet.
         let picture = h_flex()
             .h(px(64.))
+            .items_stretch()
             .overflow_hidden()
             .rounded(RADIUS)
             .border_1()
             .border_color(p.border)
-            .bg(p.bg)
-            .child(
-                v_flex()
-                    .w(px(16.))
-                    .h_full()
-                    .items_center()
-                    .pt(px(6.))
-                    .gap(px(4.))
-                    .bg(p.surface)
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(p.accent))
-                    .child(div().size(px(6.)).rounded(px(2.)).bg(p.raised)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .p(px(5.))
-                    .gap(px(2.))
-                    .child(row(true, true))
-                    .child(row(false, false))
-                    .child(h_flex().mt(px(2.)).px(px(5.)).child(div().w(px(24.)).h(px(9.)).rounded(px(2.)).bg(p.accent_fill))),
-            );
+            .bg(p.surface)
+            .child(rail)
+            .child(v_flex().w(px(54.)).flex_none().pt(px(6.)).pr(px(4.)).gap(px(2.)).child(row(false, true)).child(row(true, false)).child(row(false, false)))
+            .child(sheet);
         let card = v_flex()
             .id(("appearance-card", ix))
             .test_support()
@@ -281,7 +289,7 @@ impl Appearance {
             .border_color(if selected { ui.accent_text } else { ui.surface.opacity(0.) })
             .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick(pick, window, cx)));
-        hover_bg(card, ui.hover.opacity(0.), Some(ui.hover))
+        hover_bg(card, ui.highlight.opacity(0.), Some(ui.highlight))
             .child(picture)
             .child(
                 div()
@@ -311,7 +319,7 @@ fn icons_card(id: &'static str, style: ListIcons, on: bool, ui: &Palette, cx: &m
         ListIcons::Branch => ("Branch", "GitHub's shapes, drawn from the Forkline logo."),
         ListIcons::Graph => ("Commit graph", "Square: pull request. Circle: issue. Solid: merged or done."),
     };
-    let list = v_flex().py(px(4.)).rounded(RADIUS).border_1().border_color(ui.border).bg(ui.bg).children(
+    let list = v_flex().py(px(4.)).rounded(RADIUS).border_1().border_color(ui.border).bg(ui.surface).children(
         ROWS.into_iter().enumerate().map(|(ix, (mark, label))| {
             h_flex()
                 .relative()
@@ -347,7 +355,7 @@ fn icons_card(id: &'static str, style: ListIcons, on: bool, ui: &Palette, cx: &m
         )
         .child(div().text_small().text_color(ui.text_muted).child(note));
     // The name is first: in a low window the list is cut off.
-    hover_bg(card, ui.hover.opacity(0.), Some(ui.hover)).child(name).child(list)
+    hover_bg(card, ui.highlight.opacity(0.), Some(ui.highlight)).child(name).child(list)
 }
 
 /// Font chips, each name drawn in its own font, in rows that wrap. Each chip
@@ -383,7 +391,7 @@ fn font_grid(
             // the others'.
             .when(f.id == "monaspace-neon", |d| d.pb(px(2.)))
             .on_click(cx.listener(move |this, _, w, cx| this.edit_fonts(|fonts| on_pick(fonts, f), w, cx)));
-        hover_bg(chip, if on { ui.selected } else { ui.hover.opacity(0.) }, (!on).then_some(ui.hover))
+        hover_bg(chip, if on { ui.highlight } else { ui.highlight.opacity(0.) }, (!on).then_some(ui.highlight))
             .child(div().whitespace_nowrap().child(f.title))
     }))
 }
@@ -426,7 +434,7 @@ fn sample(fonts: &Fonts, p: &Palette) -> impl IntoElement {
             h_flex()
                 .flex_wrap()
                 .child("Looks good. Can we read ")
-                .child(div().px(px(4.)).rounded(RADIUS_SM).bg(p.raised).font_family(code).child("retry_after"))
+                .child(div().px(px(4.)).rounded(RADIUS_SM).bg(p.code).font_family(code).child("retry_after"))
                 .child(" from the response headers?"),
         );
     let line = |sign: &'static str, text: &'static str, bg: Hsla, fg: Hsla| {
@@ -454,15 +462,14 @@ fn sample(fonts: &Fonts, p: &Palette) -> impl IntoElement {
     v_flex()
         .id("appearance-sample")
         .test_support()
-        .gap(px(10.))
-        .p(px(10.))
+        .gap(px(8.))
+        .p(px(8.))
         .rounded(RADIUS)
-        .bg(p.bg)
+        .bg(p.surface)
         .border_1()
         .border_color(p.border)
         .child(row)
-        .child(comment)
-        .child(hunk)
+        .child(v_flex().gap(px(10.)).p(px(12.)).rounded(RADIUS).border_1().border_color(p.edge).bg(p.bg).child(comment).child(hunk))
 }
 
 /// One button of a segmented control.
@@ -545,7 +552,7 @@ impl Appearance {
     fn card_grid(&self, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let dark = self.editing_dark;
         let mut cards: Vec<AnyElement> = THEMES
-            .into_iter()
+            .iter()
             .filter(|p| p.dark == dark)
             .enumerate()
             .map(|(ix, p)| self.card(ix, *p, Pick::Theme(p.name), cx))
