@@ -15,9 +15,9 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _,
-    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
     WeakEntity, Window, div, px, uniform_list,
 };
 use rusqlite::Connection;
@@ -26,7 +26,7 @@ use super::TogglePin;
 use super::queue::{OpenSelected, SelectNext, SelectPrev};
 use crate::github::github_url;
 use crate::store::Store;
-use crate::theme::{ActivePalette as _, RADIUS, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, PANE_HEADER, RADIUS_LG, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
 
@@ -80,17 +80,28 @@ pub trait RowActions: HasRows {
     }
 }
 
-/// The bar above a flat list: fixed height, bottom border. Add the title and
-/// controls as children.
-pub fn header(cx: &App) -> Div {
+/// The line above a list: its title and count. Add the controls as children.
+pub fn header(title: impl Into<SharedString>, count: Option<u32>, cx: &App) -> Div {
+    let p = cx.palette();
     h_flex()
         .flex_none()
-        .h(scaled(36.))
-        .px(px(12.))
+        .h(scaled(PANE_HEADER))
+        .pl(px(ROW_INSET + ROW_PADDING))
+        .pr(px(ROW_PADDING))
         .gap(px(8.))
         .items_center()
-        .border_b_1()
-        .border_color(cx.palette().border)
+        // No control may draw over the reading pane.
+        .overflow_hidden()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_pane_title()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_strong)
+                .child(title.into()),
+        )
+        .children(count.map(|n| div().flex_none().pt(px(4.)).text_secondary().text_color(p.text_muted).child(n.to_string())))
 }
 
 /// The start of every row's menu: open it here, or its GitHub page `url`.
@@ -376,7 +387,7 @@ pub fn list_keys<V: RowActions>(root: Div, cx: &mut Context<V>) -> Div {
     .on_action(cx.listener(|v: &mut V, _: &OpenSelected, window, cx| open(v, window, cx)))
 }
 
-/// One row: fixed height, selection tint and bar, hover, click selects,
+/// One row: fixed height, selection tint, hover, click selects,
 /// double-click opens and right-click shows [`RowActions::menu`].
 pub fn row_shell<V: RowActions>(id: &'static str, ix: usize, height: f32, v: &V, cx: &Context<V>) -> impl gpui_kit::ParentElement + IntoElement + use<V> {
     let p = cx.palette();
@@ -391,7 +402,7 @@ pub fn row_shell<V: RowActions>(id: &'static str, ix: usize, height: f32, v: &V,
         .px(px(ROW_PADDING))
         .gap(px(12.))
         .items_center()
-        .rounded(RADIUS)
+        .rounded(RADIUS_LG)
         .text_body()
         .on_click(cx.listener(move |v: &mut V, ev: &ClickEvent, window, cx| {
             v.select(ix, cx);

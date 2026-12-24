@@ -7,7 +7,7 @@ use fl_db::queries::repo;
 use fl_types::{PAGE_MAX, RepoFilter, RepoRow, Scope};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,9 +21,10 @@ use super::rows::{self, Fetch, RowActions, HasRows, Rows};
 use super::{Built, TogglePin};
 use crate::theme::ActivePalette as _;
 use crate::bench;
+use crate::parts::search_field;
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
-use crate::theme::{Palette, REPO_ROW, TextScale as _};
+use crate::theme::{Palette, ROW_HEIGHT, TextScale as _};
 
 
 pub struct ReposView {
@@ -170,7 +171,7 @@ impl ReposView {
         let r = &self.rows.items[ix];
         let (id, pinned) = (r.id, r.pinned);
         let muted = theme.text_muted;
-        rows::row_shell("repos-row", ix, REPO_ROW, self, cx)
+        rows::row_shell("repos-row", ix, ROW_HEIGHT, self, cx)
             .child(Icon::new(IconName::BookMarked).with_size(px(14.)).text_color(muted))
             .child(
                 v_flex()
@@ -227,18 +228,15 @@ impl Render for ReposView {
             bench::ready(if self.starred { "starred" } else { "repos" }, window, cx);
         }
         let theme = *cx.palette();
-        let header = rows::header(cx)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.starred { "Starred" } else { "Repositories" }))
+        let header = rows::header(if self.starred { "Starred" } else { "Repositories" }, None, cx)
             .child(div().flex_1())
             .child(
-                h_flex()
+                search_field(&self.input, theme.bg, &theme)
                     .key_context("RepoFilter")
                     .on_action(cx.listener(Self::escape_filter))
                     .w(px(260.))
-                    .gap(px(6.))
-                    .items_center()
-                    .child(div().text_color(theme.text_muted).child("/"))
-                    .child(div().flex_1().child(Input::new(&self.input).small())),
+                    .pr(px(10.))
+                    .child(div().text_color(theme.text_faint).child("/")),
             );
         let body = if self.rows.items.is_empty() {
             let text = if self.rows.failed {

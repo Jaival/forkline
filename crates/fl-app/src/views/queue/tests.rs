@@ -82,11 +82,7 @@ fn the_inbox_fits_its_list_at_every_width_and_text_size() {
                         let row = window.find(("queue-row", 0usize)).bounds();
                         // The row's inset is 8 px on each side.
                         let (left, right) = (row.left() - px(8.), row.right() + px(8.));
-                        let mut ids = vec!["queue-repo-filter", "queue-filter", "queue-grouped", "queue-unread", "queue-views"];
-                        if view == ViewRef::Inbox {
-                            ids.push("queue-more");
-                        }
-                        for id in ids {
+                        for id in ["queue-repo-filter", "queue-more", "queue-filter", "queue-unread"] {
                             let b = window.find(id).bounds();
                             assert!(b.left() >= left && b.right() <= right, "{who}: {id} {b:?} is outside {left:?}..{right:?}");
                         }
@@ -105,7 +101,7 @@ fn the_inbox_fits_its_list_at_every_width_and_text_size() {
     });
 }
 
-/// An author shows whole or not at all, never as a sliver of the avatar.
+/// An author shows whole or not at all, never as a sliver of it.
 #[test]
 fn an_author_shows_whole_or_not_at_all() {
     crate::test_support::with_real_text("an_author_shows_whole_or_not_at_all", |cx| {
@@ -123,8 +119,8 @@ fn an_author_shows_whole_or_not_at_all() {
                 }
                 cx.update_window(handle, |_, window, _| {
                     let author = &window.find_all(("queue-author", 0usize))[0];
-                    // The dot, the avatar and "somebody-long-2" take more than 100 px.
-                    assert!(author.bounds().size.width > px(100.), "{name} at {width} px: {:?}", author.bounds());
+                    // The dot and "somebody-long-2" take more than 80 px.
+                    assert!(author.bounds().size.width > px(80.), "{name} at {width} px: {:?}", author.bounds());
                     let number = window.find_all(("queue-number", 0usize))[0].bounds();
                     let same_line = author.bounds().center().y < number.bottom();
                     assert_eq!(author.visible(), same_line, "{name} at {width} px");
@@ -674,7 +670,7 @@ fn the_unread_button_keeps_unread_notifications(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn g_and_the_grouped_button_switch_to_one_list(cx: &mut TestAppContext) {
+fn g_and_the_grouped_item_switch_to_one_list(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
@@ -692,8 +688,10 @@ fn g_and_the_grouped_button_switch_to_one_list(cx: &mut TestAppContext) {
         assert_eq!(queue.read(cx).headers(), 0);
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click("queue-grouped", cx);
+        window.click("queue-more", cx);
         window.render_frame(cx);
+        // After "Mark done" and a separator.
+        window.within("popup-menu").click(2usize, cx);
     })
     .unwrap();
     cx.run_until_parked();

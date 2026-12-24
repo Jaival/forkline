@@ -5,14 +5,14 @@ use std::rc::Rc;
 use fl_types::{CheckState, IssueState, QueueGroup, QueueKind, QueueRow, RowReason};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex, v_virtual_list};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
     Window, div, px,
 };
 
@@ -20,9 +20,9 @@ use super::{Item, OpenSelected, Queue, SaveView, ToggleGrouped, UNREAD, has_term
 use crate::bench;
 use crate::icons::{self, ListIcons, Mark};
 use crate::motion::DropdownMenu as _;
-use crate::parts::{DOT, dot, pill};
+use crate::parts::{Floating as _, dot, pill, search_field};
 use crate::theme::{
-    ActivePalette as _, GROUP_HEADER, PANE_HEADER, Palette, RADIUS, ROW_HEIGHT, ROW_INSET, ROW_PADDING,
+    ActivePalette as _, GROUP_GAP, GROUP_HEADER, Palette, ROW_HEIGHT, ROW_INSET, ROW_PADDING,
     TextScale as _, scaled,
 };
 use crate::views::empty_state;
@@ -34,6 +34,9 @@ use crate::workspace::OpenMergeBatch;
 
 /// The size of a row's state mark.
 const MARK: f32 = 16.;
+/// An unread row's dot, in the padding left of the mark.
+const UNREAD_DOT: f32 = 6.;
+const UNREAD_LEFT: f32 = 3.;
 
 impl Render for Queue {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -57,58 +60,11 @@ impl Render for Queue {
                 cx,
             );
         }
-        let p = *cx.palette();
         let total: u32 = self.counts.iter().map(|(_, n)| n).sum();
-        let counts_ready = self.counts_ready;
-        let header = h_flex()
-            .flex_none()
-            .h(scaled(PANE_HEADER))
-            .pl(px(20.))
-            .pr(px(12.))
-            .gap(px(8.))
-            .items_center()
-            // No control may draw over the reading pane.
-            .overflow_hidden()
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_pane_title()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title.clone()),
-            )
-            .when(counts_ready, |d| {
-                d.child(div().flex_none().text_secondary().text_color(p.text_muted).child(total.to_string()))
-            })
+        let header = rows::header(self.title.clone(), self.counts_ready.then_some(total), cx)
             .child(div().flex_1())
-            .when(self.query.kind == QueueKind::Inbox, |d| {
-                d.child(self.more_menu(cx))
-            })
-            .when(self.query.kind != QueueKind::Home, |d| d.child(self.filter_button(cx)));
-
-        let undo = (!self.pending_done.is_empty()).then(|| {
-            let n = self.pending_done.len();
-            h_flex()
-                .id("queue-undo")
-                .test_support()
-                .flex_none()
-                .h(scaled(30.))
-                .px(px(20.))
-                .gap(px(8.))
-                .items_center()
-                .bg(p.raised)
-                .text_secondary()
-                .child(format!("{n} marked done"))
-                .child(div().flex_1())
-                .child(
-                    Button::new("queue-undo-button")
-                        .ghost()
-                        .small()
-                        .label("Undo")
-                        .on_click(cx.listener(|this, _, _, cx| this.undo_done(cx))),
-                )
-        });
-
+            .when(self.query.kind != QueueKind::Home, |d| d.child(self.filter_button(cx)))
+            .child(self.more_menu(cx));
         let body = if self.rows.items.is_empty() {
             empty_state(&[self.empty_text()], cx)
                 .when(self.filtered(), |d| {
@@ -151,16 +107,43 @@ impl Render for Queue {
             .on_action(cx.listener(Self::focus_filter))
             .on_action(cx.listener(Self::save_view))
             .on_action(cx.listener(Self::toggle_grouped))
+            .relative()
             .size_full()
             .bg(cx.palette().surface)
             .child(header)
             .child(self.query_bar(cx))
-            .children(undo)
             .child(body)
+            .when(!self.pending_done.is_empty(), |d| d.child(self.undo_bar(cx)))
     }
 }
 
 impl Queue {
+    /// Over the end of the list while "Done all" can be taken back.
+    fn undo_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        h_flex()
+            .id("queue-undo")
+            .test_support()
+            .occlude()
+            .absolute()
+            .bottom(px(12.))
+            .left(px(12.))
+            .right(px(12.))
+            .h(scaled(38.))
+            .pl(px(14.))
+            .pr(px(6.))
+            .items_center()
+            .floating(cx.palette())
+            .text_secondary()
+            .child(div().flex_1().min_w_0().truncate().child(format!("{} marked done", self.pending_done.len())))
+            .child(
+                Button::new("queue-undo-button")
+                    .ghost()
+                    .small()
+                    .label("Undo")
+                    .on_click(cx.listener(|this, _, _, cx| this.undo_done(cx))),
+            )
+    }
+
     fn header_element(&self, group: QueueGroup, cx: &Context<Self>) -> AnyElement {
         let p = cx.palette();
         let count = self.counts.iter().find(|(g, _)| *g == group).map_or(0, |(_, n)| *n);
@@ -174,14 +157,14 @@ impl Queue {
             .test_support()
             .w_full()
             .h(scaled(GROUP_HEADER))
-            .px(px(20.))
-            .pt(px(10.))
-            .pb(px(4.))
+            .pl(px(ROW_INSET + ROW_PADDING))
+            .pr(px(ROW_PADDING))
+            .pt(px(GROUP_GAP))
             .gap(px(6.))
             .items_center()
-            .text_label()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(p.text_muted)
+            .text_small()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text)
             .when(foldable, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.text_color(p.text_strong))
@@ -193,7 +176,7 @@ impl Queue {
                     )
             })
             .child(group.label())
-            .when(self.counts_ready, |d| d.child(div().text_color(p.text_faint).child(count.to_string())))
+            .when(self.counts_ready, |d| d.child(div().font_weight(FontWeight::MEDIUM).text_color(p.text_muted).child(count.to_string())))
             .when(group == QueueGroup::WaitingOnMe && !self.green.is_empty(), |d| {
                 let ids = self.green.clone();
                 d.child(div().flex_1()).child(
@@ -215,6 +198,7 @@ impl Queue {
                         .ghost()
                         .xsmall()
                         .label("Done all")
+                        .text_color(p.text_muted)
                         .on_click(cx.listener(move |this, _, _, cx| this.done_all(Some(group), false, cx))),
                 )
             })
@@ -230,8 +214,17 @@ impl Queue {
         let mark = Mark::new(row.is_pr, row.state, row.draft);
         let shell = rows::row_shell("queue-row", row_ix, ROW_HEIGHT, self, cx)
             .child(mark.icon(style).with_size(px(MARK)).flex_none().text_color(mark.color(p).fg))
-            .child(v_flex().flex_1().min_w_0().gap(px(3.)).child(title_line(row, p)).child(facts_line(row, row_ix, cx)))
-            .child(self.status(row, row_ix, cx));
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(self.title_line(row, row_ix, cx))
+                    .child(h_flex().gap(px(10.)).child(facts_line(row, row_ix, cx)).child(status(row, row_ix, p))),
+            )
+            .when(row.unread, |d| {
+                d.child(div().absolute().left(px(UNREAD_LEFT)).top_0().h_full().flex().items_center().child(dot(UNREAD_DOT, p.accent)))
+            });
         div()
             .relative()
             .w_full()
@@ -242,45 +235,32 @@ impl Queue {
             .into_any_element()
     }
 
-    /// The right end of a row: its age, and what happened or the unread dot.
-    fn status(&self, row: &QueueRow, row_ix: usize, cx: &Context<Self>) -> Div {
+    /// The title, and at the right the age. An unread title stands out from a
+    /// read one.
+    fn title_line(&self, row: &QueueRow, row_ix: usize, cx: &App) -> Div {
         let p = cx.palette();
         let drafts = row.issue_id.filter(|_| row.is_pr).is_some_and(|id| self.store.read(cx).drafts().read(cx).count(id) > 0);
-        let reason = row.reason.map(|reason| {
-            let color = match reason {
-                RowReason::ChecksFailed | RowReason::ChangesRequested => p.closed.fg,
-                RowReason::Approved => p.open.fg,
-                RowReason::NewComments(_) | RowReason::NewCommits => p.accent,
-            };
-            div().id(("queue-reason", row_ix)).test_support().text_color(color).child(reason.label())
-        });
-        v_flex()
-            .flex_none()
-            .gap(px(6.))
-            .items_end()
-            .text_small()
-            .text_color(p.text_muted)
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .when(drafts, |d| {
-                        d.child(
-                            pill("drafts")
-                                .id(("queue-drafts", row_ix))
-                                .test_support()
-                                .border_1()
-                                .border_dashed()
-                                .border_color(p.pending.fg)
-                                .text_color(p.pending.fg),
-                        )
-                    })
-                    .child(crate::text::ago(fl_sync::now() - row.updated_at)),
-            )
-            .map(|d| match reason {
-                Some(reason) => d.child(reason),
-                None => d.child(dot(DOT, if row.unread { p.accent } else { p.accent.opacity(0.) })),
+        let title = div().flex_1().min_w_0().truncate().text_body().child(row.title.clone());
+        h_flex()
+            .gap(px(10.))
+            .items_center()
+            .child(if row.unread {
+                title.font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong)
+            } else {
+                title.text_color(p.text_read)
             })
+            .when(drafts, |d| {
+                d.child(
+                    pill("drafts")
+                        .id(("queue-drafts", row_ix))
+                        .test_support()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(p.pending.fg)
+                        .text_color(p.pending.fg),
+                )
+            })
+            .child(div().flex_none().text_small().text_color(p.text_muted).child(crate::text::ago(fl_sync::now() - row.updated_at)))
     }
 
     fn filter_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -294,7 +274,7 @@ impl Queue {
         };
         let repos = self.repos.clone();
         let queue = cx.weak_entity();
-        let button = Button::new("queue-repo-filter").outline().small().dropdown_caret(true);
+        let button = Button::new("queue-repo-filter").ghost().small().dropdown_caret(true);
         let button = match self.query.repo_id {
             None => button.label(label),
             // The name without its owner, as in the sidebar, and not wider
@@ -313,176 +293,155 @@ impl Queue {
         button.dropdown_menu(repo_filter_menu(repos, queue))
     }
 
-    /// Inbox: the header's "..." menu.
+    /// The header's "..." menu: what the whole list can do, and its saved views.
     fn more_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let queue = cx.weak_entity();
+        let inbox = self.query.kind == QueueKind::Inbox;
+        let grouped = !self.query.flat;
+        let views: Vec<String> = self.kind_views().map(|v| v.query.clone()).collect();
         Button::new("queue-more").ghost().small().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
-            let queue = queue.clone();
-            menu.item(PopupMenuItem::new("Mark done: merged and closed").on_click(move |_, _, cx| {
-                let _ = queue.update(cx, |q, cx| q.done_all(None, true, cx));
-            }))
+            let mut menu = menu
+                .when(inbox, |m| {
+                    m.item(queue_item(&queue, "Mark done: merged and closed", |q, _, cx| q.done_all(None, true, cx))).separator()
+                })
+                .item(queue_item(&queue, "Grouped", |q, window, cx| q.toggle_grouped(&ToggleGrouped, window, cx)).checked(grouped))
+                .separator();
+            if !views.is_empty() {
+                menu = menu.label("Views");
+            }
+            for query in &views {
+                let text = query.clone();
+                menu = menu.item(queue_item(&queue, query.clone(), move |q, window, cx| q.set_filter_text(&text, window, cx)));
+            }
+            menu.item(queue_item(&queue, "Clear filter", |q, window, cx| q.set_filter_text("", window, cx)))
         })
     }
 
-    /// A field, not text: its own fill and border set it apart from the ghost
-    /// buttons beside it.
-    fn filter_field(&self, p: &Palette) -> impl IntoElement + use<> {
-        h_flex()
-            .id("queue-filter")
-            .test_support()
-            .flex_1()
-            .min_w(scaled(160.))
-            .h(scaled(24.))
-            .px(px(8.))
-            .gap(px(6.))
-            .items_center()
-            .rounded(RADIUS)
-            .bg(p.control)
-            .border_1()
-            .border_color(p.border_strong)
-            .child(div().text_color(p.text_faint).child("/"))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).bordered(false)))
-    }
-
-    /// The `/` row under the header, and the result line when a filter is set.
+    /// The filter field under the header, and the result line when a filter is
+    /// set.
     fn query_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let p = *cx.palette();
+        let unread = has_term(&self.filter, UNREAD);
+        let field = search_field(&self.input, p.bg, &p)
+            .key_context("QueryBar")
+            .on_action(cx.listener(Self::escape_filter))
+            .id("queue-filter")
+            .test_support()
+            .child(div().flex_none().text_color(p.text_faint).child("/"))
+            .child(
+                Button::new("queue-unread")
+                    .ghost()
+                    .xsmall()
+                    .label("Unread")
+                    .selected(unread)
+                    .text_color(if unread { p.text_strong } else { p.text_muted })
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_unread(window, cx))),
+            );
+        v_flex()
+            .flex_none()
+            .px(px(ROW_INSET))
+            .pt(px(6.))
+            .pb(px(4.))
+            .child(field)
+            .when(!self.filter.is_empty(), |d| d.child(self.result_line(cx)))
+    }
+
+    /// How many rows match and how fast, and Save view for a new filter.
+    fn result_line(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let text = self.filter.trim();
         let saved = self.kind_views().any(|v| v.query == text);
-        let views: Vec<String> = self.kind_views().map(|v| v.query.clone()).collect();
-        let queue = cx.weak_entity();
-        let unread = has_term(&self.filter, UNREAD);
         let total: u32 = self.counts.iter().map(|(_, n)| n).sum();
         let result = match (self.counts_ready, self.rows.first_page_ms) {
             (true, Some(ms)) => format!("{total} results \u{b7} {ms:.0} ms"),
             (false, Some(ms)) => format!("{ms:.0} ms"),
             _ => "Searching".to_owned(),
         };
-        v_flex()
-            .flex_none()
-            .border_b_1()
-            .border_color(p.border)
-            .text_secondary()
-            .child(
-                h_flex()
-                    .key_context("QueryBar")
-                    .on_action(cx.listener(Self::escape_filter))
-                    // The buttons move to a second line when the field would
-                    // get less than its minimum width beside them.
-                    .flex_wrap()
-                    .min_h(scaled(30.))
-                    .px(px(12.))
-                    .pb(px(3.))
-                    .gap_x(px(6.))
-                    .gap_y(px(3.))
-                    .items_center()
-                    .child(self.filter_field(&p))
-                    .child(h_flex().flex_none().gap(px(6.)).items_center().child(
-                        Button::new("queue-grouped")
-                            .ghost()
-                            .small()
-                            .label("Grouped")
-                            .selected(!self.query.flat)
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_grouped(&ToggleGrouped, window, cx))),
-                    )
-                    .child(
-                        Button::new("queue-unread")
-                            .ghost()
-                            .small()
-                            .label("Unread")
-                            .selected(unread)
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_unread(window, cx))),
-                    )
-                    .child(Button::new("queue-views").ghost().small().label("Views").dropdown_caret(true).dropdown_menu(
-                        move |mut menu, _, _| {
-                            for query in &views {
-                                let (queue, text) = (queue.clone(), query.clone());
-                                menu = menu.item(PopupMenuItem::new(query.clone()).on_click(move |_, window, cx| {
-                                    let _ = queue.update(cx, |q, cx| q.set_filter_text(&text, window, cx));
-                                }));
-                            }
-                            if !views.is_empty() {
-                                menu = menu.separator();
-                            }
-                            let queue = queue.clone();
-                            menu.item(PopupMenuItem::new("Clear filter").on_click(move |_, window, cx| {
-                                let _ = queue.update(cx, |q, cx| q.set_filter_text("", window, cx));
-                            }))
-                        },
-                    ))),
-            )
-            .when(!self.filter.is_empty(), |d| {
+        h_flex()
+            .h(scaled(26.))
+            .pl(px(ROW_PADDING))
+            .pr(px(4.))
+            .items_center()
+            .text_small()
+            .text_color(cx.palette().text_muted)
+            .child(div().id("queue-result-count").flex_1().child(result))
+            .when(!text.is_empty() && !saved, |d| {
                 d.child(
-                    h_flex()
-                        .h(scaled(26.))
-                        .px(px(12.))
-                        .gap(px(8.))
-                        .items_center()
-                        .text_small()
-                        .text_color(p.text_muted)
-                        .child(div().id("queue-result-count").child(result))
-                        .child(div().flex_1())
-                        .when(!text.is_empty() && !saved, |d| {
-                            d.child(
-                                Button::new("queue-save-view")
-                                    .ghost()
-                                    .small()
-                                    .label("Save view")
-                                    .on_click(cx.listener(|this, _, window, cx| this.save_view(&SaveView, window, cx))),
-                            )
-                        }),
+                    Button::new("queue-save-view")
+                        .ghost()
+                        .xsmall()
+                        .label("Save view")
+                        .on_click(cx.listener(|this, _, window, cx| this.save_view(&SaveView, window, cx))),
                 )
             })
     }
 }
 
-/// An unread title stands out from a read one.
-fn title_line(row: &QueueRow, p: &Palette) -> Div {
-    div()
-        .truncate()
-        .text_body()
-        .map(|d| {
-            if row.unread {
-                d.font_weight(FontWeight::MEDIUM).text_color(p.text_strong)
-            } else {
-                d.text_color(p.text_read)
-            }
-        })
-        .child(row.title.clone())
+/// A menu item that runs on the queue.
+fn queue_item(
+    queue: &WeakEntity<Queue>,
+    label: impl Into<SharedString>,
+    run: impl Fn(&mut Queue, &mut Window, &mut Context<Queue>) + 'static,
+) -> PopupMenuItem {
+    let queue = queue.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = queue.update(cx, |q, cx| run(q, window, cx));
+    })
 }
 
-/// Repository, number, author and check state.
+/// Repository, number and author. The repository shows without its owner, as
+/// in the sidebar; its tooltip has both.
 fn facts_line(row: &QueueRow, row_ix: usize, cx: &App) -> Div {
     let p = cx.palette();
-    let mono = cx.theme().mono_font_family.clone();
-    let check = row.checks.map(|state| match state {
-        CheckState::Success => (IconName::Check, p.open.fg),
-        CheckState::Failure => (IconName::X, p.closed.fg),
-        CheckState::Pending => (IconName::Clock, p.pending.fg),
-    });
     h_flex()
+        .flex_1()
+        .min_w_0()
         .gap(px(6.))
         .items_center()
         .text_small()
         .text_color(p.text_muted)
         .overflow_hidden()
         .when(!row.repo.is_empty(), |d| {
-            d.child(crate::repo_color::dot(&row.repo, cx))
-                .child(div().min_w_0().truncate().font_family(mono.clone()).text_label().child(row.repo.clone()))
-        })
-        .when_some(row.number, |d, number| {
-            d.child(
+            let full: SharedString = row.repo.clone().into();
+            let name = row.repo.rsplit('/').next().unwrap_or(&row.repo).to_owned();
+            d.child(crate::repo_color::dot(&row.repo, cx)).child(
                 div()
-                    .id(("queue-number", row_ix))
-                    .test_support()
-                    .flex_none()
-                    .font_family(mono)
-                    .text_label()
-                    .child(format!("#{number}")),
+                    .id(("queue-repo", row_ix))
+                    .min_w_0()
+                    .truncate()
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .child(name),
             )
         })
+        .when_some(row.number, |d, number| {
+            d.child(div().id(("queue-number", row_ix)).test_support().flex_none().child(format!("#{number}")))
+        })
         .children(row.author.as_ref().map(|login| author(login, row.bot, row_ix, p)))
-        .when_some(check, |d, (icon, color)| d.child(Icon::new(icon).with_size(px(12.)).flex_none().text_color(color)))
+}
+
+/// The right end of the facts: the state of the checks, and what happened.
+fn status(row: &QueueRow, row_ix: usize, p: &Palette) -> Div {
+    let reason = row.reason.map(|reason| {
+        let color = match reason {
+            RowReason::ChecksFailed | RowReason::ChangesRequested => p.closed.fg,
+            RowReason::Approved => p.open.fg,
+            RowReason::NewComments(_) | RowReason::NewCommits => p.accent_text,
+        };
+        div().id(("queue-reason", row_ix)).test_support().text_color(color).child(reason.label())
+    });
+    // "Checks failed" says it already.
+    let check = row.checks.filter(|_| row.reason != Some(RowReason::ChecksFailed)).map(|state| match state {
+        CheckState::Success => (IconName::Check, p.open.fg),
+        CheckState::Failure => (IconName::X, p.closed.fg),
+        CheckState::Pending => (IconName::Clock, p.pending.fg),
+    });
+    h_flex()
+        .flex_none()
+        .gap(px(6.))
+        .items_center()
+        .text_small()
+        .font_weight(FontWeight::MEDIUM)
+        .children(check.map(|(icon, color)| Icon::new(icon).with_size(px(14.)).flex_none().text_color(color)))
+        .children(reason)
 }
 
 /// The author gives way before the repo name does: when it does not fit
@@ -496,7 +455,6 @@ fn author(login: &str, bot: bool, row_ix: usize, p: &Palette) -> Div {
         .gap(px(6.))
         .items_center()
         .child("\u{b7}")
-        .child(fl_ui::avatar(login, 14., p.avatar(login)))
         .child(div().truncate().child(login.to_owned()))
         .when(bot, |d| {
             d.child(pill("bot").border_1().border_color(p.border_strong))

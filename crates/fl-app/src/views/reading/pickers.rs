@@ -6,7 +6,7 @@
 
 use fl_db::queries::issue;
 use fl_types::{Action, EditOptions};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use super::{Detail, ReadingPane};
 use crate::motion::hover_bg;
-use crate::parts::{DOT_LARGE, dot};
+use crate::parts::{DOT_LARGE, dot, search_field};
 use crate::theme::ActivePalette as _;
 use crate::theme::{RADIUS, TextScale as _, scaled};
 
@@ -211,7 +211,7 @@ impl ReadingPane {
                             PickerKind::Labels => "Labels",
                             PickerKind::Assignees => "Assignees",
                         }))
-                        .child(div().flex_1().child(Input::new(&picker.search).small()))
+                        .child(search_field(&picker.search, theme.surface, &theme).flex_1().min_w_0())
                         .child(div().text_small().text_color(theme.text_muted).child("Esc to close")),
                 )
                 .child(list)

@@ -794,7 +794,7 @@ impl Render for Appearance {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(div().text_pane_title().font_weight(FontWeight::SEMIBOLD).text_color(ui.text_strong).child("Appearance"))
+                    .child(div().text_dialog_title().font_weight(FontWeight::SEMIBOLD).text_color(ui.text_strong).child("Appearance"))
                     .child(div().text_color(ui.text_muted).child(match tab {
                         Tab::Colours => "One choice for dark mode and one for light. System follows Windows.",
                         Tab::Fonts => "The code font is for diffs, code in comments, commit SHAs and branch names.",

@@ -6,9 +6,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use fl_types::{Scope, SearchHit};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, StyledText, Styled as _, Subscription, WeakEntity, Window,
@@ -23,10 +23,11 @@ use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::github::github_url;
 use crate::icons::{ListIcons, Mark};
+use crate::parts::search_field;
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
 use crate::workspace::SetViewRef;
-use crate::theme::{SEARCH_ROW, TextScale as _, scaled};
+use crate::theme::{ROW_HEIGHT, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
 
 const PAGE: u32 = 50;
 const HIT_START: char = '\u{E000}';
@@ -155,7 +156,7 @@ impl SearchView {
         let shift = prefix.len();
         let highlights = hits.into_iter().map(|h| (h.start + shift..h.end + shift, strong)).collect::<Vec<_>>();
         let text = format!("{prefix}{text}");
-        rows::row_shell("search-row", ix, SEARCH_ROW, self, cx)
+        rows::row_shell("search-row", ix, ROW_HEIGHT, self, cx)
             .child(mark.icon(ListIcons::get(cx)).with_size(px(16.)).flex_none().text_color(mark.color(&theme).fg))
             .child(
                 v_flex()
@@ -230,22 +231,16 @@ impl Render for SearchView {
             bench::ready("search", window, cx);
         }
         let theme = *cx.palette();
-        let bar = h_flex()
-            .key_context("SearchBar")
-            .on_action(cx.listener(Self::leave_bar))
-            .flex_none()
-            .h(scaled(40.))
-            .px(px(12.))
-            .gap(px(8.))
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(Icon::new(gpui_kit::assets::IconName::Search).with_size(px(14.)).text_color(theme.text_muted))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).bordered(false)));
+        let bar = div().flex_none().px(px(ROW_INSET)).pt(px(6.)).pb(px(4.)).child(
+            search_field(&self.input, theme.bg, &theme)
+                .key_context("SearchBar")
+                .on_action(cx.listener(Self::leave_bar)),
+        );
         let body = if self.q.is_empty() {
             v_flex()
                 .flex_1()
-                .p(px(16.))
+                .px(px(ROW_INSET + ROW_PADDING))
+                .py(px(12.))
                 .gap(px(6.))
                 .text_body()
                 .child(div().text_color(theme.text_muted).child("Type a query and press Enter. Operators:"))
@@ -260,12 +255,10 @@ impl Render for SearchView {
             let status = h_flex()
                 .flex_none()
                 .h(scaled(26.))
-                .px(px(12.))
+                .px(px(ROW_INSET + ROW_PADDING))
                 .items_center()
                 .text_small()
                 .text_color(theme.text_muted)
-                .border_b_1()
-                .border_color(theme.border)
                 .child(div().id("search-status").child(self.status()));
             let list = if self.rows.items.is_empty() { div().flex_1().into_any_element() } else { rows::list("search-list", cx, self, Self::row) };
             v_flex().flex_1().min_h_0().child(status).child(list).into_any_element()

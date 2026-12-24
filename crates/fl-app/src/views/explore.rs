@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 
@@ -122,8 +122,7 @@ impl Render for ExploreView {
             bench::ready("explore", window, cx);
         }
         let theme = *cx.palette();
-        let header = rows::header(cx)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Explore"))
+        let header = rows::header("Explore", None, cx)
             .child(div().text_small().text_color(theme.text_muted).child("Recent stars from people you follow"));
         let body = if self.rows.items.is_empty() {
             super::empty_state(

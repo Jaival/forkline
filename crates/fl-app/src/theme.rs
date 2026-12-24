@@ -27,15 +27,20 @@ pub const RAIL_WIDTH: f32 = 56.;
 pub const RAIL_BUTTON: f32 = 36.;
 /// At the default font size; the sidebar grows with the text ([`scaled`]).
 pub const SIDEBAR_WIDTH: f32 = 212.;
-pub const PANE_HEADER: f32 = 48.;
-pub const GROUP_HEADER: f32 = 30.;
-pub const ROW_HEIGHT: f32 = 54.;
+/// The title line above a list.
+pub const PANE_HEADER: f32 = 42.;
+/// The search or filter field of a list.
+pub const FIELD_HEIGHT: f32 = 31.;
+/// A group's heading, with the gap above it.
+pub const GROUP_HEADER: f32 = 36.;
+pub const GROUP_GAP: f32 = 7.;
+/// A list row with two lines of text.
+pub const ROW_HEIGHT: f32 = 52.;
+/// A list row with three.
+pub const EXPLORE_ROW: f32 = 68.;
 /// A row's gap to the edges of its list, and the padding inside it.
 pub const ROW_INSET: f32 = 8.;
 pub const ROW_PADDING: f32 = 12.;
-pub const SEARCH_ROW: f32 = 52.;
-pub const REPO_ROW: f32 = 48.;
-pub const EXPLORE_ROW: f32 = 62.;
 pub const TITLE_BAR_HEIGHT: f32 = 44.;
 /// The frame that shows right of and below the sheet.
 pub const SHEET_MARGIN: f32 = 8.;
