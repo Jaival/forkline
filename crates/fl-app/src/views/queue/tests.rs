@@ -82,11 +82,7 @@ fn the_inbox_fits_its_list_at_every_width_and_text_size() {
                         let row = window.find(("queue-row", 0usize)).bounds();
                         // The row's inset is 8 px on each side.
                         let (left, right) = (row.left() - px(8.), row.right() + px(8.));
-                        let mut ids = vec!["queue-repo-filter", "queue-filter", "queue-grouped", "queue-unread", "queue-views"];
-                        if view == ViewRef::Inbox {
-                            ids.push("queue-more");
-                        }
-                        for id in ids {
+                        for id in ["queue-repo-filter", "queue-more", "queue-filter", "queue-unread"] {
                             let b = window.find(id).bounds();
                             assert!(b.left() >= left && b.right() <= right, "{who}: {id} {b:?} is outside {left:?}..{right:?}");
                         }
@@ -105,7 +101,7 @@ fn the_inbox_fits_its_list_at_every_width_and_text_size() {
     });
 }
 
-/// An author shows whole or not at all, never as a sliver of the avatar.
+/// An author shows whole or not at all, never as a sliver of it.
 #[test]
 fn an_author_shows_whole_or_not_at_all() {
     crate::test_support::with_real_text("an_author_shows_whole_or_not_at_all", |cx| {
@@ -123,8 +119,8 @@ fn an_author_shows_whole_or_not_at_all() {
                 }
                 cx.update_window(handle, |_, window, _| {
                     let author = &window.find_all(("queue-author", 0usize))[0];
-                    // The dot, the avatar and "somebody-long-2" take more than 100 px.
-                    assert!(author.bounds().size.width > px(100.), "{name} at {width} px: {:?}", author.bounds());
+                    // The dot and "somebody-long-2" take more than 80 px.
+                    assert!(author.bounds().size.width > px(80.), "{name} at {width} px: {:?}", author.bounds());
                     let number = window.find_all(("queue-number", 0usize))[0].bounds();
                     let same_line = author.bounds().center().y < number.bottom();
                     assert_eq!(author.visible(), same_line, "{name} at {width} px");
@@ -674,7 +670,7 @@ fn the_unread_button_keeps_unread_notifications(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn g_and_the_grouped_button_switch_to_one_list(cx: &mut TestAppContext) {
+fn g_and_the_grouped_item_switch_to_one_list(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path(), SEED);
     let queue = queue_of(cx, handle, &ws);
@@ -692,8 +688,10 @@ fn g_and_the_grouped_button_switch_to_one_list(cx: &mut TestAppContext) {
         assert_eq!(queue.read(cx).headers(), 0);
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click("queue-grouped", cx);
+        window.click("queue-more", cx);
         window.render_frame(cx);
+        // After "Mark done" and a separator.
+        window.within("popup-menu").click(2usize, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -779,4 +777,120 @@ fn home_offers_merge_all_green_for_green_bot_prs(cx: &mut TestAppContext) {
     assert_eq!(cx.read(|cx| dialog.read(cx).rows().len()), 2);
     // Nothing is sent before Confirm.
     assert_eq!(crate::test_support::query_i64(cx, "SELECT count(*) FROM action_queue"), 0);
+}
+
+/// A new filter or another repository shows its first rows, not the place
+/// the old rows were scrolled to.
+#[gpui_kit::test]
+fn a_new_filter_or_repo_scrolls_to_the_top(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let sql = "
+        INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 90)
+        INSERT INTO issues(id,node_id,repo_id,number,is_pr,state,title,created_at,updated_at)
+          SELECT i,'I',1,i,1,'open','pr',0,i FROM n;";
+    let (handle, ws) = start(cx, dir.path(), sql);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open(ViewRef::Pulls { repo_id: None }, window, cx));
+    })
+    .unwrap();
+    let queue = queue_of(cx, handle, &ws);
+    let draw = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.read(|cx| queue.read(cx).scroll.base_handle().offset().y)
+    };
+    let scroll_down = |cx: &mut TestAppContext| {
+        queue.update(cx, |q, cx| {
+            q.scroll.scroll_to_item(60, ScrollStrategy::Top);
+            cx.notify();
+        });
+        assert!(draw(cx) < px(0.), "scrolled down");
+    };
+    draw(cx);
+    scroll_down(cx);
+    cx.update_window(handle, |_, window, cx| queue.update(cx, |q, cx| q.set_filter_text("is:open", window, cx))).unwrap();
+    assert_eq!(draw(cx), px(0.), "a new filter");
+    scroll_down(cx);
+    queue.update(cx, |q, cx| q.set_repo(Some(1), cx));
+    assert_eq!(draw(cx), px(0.), "another repository");
+}
+
+/// A repository pinned while the list is open joins its repo filter.
+#[gpui_kit::test]
+fn a_repo_pinned_later_is_in_the_filter_menu(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), &format!("{SEED} UPDATE repos SET pinned = 0 WHERE id = 2;"));
+    let queue = queue_of(cx, handle, &ws);
+    let names = |cx: &mut TestAppContext| {
+        cx.read(|cx| queue.read(cx).repos.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(names(cx), ["o/a"]);
+    crate::test_support::write(cx, "UPDATE repos SET pinned = 1 WHERE id = 2;", Scope::REPOS);
+    assert_eq!(names(cx), ["o/a", "o/b"]);
+}
+
+#[gpui_kit::test]
+fn a_failed_save_view_shows_a_notice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), SEED);
+    index(cx);
+    let trigger = "CREATE TRIGGER t BEFORE INSERT ON saved_views BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    crate::test_support::write(cx, trigger, Scope::VIEWS);
+    press_now(cx, handle, "/");
+    type_text(cx, handle, "issue");
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(SaveView), cx)).unwrap();
+    cx.run_until_parked();
+    assert!(notice(cx, &ws).contains("disk full"));
+}
+
+/// The text of the notice on show.
+fn notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+    cx.read(|cx| ws.read(cx).sync_watch().read(cx).notice().map(|n| n.to_string()).unwrap_or_default())
+}
+
+#[gpui_kit::test]
+fn a_failed_done_all_shows_a_notice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), SEED);
+    let queue = queue_of(cx, handle, &ws);
+    drop_table(cx, "notifications");
+    queue.update(cx, |q, cx| q.done_all(None, false, cx));
+    cx.run_until_parked();
+    let text = notice(cx, &ws);
+    assert!(text.starts_with("Cannot mark as done: "), "{text}");
+}
+
+/// A next page that cannot be read says so once; the list does not ask for it
+/// again on every frame.
+#[gpui_kit::test]
+fn a_failed_next_page_shows_a_notice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let sql = "
+        INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 150)
+        INSERT INTO issues(id,node_id,repo_id,number,is_pr,state,title,created_at,updated_at)
+          SELECT i,'I',1,i,1,'open','pr',0,i FROM n;";
+    let (handle, ws) = start(cx, dir.path(), sql);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open(ViewRef::Pulls { repo_id: None }, window, cx));
+    })
+    .unwrap();
+    let queue = queue_of(cx, handle, &ws);
+    drop_table(cx, "issues");
+    queue.update(cx, |q, cx| q.rows.load_more(cx));
+    cx.run_until_parked();
+    let text = notice(cx, &ws);
+    assert!(text.starts_with("Cannot load more rows: "), "{text}");
+    queue.update(cx, |q, cx| {
+        assert_eq!(q.rows.items.len(), 100, "the loaded rows stay");
+        q.rows.load_more(cx);
+        assert!(!q.rows.is_loading(), "no second try before a reload");
+    });
+}
+
+/// Make the reads of `table` fail, without telling the views.
+fn drop_table(cx: &mut TestAppContext, table: &str) {
+    let db = cx.read(|cx| crate::accounts::Accounts::active(cx).read(cx).db().clone());
+    db.write(|c| c.execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table};"))).unwrap();
 }

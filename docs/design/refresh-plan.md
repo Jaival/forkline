@@ -323,6 +323,27 @@ is really padding plus half the mark: compute it. B1, B2, B3 (Save view), B5.
 **Verify:** queue tests; 10,000-row list still scrolls at the display rate
 (one bench run at the end of the step).
 
+**As built (2026-12-24):**
+
+- The sizes above are at 110 %; in the code they are 52 (row), 21 (title) and
+  29 (group heading, plus a 7 px gap above it). A dialog title keeps the old
+  17 px as a style of its own.
+- "Mark done: merged and closed", "Grouped", the saved views and "Clear
+  filter" are in one "..." menu in the list header, for every list.
+- A row shows the repository without its owner, as the sidebar does; the
+  tooltip has both. The author has no avatar.
+- "Checks failed" replaces the check icon; other reasons stand beside it.
+- The app has no selection bar, so only the undo strip floats.
+- Repositories and Explore show no count: they never read a total.
+- Search has its field in place of a title.
+- After a failed next page, a list asks for no more rows until it reloads.
+- Bench against `refresh-frame`, 5 alternated rounds, medians (base, new):
+  `launch_ms` 315, 303; `app_startup_ms` 48, 49; `diff_scroll_fps` 240, 240;
+  `inbox_conversation_scroll_fps` 240, 240; `search_p95_ms` 11.8, 14.4 (budget
+  30). The new build missed budgets in one round, the base in three; in the
+  new build's round and two of the base's, the window was not in front. The
+  bench has no value for scrolling the list by itself.
+
 ### 4. Pull request and issue: Thread
 
 Files: `views/reading.rs`, `reading/{header,action_bar,tabs,conversation}.rs`.

@@ -28,7 +28,7 @@ use crate::motion::hover_bg;
 use crate::icons::{self, ListIcons, Mark};
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
-use crate::parts::Floating as _;
+use crate::parts::{DOT, Floating as _, dot};
 use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, RADIUS_LG, RADIUS_SM, THEMES, TextScale as _, contrast};
 
 #[cfg(test)]
@@ -406,7 +406,7 @@ fn sample(fonts: &Fonts, p: &Palette) -> impl IntoElement {
         .items_center()
         .rounded(RADIUS)
         .bg(p.selected)
-        .child(div().size(px(7.)).flex_none().rounded_full().bg(p.accent))
+        .child(dot(DOT, p.accent))
         .child(
             v_flex()
                 .min_w_0()
@@ -794,7 +794,7 @@ impl Render for Appearance {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(div().text_pane_title().font_weight(FontWeight::SEMIBOLD).text_color(ui.text_strong).child("Appearance"))
+                    .child(div().text_dialog_title().font_weight(FontWeight::SEMIBOLD).text_color(ui.text_strong).child("Appearance"))
                     .child(div().text_color(ui.text_muted).child(match tab {
                         Tab::Colours => "One choice for dark mode and one for light. System follows Windows.",
                         Tab::Fonts => "The code font is for diffs, code in comments, commit SHAs and branch names.",

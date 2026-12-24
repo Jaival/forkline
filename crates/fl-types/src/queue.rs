@@ -192,12 +192,12 @@ impl RowReason {
 
     pub fn label(self) -> String {
         match self {
-            Self::ChecksFailed => "checks failed".into(),
-            Self::ChangesRequested => "changes requested".into(),
-            Self::Approved => "approved".into(),
+            Self::ChecksFailed => "Checks failed".into(),
+            Self::ChangesRequested => "Changes requested".into(),
+            Self::Approved => "Approved".into(),
             Self::NewComments(1) => "1 new comment".into(),
             Self::NewComments(n) => format!("{n} new comments"),
-            Self::NewCommits => "new commits".into(),
+            Self::NewCommits => "New commits".into(),
         }
     }
 }

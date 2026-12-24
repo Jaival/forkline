@@ -5,14 +5,15 @@
 use fl_db::queries::repo;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{App, AppContext as _, Div, Entity, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{App, AppContext as _, Div, Entity, ParentElement as _, Styled as _, px};
 
+use crate::parts::{self, DOT, DOT_LARGE};
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, REPO_HUES, RepoColors, repo_color};
 
-/// The 8 px dot of the repository `owner/name`.
+/// The dot of the repository `owner/name`.
 pub fn dot(full_name: &str, cx: &App) -> Div {
-    div().size(px(8.)).flex_none().rounded_full().bg(repo_color(full_name, cx))
+    parts::dot(DOT, repo_color(full_name, cx))
 }
 
 /// Pick colour `index` (`None`: back to the one from the name) for a repo:
@@ -51,7 +52,7 @@ pub fn menu_items(mut menu: PopupMenu, store: &Entity<Store>, repo_id: i64, full
                 h_flex()
                     .gap(px(8.))
                     .items_center()
-                    .child(div().size(px(10.)).rounded_full().bg(c))
+                    .child(parts::dot(DOT_LARGE, c))
                     .child(label)
             })
             .checked(picked == Some(i))

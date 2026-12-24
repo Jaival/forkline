@@ -46,6 +46,7 @@ use crate::motion::hover_bg;
 use crate::views::{Load, empty_state};
 use crate::theme::ActivePalette as _;
 use crate::bench;
+use crate::parts::{DOT, dot};
 use crate::store::{self, Store};
 use crate::theme::{RADIUS, RADIUS_SHEET, TextScale as _, scaled};
 
@@ -709,7 +710,7 @@ impl FilesTab {
                 .gap(px(6.))
                 .items_center()
                 .text_small()
-                .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
+                .child(dot(DOT, color))
                 .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
         });
         v_flex()

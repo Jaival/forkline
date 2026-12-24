@@ -7,6 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::motion::hover_bg;
+use crate::parts::{DOT, dot};
 use crate::theme::{ActivePalette as _, RADIUS, TextScale as _, scaled};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
@@ -109,7 +110,7 @@ pub(super) fn checks_strip(
         )
         .children(detail.map(|d| div().min_w_0().truncate().text_small().text_color(p.text_muted).child(d)))
         .when(new_checks, |d| {
-            d.child(div().id("new-Checks").test_support().size(px(6.)).flex_none().rounded_full().bg(p.accent))
+            d.child(dot(DOT, p.accent).id("new-Checks").test_support())
         })
         .child(div().flex_1())
         .child(div().flex_none().text_small().text_color(p.text_faint).child(if expanded { "Hide" } else { "Show" }))
@@ -204,7 +205,7 @@ pub(super) fn commits_strip(
         })
         .when(latest.is_none(), |d| d.child(div().flex_1()))
         .when(new_commits, |d| {
-            d.child(div().id("new-Commits").test_support().size(px(6.)).flex_none().rounded_full().bg(p.accent))
+            d.child(dot(DOT, p.accent).id("new-Commits").test_support())
         })
         .child(div().flex_none().text_small().text_color(p.text_faint).child(if expanded { "Hide" } else { "Show" }))
         .on_click(move |_, window, cx| on_toggle(window, cx));

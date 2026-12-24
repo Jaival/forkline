@@ -9,13 +9,16 @@ pub const TEXT_BODY: Pixels = px(13.5);
 pub const TEXT_SECONDARY: Pixels = px(12.5);
 pub const TEXT_SMALL: Pixels = px(12.);
 pub const TEXT_LABEL: Pixels = px(11.5);
-pub const TEXT_PANE_TITLE: Pixels = px(17.);
+/// The title of a list or a settings page.
+pub const TEXT_PANE_TITLE: Pixels = px(21.);
+pub const TEXT_DIALOG_TITLE: Pixels = px(17.);
 pub const TEXT_READING_TITLE: Pixels = px(21.);
 pub const LINE_BODY: Pixels = px(20.);
 pub const LINE_SECONDARY: Pixels = px(18.);
 pub const LINE_SMALL: Pixels = px(16.);
 pub const LINE_LABEL: Pixels = px(16.);
-pub const LINE_PANE_TITLE: Pixels = px(24.);
+pub const LINE_PANE_TITLE: Pixels = px(28.);
+pub const LINE_DIALOG_TITLE: Pixels = px(24.);
 pub const LINE_READING_TITLE: Pixels = px(28.);
 /// Code in the diff: the kit's row height is 1.6 x the code font size.
 pub const TEXT_CODE: Pixels = px(12.5);
@@ -23,12 +26,13 @@ pub const LINE_CODE: Pixels = px(20.);
 
 /// Every (size, line height) pair; an app's font tests can check that its
 /// fonts' letters fit inside these line boxes.
-pub const TEXT_STYLES: [(Pixels, Pixels); 7] = [
+pub const TEXT_STYLES: [(Pixels, Pixels); 8] = [
     (TEXT_BODY, LINE_BODY),
     (TEXT_SECONDARY, LINE_SECONDARY),
     (TEXT_SMALL, LINE_SMALL),
     (TEXT_LABEL, LINE_LABEL),
     (TEXT_PANE_TITLE, LINE_PANE_TITLE),
+    (TEXT_DIALOG_TITLE, LINE_DIALOG_TITLE),
     (TEXT_READING_TITLE, LINE_READING_TITLE),
     (TEXT_CODE, LINE_CODE),
 ];
@@ -59,6 +63,9 @@ pub trait TextScale: Styled + Sized {
     fn text_pane_title(self) -> Self {
         self.text_size(scaled(TEXT_PANE_TITLE.into())).line_height(scaled(LINE_PANE_TITLE.into()))
     }
+    fn text_dialog_title(self) -> Self {
+        self.text_size(scaled(TEXT_DIALOG_TITLE.into())).line_height(scaled(LINE_DIALOG_TITLE.into()))
+    }
     fn text_reading_title(self) -> Self {
         self.text_size(scaled(TEXT_READING_TITLE.into())).line_height(scaled(LINE_READING_TITLE.into()))
     }
@@ -73,7 +80,7 @@ pub const RADIUS_SM: Pixels = px(4.);
 pub const RADIUS: Pixels = px(6.);
 /// Rows and icon buttons on the frame.
 pub const RADIUS_MD: Pixels = px(8.);
-/// Dialogs.
+/// Dialogs, floating boxes and list rows.
 pub const RADIUS_LG: Pixels = px(10.);
 /// The sheet on the frame.
 pub const RADIUS_SHEET: Pixels = px(14.);

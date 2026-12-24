@@ -12,17 +12,18 @@ use fl_types::{
 };
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollStrategy, SharedString, Size,
-    Subscription, Task, Window, actions, px, size,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollStrategy, SharedString, Size,
+    Subscription, Task, WeakEntity, Window, actions, px, size,
 };
 use rusqlite::Connection;
 
-use super::rows::{Fetch, HasRows, Rows};
+use super::rows::{self, Fetch, HasRows, RowActions, Rows};
 use crate::store::{self, Store};
 use crate::theme::{GROUP_HEADER, ROW_HEIGHT};
 use crate::view_ref::ViewRef;
-use crate::workspace::{OpenView, SaveLayout, SetViewRef};
+use crate::workspace::{SaveLayout, SetViewRef};
 
 mod render;
 pub use render::repo_filter_menu;
@@ -94,6 +95,12 @@ fn totals(conn: &Connection, query: &QueueQuery, filter: &str) -> rusqlite::Resu
     Ok(Totals { counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned, green })
 }
 
+/// `(owner/name, id)` of the pinned repositories.
+fn pinned_repos(db: &fl_db::Db) -> Rc<Vec<(String, i64)>> {
+    let pinned = db.read(repo::pinned).unwrap_or_default();
+    Rc::new(pinned.into_iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect())
+}
+
 /// The rows of `query` under the `/` filter text.
 fn fetch(query: QueueQuery, filter: String) -> Fetch<QueueRow> {
     Arc::new(move |c, req| {
@@ -139,7 +146,7 @@ pub struct Queue {
     /// unless Undo drops the task first.
     pending_done: Vec<String>,
     _done_timer: Option<Task<()>>,
-    _store: [Subscription; 2],
+    _store: [Subscription; 3],
     _input: Subscription,
     /// Rows mark PRs with unsent inline drafts.
     _drafts: Subscription,
@@ -158,21 +165,38 @@ impl HasRows for Queue {
     }
 }
 
+impl RowActions for Queue {
+    fn open_ref(&self, row: &QueueRow) -> Option<ViewRef> {
+        let id = row.issue_id?;
+        Some(if row.is_pr { ViewRef::Pr { id } } else { ViewRef::Issue { id } })
+    }
+
+    fn menu(&self, row: &QueueRow, menu: PopupMenu, view: &WeakEntity<Self>) -> PopupMenu {
+        render::row_menu(self.query.kind, row, menu, view)
+    }
+
+    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.rows.selected = Some(ix);
+        self.tell_selected(cx);
+    }
+}
+
 impl Queue {
     pub fn new(store: Entity<Store>, query: QueueQuery, title: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Read synchronously: the first frame must have rows.
         let mut rows = Rows::new(store.clone(), fetch(query, String::new()), PAGE_MAX, |a: &QueueRow, b| a.key == b.key);
         let first_totals = rows.load_now_with(cx, |c| totals(c, &query, ""));
         let db = store.read(cx).db().clone();
-        let repos = db
-            .read(repo::pinned)
-            .map(|pinned| pinned.into_iter().map(|r| (format!("{}/{}", r.owner, r.name), r.id)).collect())
-            .unwrap_or_default();
+        let repos = pinned_repos(&db);
         let saved = db.read(views::list).unwrap_or_default();
         let subscriptions = [
             store::on_change(cx, &store, Scope::INBOX | Scope::ISSUES | Scope::PR, Self::reload),
             store::on_change(cx, &store, Scope::VIEWS, |this, cx| {
                 this.views = this.store.read(cx).db().read(views::list).unwrap_or_default();
+                cx.notify();
+            }),
+            store::on_change(cx, &store, Scope::REPOS, |this, cx| {
+                this.repos = pinned_repos(this.store.read(cx).db());
                 cx.notify();
             }),
         ];
@@ -197,7 +221,7 @@ impl Queue {
             sizes_rem: crate::theme::TEXT_BODY,
             scroll: VirtualListScrollHandle::new(),
             focus: cx.focus_handle(),
-            repos: Rc::new(repos),
+            repos,
             filter: String::new(),
             input,
             filter_applied: false,
@@ -256,7 +280,8 @@ impl Queue {
         if !self.collapsed.remove(&group) {
             self.collapsed.insert(group);
             if self.rows.selected_row().is_some_and(|r| r.group == group) {
-                self.select(None, cx);
+                self.rows.selected = None;
+                self.tell_selected(cx);
             }
         }
         self.rebuild();
@@ -275,10 +300,11 @@ impl Queue {
             let cond = fl_search::queue_filter(c, &filter, query.kind)?;
             queue::inbox_keys(c, &query, cond.as_ref(), group, closed_only)
         });
-        let Ok(keys) = keys else { return };
-        if keys.is_empty() {
-            return;
-        }
+        let keys = match keys {
+            Ok(keys) if keys.is_empty() => return,
+            Ok(keys) => keys,
+            Err(e) => return Store::notice(&self.store, format!("Cannot mark as done: {e}"), cx),
+        };
         self.pending_done = keys;
         self.rebuild();
         self.tell_selected(cx);
@@ -362,11 +388,6 @@ impl Queue {
         self.sizes = Rc::new(sizes.collect());
     }
 
-    fn select(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
-        self.rows.selected = selected;
-        self.tell_selected(cx);
-    }
-
     /// j / k: the next shown row (rows of folded groups are skipped).
     fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
         let shown: Vec<(usize, usize)> = self
@@ -381,7 +402,7 @@ impl Queue {
         let at = self.rows.selected.and_then(|sel| shown.iter().position(|(_, ix)| *ix == sel));
         let Some(pos) = super::step(at, shown.len(), step) else { return };
         let (item_ix, ix) = shown[pos];
-        self.select(Some(ix), cx);
+        self.select(ix, cx);
         self.scroll.scroll_to_item(item_ix, ScrollStrategy::Nearest);
     }
 
@@ -394,14 +415,7 @@ impl Queue {
     }
 
     fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
-        self.open(window, cx);
-    }
-
-    fn open(&self, window: &mut Window, cx: &mut App) {
-        let Some(row) = self.rows.selected_row() else { return };
-        let Some(id) = row.issue_id else { return };
-        let view = if row.is_pr { ViewRef::Pr { id } } else { ViewRef::Issue { id } };
-        window.dispatch_action(Box::new(OpenView(view)), cx);
+        rows::open(self, window, cx);
     }
 
     /// The repo filter menu: filter, and have the tab record it, so its title
@@ -418,6 +432,7 @@ impl Queue {
 
     fn set_repo(&mut self, repo_id: Option<i64>, cx: &mut Context<Self>) {
         self.query.repo_id = repo_id;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         let totals = self.rows.show_now(fetch(self.query, self.filter.clone()), cx, |c| totals(c, &self.query, &self.filter));
         self.counts = Vec::new();
         self.set_totals(totals);
@@ -456,6 +471,7 @@ impl Queue {
     fn change_filter(&mut self, filter: String, cx: &mut Context<Self>) {
         self.filter = filter;
         self.counts_ready = false;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.rows.reset_then(fetch(self.query, self.filter.clone()), cx, |this, cx| {
             this.filter_applied = true;
             this.read_counts(cx);
@@ -512,9 +528,11 @@ impl Queue {
         let db = store.read(cx).db().clone();
         let task = cx.background_spawn(async move { db.write(|c| views::save(c, kind, &text, &text, fl_sync::now())) });
         cx.spawn(async move |_, cx| {
-            if task.await.is_ok() {
-                cx.update(|cx| Store::emit_changed(&store, Scope::VIEWS, cx));
-            }
+            let saved = task.await;
+            cx.update(|cx| match saved {
+                Ok(_) => Store::emit_changed(&store, Scope::VIEWS, cx),
+                Err(e) => Store::notice(&store, format!("Cannot save the view: {e:#}"), cx),
+            });
         })
         .detach();
     }

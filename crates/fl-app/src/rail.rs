@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::accounts::{AccountItem, Accounts};
-use crate::parts::frame_button;
+use crate::parts::{self, DOT, frame_button};
 use crate::sidebar::{Nav, theme_button};
 use crate::theme::{ActivePalette as _, Choices, RAIL_BUTTON, RAIL_WIDTH, TextScale as _};
 use crate::view_ref::ViewRef;
@@ -39,7 +39,7 @@ pub fn render(nav: &Nav, cx: &App) -> impl IntoElement + use<> {
         div().relative().child(button)
     };
     // Off the icon's corner, clear of the icon's own dot.
-    let dot = |id: &'static str, color: Hsla| div().id(id).absolute().top(px(5.)).right(px(5.)).size(px(7.)).rounded_full().bg(color);
+    let dot = |id: &'static str, color: Hsla| parts::dot(DOT, color).id(id).absolute().top(px(5.)).right(px(5.));
 
     // Unread Inbox: a dot; the count is in the tooltip.
     let inbox_tip = match inbox_unread {

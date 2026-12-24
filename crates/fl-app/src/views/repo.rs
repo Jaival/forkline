@@ -23,6 +23,7 @@ use super::{Built, Load, TogglePin};
 use crate::github::github_url;
 use crate::theme::ActivePalette as _;
 use crate::bench;
+use crate::parts::{self, DOT, dot};
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
 use crate::workspace::OpenView;
@@ -189,7 +190,7 @@ fn languages(o: &RepoOverview, cx: &App) -> AnyElement {
             h_flex()
                 .gap(px(6.))
                 .items_center()
-                .child(div().size(px(8.)).rounded_full().bg(rgb(language_color(name))))
+                .child(dot(DOT, rgb(language_color(name)).into()))
                 .child(name.clone())
                 .child(div().text_color(theme.text_muted).child(format!("{pct:.1}%")))
         })))
@@ -240,7 +241,7 @@ fn commits(o: &RepoOverview, cx: &App) -> AnyElement {
                 .text_body()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().flex_none().size(px(8.)).rounded_full().bg(dot))
+                .child(parts::dot(DOT, dot))
                 .child(div().flex_1().min_w_0().truncate().child(c.headline.clone()))
                 .child(
                     h_flex()

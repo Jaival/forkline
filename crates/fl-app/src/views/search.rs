@@ -6,29 +6,29 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use fl_types::{Scope, SearchHit};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, StyledText, Styled as _, Subscription, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, StyledText, Styled as _, Subscription, WeakEntity, Window,
     div, px,
 };
 
 use super::Built;
 use super::home::item_ref;
 use super::queue::FocusFilter;
-use super::rows::{self, Fetch, FlatList, HasRows, Rows};
+use super::rows::{self, Fetch, RowActions, HasRows, Rows};
 use crate::theme::ActivePalette as _;
 use crate::bench;
 use crate::github::github_url;
 use crate::icons::{ListIcons, Mark};
+use crate::parts::search_field;
 use crate::store::{self, Store};
 use crate::view_ref::ViewRef;
 use crate::workspace::SetViewRef;
-use crate::theme::{TextScale as _, scaled};
+use crate::theme::{ROW_HEIGHT, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
 
-const ROW_HEIGHT: f32 = 52.;
 const PAGE: u32 = 50;
 const HIT_START: char = '\u{E000}';
 const HIT_END: char = '\u{E001}';
@@ -215,12 +215,12 @@ impl HasRows for SearchView {
     super::rows::rows_field!();
 }
 
-impl FlatList for SearchView {
+impl RowActions for SearchView {
     fn open_ref(&self, hit: &SearchHit) -> Option<ViewRef> {
         Some(item_ref(&hit.row))
     }
 
-    fn menu(&self, hit: &SearchHit, menu: PopupMenu) -> PopupMenu {
+    fn menu(&self, hit: &SearchHit, menu: PopupMenu, _: &WeakEntity<Self>) -> PopupMenu {
         rows::link_items(menu, github_url(&hit.row.repo, Some(hit.row.number), hit.row.is_pr))
     }
 }
@@ -231,22 +231,16 @@ impl Render for SearchView {
             bench::ready("search", window, cx);
         }
         let theme = *cx.palette();
-        let bar = h_flex()
-            .key_context("SearchBar")
-            .on_action(cx.listener(Self::leave_bar))
-            .flex_none()
-            .h(scaled(40.))
-            .px(px(12.))
-            .gap(px(8.))
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(Icon::new(gpui_kit::assets::IconName::Search).with_size(px(14.)).text_color(theme.text_muted))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).bordered(false)));
+        let bar = div().flex_none().px(px(ROW_INSET)).pt(px(6.)).pb(px(4.)).child(
+            search_field(&self.input, theme.bg, &theme)
+                .key_context("SearchBar")
+                .on_action(cx.listener(Self::leave_bar)),
+        );
         let body = if self.q.is_empty() {
             v_flex()
                 .flex_1()
-                .p(px(16.))
+                .px(px(ROW_INSET + ROW_PADDING))
+                .py(px(12.))
                 .gap(px(6.))
                 .text_body()
                 .child(div().text_color(theme.text_muted).child("Type a query and press Enter. Operators:"))
@@ -261,12 +255,10 @@ impl Render for SearchView {
             let status = h_flex()
                 .flex_none()
                 .h(scaled(26.))
-                .px(px(12.))
+                .px(px(ROW_INSET + ROW_PADDING))
                 .items_center()
                 .text_small()
                 .text_color(theme.text_muted)
-                .border_b_1()
-                .border_color(theme.border)
                 .child(div().id("search-status").child(self.status()));
             let list = if self.rows.items.is_empty() { div().flex_1().into_any_element() } else { rows::list("search-list", cx, self, Self::row) };
             v_flex().flex_1().min_h_0().child(status).child(list).into_any_element()
