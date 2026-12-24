@@ -1,6 +1,7 @@
 # Plan 2 of 3: sync, engine and interface
 
-Date: 2026-12-24. Status: draft. Starts after `refresh-plan.md` is merged.
+Date: 2026-12-24. Status: ready. `refresh-plan.md` is merged; S1-S3 and T1-T4
+(the activity tray of step 7) are decided.
 
 ## Goal
 
@@ -51,9 +52,9 @@ running app yet; each fix starts with a failing test.
   the main limit (REST best practices), so polling REST lists stays cheap.
   GraphQL has no such answer, so refreshes there need a limit.
 
-For the user to decide, when this phase starts:
+Decided by the user on 2026-12-24:
 
-| | Question | Recommendation |
+| | Question | Decision |
 |---|---|---|
 | S1 | Fetch an item again when you open it? | Yes, if it is older than 60 s. The cached one shows at once; the new one replaces it when it arrives. |
 | S2 | Fetch the issue behind a notification from a repository you did not pin? | Yes, only that one item. Then every inbox row opens. |
@@ -165,7 +166,56 @@ minute, before and after.
 
 ### 7. The sync interface
 
-First a mockup of the panel and its states, then the code.
+The user asked on 2026-12-24 for a tray that shows everything while it
+happens: sending, updating, deleting. It takes the place of the "sync panel"
+this step had before. Mockup with every state:
+`docs/design/mockups/activity-tray.html`.
+
+Decided by the user on 2026-12-24:
+
+| | Question | Decision |
+|---|---|---|
+| T1 | Where is the tray? | On the sidebar, as branches on a line that rises from the avatar. It covers nothing, is where the sync state already is, and is the line of the logo. Not picked: a pill that floats over the page, one line in the title bar (both are in the mockup of commit `e342d06`). |
+| T2 | Does the routine sync show as a task? | No. It runs every minute and would never let the tray rest. The first sync, "Sync now" and a failure do show. |
+| T3 | Can you cancel a change that still waits, for example offline? | Yes, until it is being sent. |
+| T4 | Does the text of a cancelled comment go back into the reply field? | Yes, if that field is empty. |
+
+**What a task is:** every change in the action queue; what runs outside it
+(first sync, "Sync now", removing an account); and the 6 seconds in which
+"Done all" and Approve can be undone. The Undo beside the list and the button
+stays.
+
+**A task in the tray:** waits (small ring), runs (turning ring, or a ring that
+fills when the count is known), is over (check mark, for 3 s) or was refused
+(red cross, until `Try again` or `Discard`). Changes made in one go are one
+task: "Marking 48 as done, 31 of 48". The closed tray shows at most three and
+"2 more"; the most urgent is nearest to the avatar.
+
+**What the engine has to add:** which action is being sent now, and what was
+sent lately. A finished action leaves the queue at once, so the last ones are
+kept in memory, not in the database.
+
+**Cancel (T3)** is a new `queue::cancel`, beside `discard`: in one transaction,
+roll the change back and delete the row, only if it is `pending` and not
+`in_flight`. If the worker took it a moment before, nothing happens and the
+tray shows it as running. Changes made in one go are cancelled together, and
+only before the first of them is sent. `run_actions` stays as it is.
+
+- A change that waits after a network error may have reached GitHub all the
+  same. After a cancel, refresh that item (`Engine::refresh`), so that the page
+  shows what GitHub has. A notification comes back with the next poll.
+- `own` keeps the last value GitHub confirmed when a newer change of the same
+  field replaces an older one. Cancelling the newer one goes back to that
+  value, not to the older change.
+- The text goes back to where it was written (T4), so `queue::cancel` returns
+  the action it dropped. A comment and the text of a review go to the reply
+  field, a reply in a review thread to the field of that thread, and the inline
+  comments of a review back to the drafts (`Drafts::restore`, as Undo does).
+- Today the reply text lives only in the pane that shows the item
+  (`shown.reply`). If another item is on show, `Drafts` keeps the text for the
+  session, and the field opens with it when the item is opened again.
+- If something is already written in that field, it stays, and the text of the
+  cancelled comment is dropped. `Discard` of a refused change stays as it is.
 
 **Account block** (bottom of the sidebar; in the rail, the ring and the
 tooltip):
@@ -183,13 +233,18 @@ tooltip):
 
 The most important state wins, from the bottom of the table to the top.
 
-**Sync panel** (click the line): what plan 1 only moved gets one home.
+The line has room for about 18 characters at the normal text size. Longer
+texts of the table are for the head of the opened tray; the line gets a short
+form: "1 not saved", "Offline, 3 waiting".
+
+**Opened tray** (click the tray or the line, `Ctrl+J`): what plan 1 only moved
+gets one home.
 
 - The state in one sentence, and `Sync now`.
-- Your changes: waiting ones, and refused ones with their reason, `Try again`
-  and `Discard`.
-- Sources: inbox, searches, each repository, with "2 min ago" or the reason it
-  failed.
+- The tasks: refused ones with their reason, `Try again` and `Discard`; then
+  what runs, what waits, and the last ones that are over.
+- Sources, folded: inbox, searches, each repository, with "2 min ago" or the
+  reason it failed.
 
 **In place:** a pull request that is being fetched again shows it at its
 checks, not as a spinner over the page. A repository that failed says so on
@@ -199,7 +254,10 @@ Error messages say what happened and what to do, for example: "GitHub does not
 let you see tidepool/relay any more. Unpin it or ask for access."
 
 **Verify:** a UI test for each row of the table; captures in dark, light and
-High contrast; the sign-in and two-account tests from plan 1 still pass.
+High contrast; the sign-in and two-account tests from plan 1 still pass. For
+cancel: a waiting change of each kind is rolled back and never sent; one that
+is being sent is not touched; two changes of one field; the text comes back
+with the item on show, with another one on show, and not over newer text.
 
 ### 8. Close
 
@@ -210,6 +268,7 @@ plan 3.
 
 - **GraphQL budget.** Steps 3 and 4 add requests. Stop and ask if a normal day
   of use would take more than half of the hourly limit.
-- **Lost changes.** `run_actions` and its queue stay as they are. If a step
-  seems to need a change there, stop and ask.
+- **Lost changes.** `run_actions` and its queue stay as they are, except for
+  `queue::cancel` in step 7 (T3). If a step seems to need another change there,
+  stop and ask.
 - **Not testable here:** two real accounts. The tests cover it.
