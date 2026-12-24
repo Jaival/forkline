@@ -28,7 +28,7 @@ use crate::motion::hover_bg;
 use crate::icons::{self, ListIcons, Mark};
 use crate::fonts::{self, CODE_FONTS, DEFAULT_SIZE, FontInfo, Fonts, SIZES, UI_FONTS};
 use crate::store::Store;
-use crate::parts::{DOT, Floating as _, dot};
+use crate::parts::{DOT, Floating as _, dot, segment, segments};
 use crate::theme::{self, Accent, ActivePalette as _, Choices, Palette, Pick, RADIUS, RADIUS_LG, RADIUS_SM, THEMES, TextScale as _, contrast};
 
 #[cfg(test)]
@@ -472,32 +472,6 @@ fn sample(fonts: &Fonts, p: &Palette) -> impl IntoElement {
         .child(v_flex().gap(px(10.)).p(px(12.)).rounded(RADIUS).border_1().border_color(p.edge).bg(p.bg).child(comment).child(hunk))
 }
 
-/// One button of a segmented control.
-fn segment(
-    id: &'static str,
-    label: &'static str,
-    on: bool,
-    ui: &Palette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let segment = div()
-        .id(id)
-        .test_support()
-        .flex_1()
-        .h(theme::scaled(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(RADIUS_SM)
-        .text_secondary()
-        .cursor_pointer()
-        .when(on, |d| d.text_color(ui.text_strong).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.text_color(ui.text_muted))
-        .on_click(on_click);
-    hover_bg(segment, if on { ui.selected } else { ui.hover.opacity(0.) }, (!on).then_some(ui.hover))
-        .child(label)
-}
-
 /// The hue slider's track: the swatch colour at every hue, left (0°) to
 /// right (359°). GPUI gradients have two stops, so it is one segment per 30°.
 /// `rem`: the window's rem size.
@@ -522,11 +496,7 @@ impl Appearance {
     fn colours_tab(&self, rem: Pixels, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let dark = self.editing_dark;
         let mode = self.choices.mode;
-        let mode_row = h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(RADIUS)
-            .bg(ui.surface)
+        let mode_row = segments(ui)
             .child(segment("appearance-mode-system", "System", mode.is_none(), ui, cx.listener(|this, _, w, cx| this.set_mode(None, w, cx))))
             .child(
                 segment("appearance-mode-light", "Light", mode == Some(ThemeMode::Light), ui, cx.listener(|this, _, w, cx| this.set_mode(Some(ThemeMode::Light), w, cx))),
@@ -534,11 +504,7 @@ impl Appearance {
             .child(
                 segment("appearance-mode-dark", "Dark", mode == Some(ThemeMode::Dark), ui, cx.listener(|this, _, w, cx| this.set_mode(Some(ThemeMode::Dark), w, cx))),
             );
-        let edit_row = h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(RADIUS)
-            .bg(ui.surface)
+        let edit_row = segments(ui)
             .child(segment("appearance-edit-dark", "Dark mode", dark, ui, cx.listener(|this, _, w, cx| this.edit_mode(true, w, cx))))
             .child(segment("appearance-edit-light", "Light mode", !dark, ui, cx.listener(|this, _, w, cx| this.edit_mode(false, w, cx))));
         v_flex()
@@ -644,7 +610,7 @@ impl Appearance {
     /// The Fonts tab: the text size, both fonts, and the sample or licences.
     fn fonts_tab(&self, ui: &Palette, cx: &mut Context<Self>) -> gpui_kit::Div {
         let f = self.fonts;
-        let size_row = h_flex().p(px(3.)).gap(px(2.)).rounded(RADIUS).bg(ui.surface).children(SIZES.into_iter().zip(SIZE_BUTTONS).map(
+        let size_row = segments(ui).children(SIZES.into_iter().zip(SIZE_BUTTONS).map(
             |(size, (id, label))| {
                 segment(id, label, f.size == size, ui, cx.listener(move |this, _, w, cx| this.edit_fonts(|fonts| fonts.size = size, w, cx)))
             },
@@ -769,11 +735,7 @@ impl Render for Appearance {
         let ui = *cx.palette();
         let rem = window.rem_size();
         let tab = self.tab;
-        let tabs = h_flex()
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(RADIUS)
-            .bg(ui.surface)
+        let tabs = segments(&ui)
             .child(segment("appearance-tab-colours", "Colours", tab == Tab::Colours, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Colours, cx))))
             .child(segment("appearance-tab-fonts", "Fonts", tab == Tab::Fonts, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Fonts, cx))))
             .child(segment("appearance-tab-icons", "Icons", tab == Tab::Icons, &ui, cx.listener(|this, _, _, cx| this.set_tab(Tab::Icons, cx))));
