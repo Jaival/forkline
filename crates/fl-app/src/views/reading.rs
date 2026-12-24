@@ -19,10 +19,12 @@ mod tests;
 use fl_db::queries::{issue, pr, repo};
 use fl_types::{IssueDetail, IssueId, IssueRow, IssueThread, MergeMethod, PrDetail, QueueRow, Scope, Timestamp, User};
 use gpui_kit::component::input::TextareaState;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, actions, div,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window, actions,
+    div, px,
 };
 use rusqlite::Connection;
 
@@ -33,8 +35,10 @@ use self::files::FilesTab;
 use super::Built;
 use crate::bench;
 use crate::github::github_url;
+use crate::parts::Floating as _;
 use crate::store::{self, Store};
-use crate::workspace::{GoBack, NavContext};
+use crate::theme::{ActivePalette as _, RADIUS_SHEET, SHEET_MARGIN, scaled};
+use crate::workspace::{GoBack, NavContext, is_narrow};
 
 /// The sheet's edge to its text, left and right.
 const SHEET_PADDING: f32 = 29.;
@@ -150,6 +154,7 @@ actions!(
         ShowCommits,
         ShowChecks,
         ToggleDiff,
+        LeaveDiff,
         LeaveReading,
         OpenOnGitHub,
         CopyLink,
@@ -225,9 +230,9 @@ pub struct ReadingPane {
     /// Beside the Inbox queue: the item is a notification, so Done and
     /// Snooze apply.
     inbox: bool,
-    /// Full-pane standalone item view (`ViewRef::Pr` / `ViewRef::Issue`),
-    /// not embedded beside a queue list.
-    standalone: bool,
+    /// The focus of the queue beside the pane, or of the file list in its
+    /// place. `None`: an item's own tab (`ViewRef::Pr` / `ViewRef::Issue`).
+    queue: Option<FocusHandle>,
     /// An approve that Undo can still take back.
     approval: Option<action_bar::Approval>,
     pub focus: FocusHandle,
@@ -239,8 +244,9 @@ pub struct ReadingPane {
 }
 
 impl ReadingPane {
-    /// `inbox`: the pane sits beside the Inbox queue.
-    pub fn new(store: Entity<Store>, inbox: bool, cx: &mut Context<Self>) -> Self {
+    /// `inbox`: the pane sits beside the Inbox queue. `queue`: the focus of
+    /// the queue it sits beside.
+    pub fn new(store: Entity<Store>, inbox: bool, queue: Option<FocusHandle>, cx: &mut Context<Self>) -> Self {
         let subscription = store::on_change(cx, &store, Scope::ISSUES | Scope::PR, Self::load);
         let drafts = store.read(cx).drafts().clone();
         Self {
@@ -250,7 +256,7 @@ impl ReadingPane {
             shown: Shown::new(),
             generation: 0,
             inbox,
-            standalone: false,
+            queue,
             approval: None,
             focus: cx.focus_handle(),
             _store: subscription,
@@ -268,8 +274,7 @@ impl ReadingPane {
     /// The view of a standalone `ViewRef::Issue` / `ViewRef::Pr`.
     pub fn build(store: Entity<Store>, id: IssueId, is_pr: bool, cx: &mut App) -> Built {
         let view = cx.new(|cx| {
-            let mut this = Self::new(store, false, cx);
-            this.standalone = true;
+            let mut this = Self::new(store, false, None, cx);
             this.show(Some((id, is_pr)), cx);
             this
         });
@@ -365,6 +370,11 @@ impl ReadingPane {
 
     pub(super) fn set_tab(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
         self.shown.tab = tab;
+        if tab != PaneTab::Files
+            && let Some(files) = &self.shown.files
+        {
+            files.update(cx, |files, cx| files.close_list(cx));
+        }
         match tab {
             PaneTab::Commits => self.shown.conversation.reveal(Group::Commits),
             PaneTab::Checks => self.shown.conversation.reveal(Group::Checks),
@@ -385,22 +395,46 @@ impl ReadingPane {
         self.shown.reply.is_some()
     }
 
-    pub(crate) fn toggle_diff(&mut self, _: &ToggleDiff, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_diff(&mut self, _: &ToggleDiff, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown.detail.as_ref().and_then(Detail::pr).is_none() {
             return;
         }
         let next = if self.shown.tab == PaneTab::Files { PaneTab::Conversation } else { PaneTab::Files };
-        self.set_tab(next, cx);
+        self.switch_tab(next, window, cx);
+    }
+
+    /// Esc: close the file list over the diff, else go back to the thread.
+    pub(crate) fn leave_diff(&mut self, _: &LeaveDiff, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(files) = self.files_on_show() else { return };
+        let over = is_narrow(window);
+        if !(files.update(cx, |files, cx| files.close_list(cx)) && over) {
+            self.switch_tab(PaneTab::Conversation, window, cx);
+        }
+    }
+
+    /// `set_tab`, and the focus moves off what goes with the old tab: the
+    /// diff and a comment box in it, the queue's filter, a button of the file
+    /// list. The reply box stays, and keeps it.
+    fn switch_tab(&mut self, tab: PaneTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(tab, cx);
+        if self.shown.reply.as_ref().is_some_and(|reply| reply.focus_handle(cx).is_focused(window)) {
+            return;
+        }
+        // The pane first: with the diff on show it is inside the other one.
+        let holder = [Some(&self.focus), self.queue.as_ref()].into_iter().flatten().find(|f| f.contains_focused(window, cx));
+        if let Some(focus) = holder.cloned() {
+            window.focus(&focus, cx);
+        }
     }
 
     fn leave_reading(&mut self, _: &LeaveReading, window: &mut Window, cx: &mut Context<Self>) {
-        if self.standalone && self.shown.reply.is_none() && self.shown.picker.is_none() {
+        if self.queue.is_none() && self.shown.reply.is_none() && self.shown.picker.is_none() {
             window.dispatch_action(Box::new(GoBack), cx);
         }
     }
 
     /// The Files tab, while it is on show.
-    fn files_on_show(&self) -> Option<Entity<FilesTab>> {
+    pub(super) fn files_on_show(&self) -> Option<Entity<FilesTab>> {
         (self.shown.tab == PaneTab::Files).then(|| self.shown.files.clone()).flatten()
     }
 
@@ -423,26 +457,26 @@ impl ReadingPane {
     }
 
     /// Open `tab` of the PR on show (from the palette; the bench opens Files).
-    fn show_pr_tab(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
+    fn show_pr_tab(&mut self, tab: PaneTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown.detail.as_ref().and_then(Detail::pr).is_some() {
-            self.set_tab(tab, cx);
+            self.switch_tab(tab, window, cx);
         }
     }
 
-    pub(crate) fn show_conversation(&mut self, _: &ShowConversation, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_pr_tab(PaneTab::Conversation, cx);
+    pub(crate) fn show_conversation(&mut self, _: &ShowConversation, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Conversation, window, cx);
     }
 
-    pub(crate) fn show_files(&mut self, _: &ShowFiles, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_pr_tab(PaneTab::Files, cx);
+    pub(crate) fn show_files(&mut self, _: &ShowFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Files, window, cx);
     }
 
-    pub(crate) fn show_commits(&mut self, _: &ShowCommits, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_pr_tab(PaneTab::Commits, cx);
+    pub(crate) fn show_commits(&mut self, _: &ShowCommits, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Commits, window, cx);
     }
 
-    pub(crate) fn show_checks(&mut self, _: &ShowChecks, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_pr_tab(PaneTab::Checks, cx);
+    pub(crate) fn show_checks(&mut self, _: &ShowChecks, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_pr_tab(PaneTab::Checks, window, cx);
     }
 
     /// The GitHub page of the item on show. A row without an issue or pull
@@ -479,9 +513,10 @@ impl ReadingPane {
         }
     }
 
-    fn header_extra(&self, window: &Window, cx: &Context<Self>) -> header::Extra<'_> {
+    fn header_extra(&self, window: &Window, cx: &mut Context<Self>) -> header::Extra<'_> {
         let back_label = self
-            .standalone
+            .queue
+            .is_none()
             .then(|| cx.try_global::<NavContext>().and_then(|n| n.back_label.clone()))
             .flatten();
         header::Extra {
@@ -489,15 +524,74 @@ impl ReadingPane {
             labels_pending: self.field_pending(pickers::PickerKind::Labels),
             assignees_pending: self.field_pending(pickers::PickerKind::Assignees),
             back_label,
+            compact: self.files_on_show().is_some(),
             actions: self.action_bar(window, cx),
         }
     }
 
+    /// The diff. The file list is over it in a narrow window, while open, and
+    /// beside it in an item's own tab, where no queue gives it its place.
+    fn diff(&self, files: Entity<FilesTab>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        const LIST_WIDTH: f32 = 280.;
+        let p = *cx.palette();
+        let narrow = is_narrow(window);
+        let list = |fill, cx: &mut Context<Self>| files.update(cx, |files, cx| files.file_list("Thread", fill, cx));
+        if narrow {
+            let list = files.read(cx).list_open().then(|| list(p.raised, cx));
+            let close = files.clone();
+            return div()
+                .relative()
+                .size_full()
+                .child(files.clone())
+                .when_some(list, |d, list| {
+                    let list = v_flex()
+                        .id("files-over")
+                        .test_support()
+                        .absolute()
+                        .left(px(SHEET_MARGIN))
+                        .top_0()
+                        .bottom(px(SHEET_MARGIN))
+                        .w(scaled(LIST_WIDTH))
+                        .occlude()
+                        .overflow_hidden()
+                        .floating(&p)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(list);
+                    let layer = div()
+                        .id("files-over-close")
+                        .absolute()
+                        .size_full()
+                        .top_0()
+                        .left_0()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            close.update(cx, |files, cx| files.close_list(cx));
+                        });
+                    d.child(layer.child(list))
+                })
+                .into_any_element();
+        }
+        if self.queue.is_some() {
+            return files.into_any_element();
+        }
+        let column = div()
+            .flex_none()
+            .w(scaled(LIST_WIDTH))
+            .h_full()
+            .border_r_1()
+            .border_color(p.edge)
+            .bg(p.surface)
+            // The corner of the sheet, inside its border.
+            .rounded_bl(RADIUS_SHEET - px(1.))
+            .child(list(p.surface, cx));
+        h_flex().size_full().child(column).child(div().flex_1().min_w_0().h_full().child(files.clone())).into_any_element()
+    }
+
     /// The thread, or the diff of a pull request.
-    fn body(&self, cx: &Context<Self>) -> AnyElement {
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.shown.tab == PaneTab::Files && self.shown.detail.as_ref().and_then(Detail::pr).is_some() {
             return match &self.shown.files {
-                Some(files) => files.clone().into_any_element(),
+                Some(files) => self.diff(files.clone(), window, cx),
                 None => super::empty_state(&[], cx).into_any_element(),
             };
         }
@@ -513,7 +607,12 @@ impl ReadingPane {
 
 impl Render for ReadingPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let key_ctx = if self.standalone { "Reading StandaloneReading" } else { "Reading" };
+        let key_ctx = match (self.queue.is_none(), self.files_on_show().is_some()) {
+            (true, true) => "Reading StandaloneReading DiffView",
+            (true, false) => "Reading StandaloneReading",
+            (false, true) => "Reading DiffView",
+            (false, false) => "Reading",
+        };
         let root = v_flex()
             .key_context(key_ctx)
             .track_focus(&self.focus)
@@ -533,6 +632,7 @@ impl Render for ReadingPane {
             .on_action(cx.listener(Self::show_commits))
             .on_action(cx.listener(Self::show_checks))
             .on_action(cx.listener(Self::toggle_diff))
+            .on_action(cx.listener(Self::leave_diff))
             .on_action(cx.listener(Self::leave_reading))
             .on_action(cx.listener(Self::open_on_github))
             .on_action(cx.listener(Self::copy_link))
@@ -541,12 +641,13 @@ impl Render for ReadingPane {
         if self.item.is_none() && self.target.is_none() {
             return root.child(super::empty_state(&["Select an item"], cx));
         }
+        let extra = self.header_extra(window, cx);
         let root = root
-            .child(header::render(self.item.as_ref(), self.shown.detail.as_ref(), self.header_extra(window, cx), cx))
+            .child(header::render(self.item.as_ref(), self.shown.detail.as_ref(), extra, cx))
             .children(self.picker_box(cx));
         let root = if self.shown.detail.is_some() {
             bench::ready("item", window, cx);
-            root.child(div().flex_1().min_h_0().child(self.body(cx)))
+            root.child(div().flex_1().min_h_0().child(self.body(window, cx)))
         } else {
             root.child(super::empty_state(&[self.empty_text()], cx))
         };

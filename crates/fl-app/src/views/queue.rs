@@ -112,7 +112,7 @@ fn fetch(query: QueueQuery, filter: String) -> Fetch<QueueRow> {
 pub struct Queue {
     store: Entity<Store>,
     query: QueueQuery,
-    title: SharedString,
+    pub(super) title: SharedString,
     /// Its `scroll` is for flat lists: this one scrolls with `Queue::scroll`.
     rows: Rows<QueueRow>,
     /// The selected row as last told to the reading pane.

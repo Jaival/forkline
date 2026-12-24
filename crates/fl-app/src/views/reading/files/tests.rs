@@ -2,10 +2,10 @@ use std::path::Path;
 use std::process::Command;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, Focusable as _, SharedString, TestAppContext, px, size};
 
 use super::{FilesTab, Load};
-use crate::test_support::{click_now, press_now};
+use crate::test_support::{click_now, press_now, write};
 use crate::view_ref::ViewRef;
 use crate::views::reading::tests::{SEED, active_pane, is_pr_detail, panes, read_db, select, wait_for};
 use crate::views::reading::{PaneTab, ReadingPane};
@@ -83,6 +83,16 @@ fn open_files(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Work
     let tab = files_tab(cx, &reading);
     wait_for(cx, "files ready", |cx| ready(cx, &tab));
     (reading, tab)
+}
+
+/// How many `id` the next frame draws.
+fn count(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) -> usize {
+    let id = id.into();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.find_all(id).len()
+    })
+    .unwrap()
 }
 
 fn current(cx: &mut TestAppContext, tab: &Entity<FilesTab>) -> Option<usize> {
@@ -332,12 +342,12 @@ fn drafts(cx: &mut TestAppContext, tab: &Entity<FilesTab>) -> Vec<fl_types::Draf
 
 #[test]
 fn a_range_on_one_side_is_a_multi_line_draft() {
-    let d = super::draft_for(&DiffLineRange::new("a.txt", DiffSide::Modified, 4, 2), "x".into());
+    let d = super::comments::draft_for(&DiffLineRange::new("a.txt", DiffSide::Modified, 4, 2), "x".into());
     assert_eq!((d.side, d.line, d.start_line), (fl_types::DiffSide::Right, 4, Some(2)));
-    let one = super::draft_for(&DiffLineRange::new("a.txt", DiffSide::Original, 3, 3), "x".into());
+    let one = super::comments::draft_for(&DiffLineRange::new("a.txt", DiffSide::Original, 3, 3), "x".into());
     assert_eq!((one.side, one.line, one.start_line), (fl_types::DiffSide::Left, 3, None));
     // Across sides: a comment on the last line.
-    let cross = super::draft_for(
+    let cross = super::comments::draft_for(
         &DiffLineRange::new("a.txt", DiffSide::Original, 2, 3).with_end_side(DiffSide::Modified),
         "x".into(),
     );
@@ -419,13 +429,12 @@ fn escape_cancels_the_box_and_remove_drops_a_draft(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn toolbar_comment_opens_the_box_for_the_selected_lines(cx: &mut TestAppContext) {
+fn the_comment_button_opens_the_box_for_the_selected_lines(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     let (_, tab) = open_files(cx, handle, &ws);
-    // Nothing selected: the button does nothing.
-    click_now(cx, handle, "files-comment");
-    cx.read(|cx| assert!(tab.read(cx).composer.is_none()));
+    // Nothing selected: no button.
+    assert_eq!(count(cx, handle, "files-comment"), 0);
     let diff = cx.read(|cx| tab.read(cx).diff.clone().unwrap());
     diff.update(cx, |diff, cx| {
         diff.set_selected_lines(Some(DiffLineRange::new("a.txt", DiffSide::Modified, 2, 3)), cx);
@@ -457,6 +466,8 @@ fn drafts_stay_with_the_pr_across_an_item_switch(cx: &mut TestAppContext) {
     add_draft(cx, handle, &tab, "keep me");
     let (queue, _) = panes(cx, handle, &ws);
     // The PR's row (Inbox row 0, `101`) carries the mark; the next does not.
+    // The rows are on show beside the thread.
+    press_now(cx, handle, "d");
     let marks = |cx: &mut TestAppContext| {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -541,7 +552,7 @@ fn rows_tabs_and_diff_lines_keep_their_heights_with_every_font() {
     crate::test_support::with_real_text("rows_tabs_and_diff_lines_keep_their_heights_with_every_font", |cx| {
         let dir = tempfile::tempdir().unwrap();
         let (handle, ws) = start(cx, dir.path());
-        open_files(cx, handle, &ws);
+        let (reading, _) = open_files(cx, handle, &ws);
         let mut tab_height = std::collections::HashMap::new();
         // Every interface font, every code font, and Obel Mono unmasked.
         let mut choices: Vec<Fonts> = UI_FONTS.iter().map(|ui| Fonts { ui, ..Fonts::default() }).collect();
@@ -562,6 +573,8 @@ fn rows_tabs_and_diff_lines_keep_their_heights_with_every_font() {
             });
             cx.run_until_parked();
             cx.update_window(handle, |_, window, cx| {
+                // The rows are beside the thread, the lines are in the diff.
+                reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Conversation, cx));
                 window.render_frame(cx);
                 let rows = window.find_all(("queue-row", 0usize));
                 assert!(!rows.is_empty(), "{label}: a queue row");
@@ -575,6 +588,8 @@ fn rows_tabs_and_diff_lines_keep_their_heights_with_every_font() {
                     let h = t.bounds().size.height;
                     assert_eq!(*tab_height.entry(fonts.size).or_insert(h), h, "{label}: mode toggle");
                 }
+                reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Files, cx));
+                window.render_frame(cx);
                 let lines = window.find_all(("line", 0usize));
                 assert!(!lines.is_empty(), "{label}: a diff line");
                 for line in lines {
@@ -613,4 +628,266 @@ fn a_rejected_review_keeps_its_drafts_after_a_switch(cx: &mut TestAppContext) {
     cx.run_until_parked();
     wait_for(cx, "the draft is back", |cx| cx.read(|cx| first.read(cx).drafts().read(cx).count(pr) == 1));
     assert_eq!(cx.read(|cx| second.read(cx).drafts().read(cx).count(pr)), 0);
+}
+
+/// A Viewed change the database refuses goes back, and says so.
+#[gpui_kit::test]
+fn a_failed_viewed_change_goes_back_and_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    crate::test_support::drop_table(cx, "pr_viewed_files");
+    press_now(cx, handle, "v");
+    cx.run_until_parked();
+    assert!(!is_viewed(cx, &tab, "a.txt"));
+    assert!(!is_collapsed(cx, &tab, "a.txt"));
+    let text = cx.read(|cx| tab.read(cx).notice.clone().unwrap_or_default());
+    assert!(text.starts_with("Cannot save Viewed: "), "{text}");
+}
+
+// ---- the file list in the place of the queue --------------------------------
+
+/// `D`, Esc and the button above the files bring the queue back, with its
+/// selection and the focus.
+#[gpui_kit::test]
+fn the_file_list_takes_the_place_of_the_queue_and_gives_it_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    let (queue, _) = panes(cx, handle, &ws);
+    let state = |cx: &mut TestAppContext| {
+        let files = count(cx, handle, ("files-row", 0usize));
+        let rows = count(cx, handle, ("queue-row", 0usize));
+        let focused = cx.update_window(handle, |_, window, cx| queue.read(cx).focus.is_focused(window)).unwrap();
+        (files, rows, focused)
+    };
+    assert_eq!(state(cx), (1, 0, true));
+    press_now(cx, handle, "d");
+    assert_eq!(state(cx), (0, 1, true));
+    press_now(cx, handle, "d");
+    // j and k step through the files, not through the hidden queue.
+    press_now(cx, handle, "j");
+    assert_eq!(current(cx, &tab), Some(1));
+    press_now(cx, handle, "k");
+    assert_eq!(current(cx, &tab), Some(0));
+    assert_eq!(cx.read(|cx| queue.read(cx).selected_key().map(str::to_owned)).as_deref(), Some("101"));
+    press_now(cx, handle, "escape");
+    assert_eq!(state(cx), (0, 1, true));
+    press_now(cx, handle, "d");
+    click_now(cx, handle, "files-back");
+    assert_eq!(state(cx), (0, 1, true));
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Conversation));
+    assert_eq!(cx.read(|cx| queue.read(cx).selected_key().map(str::to_owned)).as_deref(), Some("101"));
+}
+
+/// `/` from a diff: the queue comes back and its filter takes the text.
+#[gpui_kit::test]
+fn slash_in_a_diff_goes_to_the_filter_of_the_queue(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    open_files(cx, handle, &ws);
+    press_now(cx, handle, "/");
+    assert_eq!(count(cx, handle, ("queue-row", 0usize)), 1);
+    let (queue, _) = panes(cx, handle, &ws);
+    cx.update_window(handle, |_, window, cx| assert!(!queue.read(cx).focus.is_focused(window) && queue.read(cx).focus.contains_focused(window, cx)))
+        .unwrap();
+}
+
+/// A click on a file goes to it; the count beside it goes to its first open
+/// comment, on the lines it is about.
+#[gpui_kit::test]
+fn rows_go_to_the_file_and_to_its_comments(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    click_now(cx, handle, ("files-row", 2usize));
+    assert_eq!(current(cx, &tab), Some(2));
+    assert_eq!(count(cx, handle, ("files-comments", 1usize)), 0);
+    click_now(cx, handle, ("files-comments", 0usize));
+    assert_eq!(current(cx, &tab), Some(0));
+    let selected = cx.read(|cx| tab.read(cx).diff.as_ref().unwrap().read(cx).selected_lines()).unwrap();
+    assert_eq!((selected.path().as_ref(), selected.start(), selected.end()), ("a.txt", 2, 2));
+    write(cx, "UPDATE review_threads SET is_resolved = 1", fl_types::Scope::PR);
+    wait_for(cx, "resolved", |cx| thread(cx, &tab).0);
+    assert_eq!(count(cx, handle, ("files-comments", 0usize)), 0);
+}
+
+/// Under 1000 px a button opens the files over the diff. Esc closes them
+/// first, then the diff; a click on a file closes them too.
+#[gpui_kit::test]
+fn a_narrow_window_opens_the_files_over_the_diff(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    assert_eq!(count(cx, handle, "files-list-open"), 0);
+    cx.simulate_window_resize(handle, size(px(900.), px(700.)));
+    assert_eq!(count(cx, handle, ("files-row", 0usize)), 0);
+    click_now(cx, handle, "files-list-open");
+    assert_eq!(count(cx, handle, "files-over"), 1);
+    click_now(cx, handle, ("files-row", 1usize));
+    assert_eq!((current(cx, &tab), count(cx, handle, "files-over")), (Some(1), 0));
+    click_now(cx, handle, "files-list-open");
+    press_now(cx, handle, "escape");
+    assert_eq!(count(cx, handle, "files-over"), 0);
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Files));
+    press_now(cx, handle, "escape");
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Conversation));
+    assert_eq!(count(cx, handle, ("queue-row", 0usize)), 1);
+}
+
+/// The queue's filter field goes with the queue when a click opens the diff.
+#[gpui_kit::test]
+fn a_click_on_diff_takes_the_keys_from_the_filter_field(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, reading) = panes(cx, handle, &ws);
+    select(cx, handle, &queue, "101");
+    wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
+    press_now(cx, handle, "/");
+    click_now(cx, handle, "reading-mode-diff");
+    let tab = files_tab(cx, &reading);
+    wait_for(cx, "files ready", |cx| ready(cx, &tab));
+    press_now(cx, handle, "j");
+    assert_eq!(current(cx, &tab), Some(1));
+}
+
+/// A button of the file list has the focus; Esc takes the list away.
+#[gpui_kit::test]
+fn escape_from_a_button_of_the_file_list_gives_the_keys_to_the_queue(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    let (queue, _) = panes(cx, handle, &ws);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        queue.read(cx).focus.clone().focus(window, cx);
+        window.focus_next(cx);
+    })
+    .unwrap();
+    press_now(cx, handle, "escape");
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Conversation));
+    press_now(cx, handle, "d");
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Files), "the keys still work");
+    press_now(cx, handle, "j");
+    assert_eq!(current(cx, &tab), Some(1));
+}
+
+/// A reply is open under the diff, but the focus is in the diff.
+#[gpui_kit::test]
+fn an_open_reply_does_not_leave_the_focus_in_a_closed_diff(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    cx.update_window(handle, |_, window, cx| reading.read(cx).focus.clone().focus(window, cx)).unwrap();
+    press_now(cx, handle, "r");
+    assert!(cx.read(|cx| reading.read(cx).has_reply()));
+    cx.update_window(handle, |_, window, cx| {
+        let diff = tab.read(cx).diff.clone().unwrap();
+        diff.focus_handle(cx).focus(window, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    press_now(cx, handle, "d");
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Conversation));
+    press_now(cx, handle, "d");
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Files), "the keys still work");
+}
+
+/// Its first open comment has no line: the count goes to the file.
+#[gpui_kit::test]
+fn the_comment_count_goes_to_the_file_of_an_outdated_comment(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    write(
+        cx,
+        "INSERT INTO review_threads(id,node_id,pr_id,path,side,line,is_resolved,is_outdated) VALUES (2,'T2',3,'b.txt','RIGHT',NULL,0,1);
+         INSERT INTO review_comments(id,thread_id,author_id,body_md,created_at) VALUES (2,2,2,'old',1);",
+        fl_types::Scope::PR,
+    );
+    wait_for(cx, "second thread", |cx| cx.read(|cx| tab.read(cx).threads.len() == 2));
+    click_now(cx, handle, ("files-comments", 1usize));
+    assert_eq!(current(cx, &tab), Some(1));
+}
+
+/// The list over the diff does not outlive the place it was opened in.
+#[gpui_kit::test]
+fn the_list_over_the_diff_closes_with_what_it_was_opened_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, _) = open_files(cx, handle, &ws);
+    let narrow = size(px(900.), px(700.));
+    let on_diff = |cx: &mut TestAppContext| cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Files);
+    cx.simulate_window_resize(handle, narrow);
+    // A comment was picked.
+    click_now(cx, handle, "files-list-open");
+    click_now(cx, handle, ("files-comments", 0usize));
+    assert_eq!(count(cx, handle, "files-over"), 0);
+    // The diff was left.
+    click_now(cx, handle, "files-list-open");
+    press_now(cx, handle, "d");
+    press_now(cx, handle, "d");
+    assert!(on_diff(cx));
+    assert_eq!(count(cx, handle, "files-over"), 0);
+    // The window grew: the list is beside the diff, and Esc leaves the diff.
+    click_now(cx, handle, "files-list-open");
+    cx.simulate_window_resize(handle, size(px(1200.), px(700.)));
+    press_now(cx, handle, "escape");
+    assert!(!on_diff(cx));
+}
+
+/// The kit's rows are as wide as the longest line of the diff; the Viewed
+/// buttons stay in the window.
+#[gpui_kit::test]
+fn long_lines_do_not_push_the_viewed_buttons_out_of_sight(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    open_files(cx, handle, &ws);
+    cx.simulate_window_resize(handle, size(px(600.), px(700.)));
+    cx.run_until_parked();
+    let rights = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            PATHS.map(|path| window.find(ElementId::from(SharedString::from(format!("files-viewed-{path}")))).bounds().right())
+        })
+        .unwrap();
+    assert!(rights.iter().all(|right| *right < px(600.)), "{rights:?}");
+}
+
+/// An item's own tab has the files beside its diff. Esc goes to the thread;
+/// a second Esc leaves the item.
+#[gpui_kit::test]
+fn an_items_own_tab_has_the_files_beside_the_diff(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id: 3 }, window, cx));
+    })
+    .unwrap();
+    let reading = active_pane(cx, handle, &ws);
+    wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
+    press_now(cx, handle, "d");
+    let tab = files_tab(cx, &reading);
+    wait_for(cx, "files ready", |cx| ready(cx, &tab));
+    assert_eq!(count(cx, handle, ("files-row", 0usize)), 1);
+    press_now(cx, handle, "j");
+    assert_eq!(current(cx, &tab), Some(1));
+    press_now(cx, handle, "escape");
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Conversation));
+    assert_eq!(count(cx, handle, ("files-row", 0usize)), 0);
+    press_now(cx, handle, "escape");
+    cx.run_until_parked();
+    assert_eq!(count(cx, handle, ("queue-row", 0usize)), 1, "back in the Inbox");
+}
+
+/// Leaving the diff from a box in it: the keys still work.
+#[gpui_kit::test]
+fn the_focus_does_not_stay_in_a_closed_diff(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    open_composer(cx, handle, &tab, DiffLineRange::new("b.txt", DiffSide::Modified, 2, 2));
+    click_now(cx, handle, "reading-mode-thread");
+    press_now(cx, handle, "d");
+    assert!(cx.read(|cx| reading.read(cx).shown.tab == PaneTab::Files));
 }

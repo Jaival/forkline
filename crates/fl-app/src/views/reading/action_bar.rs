@@ -32,6 +32,7 @@ use crate::parts::pill;
 use crate::store::Store;
 use crate::theme::{ActivePalette as _, RADIUS, RADIUS_MD, TextScale as _, scaled};
 use crate::views::queue::UNDO_DONE;
+use crate::workspace::is_narrow;
 
 actions!(reading, [Approve, Reply, ToggleState, Done, Snooze, StartMerge, CancelReply]);
 
@@ -227,18 +228,21 @@ impl ReadingPane {
     }
 
     /// The buttons that apply to the item on show, at the end of the path line.
-    pub(super) fn action_bar(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn action_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.palette().text_muted;
         let button = |id: &'static str, icon: IconName| {
             Button::new(id).small().ghost().icon(Icon::new(icon).with_size(px(15.))).text_color(muted)
         };
         // Beside a list in a narrow window, the repository's name needs the room.
-        let labels = window.viewport_size().width >= px(LABELS_FROM);
+        // Over a diff the title does.
+        let files = self.files_on_show();
+        let labels = files.is_none() && window.viewport_size().width >= px(LABELS_FROM);
         h_flex()
             .flex_none()
             .gap(px(2.))
             .items_center()
             .children(self.mode_toggle(cx))
+            .children(files.map(|files| files.update(cx, |files, cx| files.tools(is_narrow(window), cx))))
             .when(self.notification().is_some(), |d| {
                 d.child(
                     button("action-done", IconName::Check)
@@ -310,7 +314,7 @@ impl ReadingPane {
             segment("reading-mode-thread", !in_diff)
                 .child("Thread")
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Thread view (D)").build(window, cx))
-                .on_click(cx.listener(|this, _, _, cx| this.set_tab(PaneTab::Conversation, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.switch_tab(PaneTab::Conversation, window, cx))),
             if !in_diff { on } else { p.surface },
             in_diff.then_some(p.hover),
         );
@@ -335,7 +339,7 @@ impl ReadingPane {
                     )
                 })
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(diff_tip.clone()).build(window, cx))
-                .on_click(cx.listener(|this, _, _, cx| this.set_tab(PaneTab::Files, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.switch_tab(PaneTab::Files, window, cx))),
             if in_diff { on } else { p.surface },
             (!in_diff).then_some(p.hover),
         );

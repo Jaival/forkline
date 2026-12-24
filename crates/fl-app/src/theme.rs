@@ -42,6 +42,8 @@ pub const EXPLORE_ROW: f32 = 68.;
 pub const ROW_INSET: f32 = 8.;
 pub const ROW_PADDING: f32 = 12.;
 pub const TITLE_BAR_HEIGHT: f32 = 44.;
+/// Width of the line that joins the entries of a conversation or a file list.
+pub const STEM_LINE: f32 = 2.;
 /// The frame that shows right of and below the sheet.
 pub const SHEET_MARGIN: f32 = 8.;
 

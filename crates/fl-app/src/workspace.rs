@@ -87,7 +87,11 @@ const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// Settings key of the sidebar state: `"closed"` shows the icon rail.
 pub(crate) const SIDEBAR_KEY: &str = "sidebar";
 /// A window below this width (px) shows the icon rail in place of the sidebar.
-const NARROW: f32 = 1000.;
+pub const NARROW: f32 = 1000.;
+
+pub fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(NARROW)
+}
 
 /// Navigation context published by the workspace for child views (such as the
 /// standalone reading pane's back breadcrumb).
