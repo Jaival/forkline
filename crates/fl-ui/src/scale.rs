@@ -69,7 +69,11 @@ impl<T: Styled> TextScale for T {}
 // Corner radii.
 /// Chips and key boxes.
 pub const RADIUS_SM: Pixels = px(4.);
-/// Rows, buttons, inputs, cards.
+/// Buttons, inputs, cards.
 pub const RADIUS: Pixels = px(6.);
+/// Rows and icon buttons on the frame.
+pub const RADIUS_MD: Pixels = px(8.);
 /// Dialogs.
 pub const RADIUS_LG: Pixels = px(10.);
+/// The sheet on the frame.
+pub const RADIUS_SHEET: Pixels = px(14.);

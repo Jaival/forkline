@@ -36,7 +36,7 @@ pub fn open_with(
     token: Option<&str>,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
     let dir = dir.to_owned();
-    // The footer awaits engine calls on the real tokio runtime; their
+    // `SyncWatch` awaits engine calls on the real tokio runtime; their
     // wake-ups come from other threads, which the test scheduler rejects.
     cx.executor().allow_parking();
     cx.update(|cx| {

@@ -1,4 +1,4 @@
-//! Sync status for the footer. Owner: agent 1.
+//! Sync status for the account block. Owner: agent 1.
 
 use fl_types::SyncStatus;
 use rusqlite::Connection;

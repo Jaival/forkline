@@ -171,7 +171,7 @@ fn done_all_reports_actions_that_did_not_go_in(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.click(("queue-group-done", ix), cx)).unwrap();
     cx.run_until_parked();
     cx.executor().advance_clock(UNDO_DONE);
-    let footer = cx.read(|cx| ws.read(cx).footer().clone());
+    let footer = cx.read(|cx| ws.read(cx).sync_watch().clone());
     crate::test_support::wait_for(cx, "the footer notice", |cx| cx.read(|cx| footer.read(cx).notice().is_some()));
     let notice = cx.read(|cx| footer.read(cx).notice().unwrap().to_string());
     assert!(notice.starts_with("Marked 1 of 2 done. 1 failed: "), "{notice}");

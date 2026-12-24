@@ -23,15 +23,17 @@ pub use fl_ui::color::contrast;
 pub use fl_ui::scale::*;
 
 // Layout.
-pub const RAIL_WIDTH: f32 = 52.;
-pub const RAIL_BUTTON: f32 = 34.;
+pub const RAIL_WIDTH: f32 = 56.;
+pub const RAIL_BUTTON: f32 = 36.;
 /// At the default font size; the sidebar grows with the text ([`scaled`]).
-pub const SIDEBAR_WIDTH: f32 = 228.;
+pub const SIDEBAR_WIDTH: f32 = 212.;
 pub const PANE_HEADER: f32 = 48.;
 pub const GROUP_HEADER: f32 = 30.;
 pub const ROW_HEIGHT: f32 = 54.;
-pub const FOOTER_HEIGHT: f32 = 28.;
-pub const TITLE_BAR_HEIGHT: f32 = 40.;
+pub const TITLE_BAR_HEIGHT: f32 = 44.;
+/// The frame that shows right of and below the sheet.
+pub const SHEET_MARGIN: f32 = 8.;
+
 /// One GitHub state: icon / text colour, pill fill, pill text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StateColor {
@@ -61,7 +63,7 @@ pub struct Palette {
     // Surfaces.
     /// The sheet: the reading pane, comment bodies, cards.
     pub bg: Hsla,
-    /// The frame: title bar, rail, sidebar, lists, footer.
+    /// The frame: title bar, rail, sidebar, lists.
     pub surface: Hsla,
     /// What stands off the page: menus, dialogs, chips, count badges.
     pub raised: Hsla,

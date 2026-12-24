@@ -113,7 +113,7 @@ fn wrong_user(token: &Viewer, owner: &Viewer) -> String {
 struct Runtime {
     paused_until: Option<i64>,
     error: Option<String>,
-    /// Shown muted in the footer until the next Explore pass.
+    /// Shown muted in the account block until the next Explore pass.
     note: Option<String>,
     /// Notes already shown this launch: each shows once.
     noted: std::collections::HashSet<String>,
@@ -217,7 +217,7 @@ impl Engine {
         let changed = blocked.is_some();
         self.rt().blocked = blocked;
         if changed {
-            // The footer re-reads auth state and asks the user to sign in.
+            // The app re-reads auth state and asks the user to sign in.
             self.emit(Scope::SYNC);
         }
         Ok(None)
@@ -422,7 +422,7 @@ impl Engine {
                 rt.token = None;
                 rt.blocked = Some(Blocked::Rejected);
                 drop(rt);
-                // The footer re-reads auth state and asks the user to sign in.
+                // The app re-reads auth state and asks the user to sign in.
                 self.emit(Scope::SYNC);
             }
             _ => {}

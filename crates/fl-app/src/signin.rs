@@ -1,6 +1,6 @@
 //! Sign-in dialog: the GitHub device flow, or a pasted personal access token.
 //!
-//! The workspace shows it as an overlay, like the palette. The footer asks
+//! The workspace shows it as an overlay, like the palette. The account block asks
 //! for it while signed out: at launch, and again when GitHub rejects the
 //! token (`Unauthorized`; the engine then emits `sync`). The dialog never
 //! closes itself: it emits [`SignInEvent`] and the workspace closes it and
@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 
 use crate::accounts::Accounts;
-use crate::overlay::DialogSurface as _;
+use crate::parts::Floating as _;
 use crate::theme::{ActivePalette as _, RADIUS_SM};
 use crate::store::Store;
 use crate::theme::TextScale as _;
@@ -362,7 +362,7 @@ impl Render for SignIn {
             .w(px(480.))
             .p_5()
             .gap_3()
-            .dialog_surface(&theme)
+            .floating(&theme)
             .text_body()
             .child(
                 div()

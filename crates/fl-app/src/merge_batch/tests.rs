@@ -103,7 +103,7 @@ fn confirm_queues_one_merge_per_green_pr_and_leaves_out_one_that_turned_red(cx: 
     assert_eq!(gh.0.block_on(engine.process_actions()).unwrap(), 1);
 
     // GitHub rejects it: the PR rolls back and one toast reports the batch.
-    let footer = cx.read(|cx| ws.read(cx).footer().clone());
+    let footer = cx.read(|cx| ws.read(cx).sync_watch().clone());
     wait_for(cx, "the result toast", |cx| {
         cx.executor().advance_clock(PROGRESS_EVERY);
         cx.read(|cx| footer.read(cx).notice().is_some())
@@ -148,7 +148,7 @@ fn the_report_stays_with_its_account_after_a_switch(cx: &mut TestAppContext) {
 
     // GitHub rejects both. The toast counts them; the other account has none.
     assert_eq!(gh.0.block_on(engine.process_actions()).unwrap(), 2);
-    let footer = cx.read(|cx| ws.read(cx).footer().clone());
+    let footer = cx.read(|cx| ws.read(cx).sync_watch().clone());
     wait_for(cx, "the result toast", |cx| {
         cx.executor().advance_clock(PROGRESS_EVERY);
         cx.read(|cx| footer.read(cx).notice().is_some())

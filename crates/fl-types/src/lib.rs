@@ -136,7 +136,7 @@ pub struct SyncStatus {
     pub paused: bool,
     pub error: Option<String>,
     /// Pinned repos that finished a deep sync, and all pinned repos. While
-    /// `repos_synced < repos_pinned` the footer shows the progress.
+    /// `repos_synced < repos_pinned` the account block shows the progress.
     #[serde(default)]
     pub repos_synced: u32,
     #[serde(default)]

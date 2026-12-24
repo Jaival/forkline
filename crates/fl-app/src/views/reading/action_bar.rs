@@ -81,7 +81,7 @@ impl Approval {
         }
     }
 
-    /// The queue refused it: the drafts go back and the footer says so.
+    /// The queue refused it: the drafts go back and a notice says so.
     fn failed(self, error: &str, cx: &mut App) {
         self.store.read(cx).drafts().clone().update(cx, |d, cx| d.restore(self.pr_id, self.comments, cx));
         Store::notice(&self.store, format!("Approve of {} not sent: {error}", self.name), cx);

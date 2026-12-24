@@ -1,132 +1,53 @@
 //! The icon rail: the collapsed sidebar (`sidebar.rs`, Ctrl+B). Navigation,
-//! one menu for repositories (with the pinned ones), the expand button, the theme menu and the account
-//! avatar.
+//! one menu for repositories (with the pinned ones), the theme menu and the
+//! account avatar (`account_block.rs`).
 
-use fl_types::{IssueId, RepoSummary};
+use fl_types::RepoSummary;
 use fl_ui::avatar;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants as _};
 use crate::motion::DropdownMenu as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Sizable as _, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{Selectable as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    App, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _, Window, div, px,
 };
 
 use crate::accounts::{AccountItem, Accounts};
-use crate::theme::{ActivePalette as _, Choices, RADIUS, RAIL_BUTTON, RAIL_WIDTH, TextScale as _};
+use crate::parts::frame_button;
+use crate::sidebar::{Nav, theme_button};
+use crate::theme::{ActivePalette as _, Choices, RAIL_BUTTON, RAIL_WIDTH, TextScale as _};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
-/// `active`: the focused tab's view; its button is highlighted. `account`: the
-/// active account `(login, signed_in)`, shown as an avatar at the bottom.
-pub fn render(
-    ws: &Entity<Workspace>,
-    active: Option<&ViewRef>,
-    inbox_unread: u32,
-    pinned: &[RepoSummary],
-    draft_prs: &[(IssueId, usize)],
-    account: Option<(&str, bool)>,
-    cx: &App,
-) -> impl IntoElement + use<> {
+pub fn render(nav: &Nav, cx: &App) -> impl IntoElement + use<> {
+    let Nav { ws, active, inbox_unread, pinned, draft_prs, account } = *nav;
     let p = cx.palette();
-    // Quiet at rest (faint, 16 px); the selected one gets the accent, a soft
-    // box and a bar on the rail's left edge.
-    let frame = |id: &'static str, tip: SharedString, selected: bool| {
-        let (bg, fg) = if selected { (p.accent_fill.opacity(0.16), p.accent_text) } else { (p.surface.opacity(0.), p.text_faint) };
-        let style = ButtonCustomVariant::new(cx).color(bg).foreground(fg).hover(p.hover).active(p.hover);
-        Button::new(id)
-            .custom(style)
-            .size(px(RAIL_BUTTON))
-            // The kit's padding grows with the text and would cut the icon.
-            .p_0()
-            .justify_center()
-            .rounded(RADIUS)
-            .tooltip(tip)
-    };
-    let button = |id: &'static str, icon: IconName, tip: SharedString| {
-        frame(id, tip, false).child(gpui_kit::component::Icon::new(icon).with_size(px(16.)))
-    };
     // A view's icon draws in the logo's two colours while selected.
-    let view_button = |id: &'static str, view_ref: &ViewRef, tip: SharedString, selected: bool| {
-        frame(id, tip, selected).child(crate::icons::nav(view_ref, 16., selected, p.text_faint, p))
-    };
-    let slot = |selected: bool, button: gpui_kit::AnyElement| {
-        let inset = (RAIL_WIDTH - RAIL_BUTTON) / 2.;
-        div().relative().child(button).when(selected, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .left(px(-inset))
-                    .top(px((RAIL_BUTTON - 16.) / 2.))
-                    .w(px(3.))
-                    .h(px(16.))
-                    .rounded_r(px(2.))
-                    .bg(p.accent_fill),
-            )
-        })
+    let button = |id: &'static str, view_ref: &ViewRef, tip: SharedString, selected: bool| {
+        let icon = crate::icons::nav(view_ref, 16., selected, p.text_muted, p);
+        let button = frame_button(id, cx).size(px(RAIL_BUTTON)).tooltip(tip).child(icon);
+        // The kit draws a custom button's `active` colour while it is selected.
+        button.when(selected, |b| b.custom(ButtonCustomVariant::new(cx).active(p.selected)).selected(true))
     };
     let nav = |id: &'static str, view_ref: ViewRef, tip: SharedString| {
         let ws = ws.clone();
         // A filtered Pulls tab or a Search tab with a query still lights its button.
-        let selected = active.is_some_and(|a| a.same_kind(&view_ref));
-        let btn = view_button(id, &view_ref, tip, selected)
+        let button = button(id, &view_ref, tip, active.same_kind(&view_ref))
             .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.go_to(view_ref.clone(), window, cx)));
-        slot(selected, btn.into_any_element())
+        div().relative().child(button)
     };
+    // Off the icon's corner, clear of the icon's own dot.
+    let dot = |id: &'static str, color: Hsla| div().id(id).absolute().top(px(5.)).right(px(5.)).size(px(7.)).rounded_full().bg(color);
 
-    let home = nav("nav-home", ViewRef::Home, ViewRef::Home.title());
-    // Unread Inbox: a dot off the icon's corner, clear of its own dot; the count is in the tooltip.
+    // Unread Inbox: a dot; the count is in the tooltip.
     let inbox_tip = match inbox_unread {
         0 => ViewRef::Inbox.title(),
         n => format!("{} ({n} unread)", ViewRef::Inbox.title()).into(),
     };
-    let inbox = nav("nav-inbox", ViewRef::Inbox, inbox_tip).when(inbox_unread > 0, |d| {
-        d.child(
-            div()
-                .id("nav-inbox-count")
-                .absolute()
-                .top(px(4.))
-                .right(px(4.))
-                .size(px(8.))
-                .rounded_full()
-                .border_1()
-                .border_color(p.surface)
-                .bg(p.accent_fill),
-        )
-    });
-
-    // Repositories, Starred, Explore and the pinned repos share one button.
-    let repos_selected =
-        active.is_some_and(|a| matches!(a, ViewRef::Repos | ViewRef::Repo { .. } | ViewRef::Starred | ViewRef::Explore));
-    let repos = slot(
-        repos_selected,
-        view_button("nav-repos-menu", &ViewRef::Repos, "Repositories".into(), repos_selected)
-            .dropdown_menu(repos_menu(ws, pinned))
-            .into_any_element(),
-    );
-    let expand = {
-        let ws = ws.clone();
-        button("nav-expand", IconName::PanelLeftOpen, "Expand sidebar (Ctrl+B)".into())
-            .on_click(move |_, window, cx| ws.update(cx, |ws, cx| ws.toggle_sidebar(window, cx)))
-    };
-    let theme_icon = if p.dark { IconName::Moon } else { IconName::Sun };
-    let theme_button = button("nav-theme", theme_icon, "Theme".into()).dropdown_menu(theme_menu(ws));
-
-    let account = account.map(|(login, signed_in)| {
-        let style = ButtonCustomVariant::new(cx).color(p.surface.opacity(0.)).foreground(p.text).hover(p.hover).active(p.hover);
-        let tip = if signed_in { format!("Signed in as {login}") } else { format!("{login} (signed out)") };
-        Button::new("nav-account")
-            .custom(style)
-            .with_size(px(RAIL_BUTTON))
-            .rounded(RADIUS)
-            .mt(px(4.))
-            .child(avatar(login, 26., p.avatar(login)))
-            .tooltip(tip)
-            .dropdown_menu(account_menu(ws))
-    });
+    let inbox = nav("nav-inbox", ViewRef::Inbox, inbox_tip)
+        .when(inbox_unread > 0, |d| d.child(dot("nav-inbox-count", p.accent_fill)));
 
     let pulls = ViewRef::Pulls { repo_id: None };
     let draft_total: usize = draft_prs.iter().map(|(_, n)| *n).sum();
@@ -135,20 +56,14 @@ pub fn render(
         1 => format!("{} (1 unsent draft)", pulls.title()).into(),
         n => format!("{} ({n} unsent drafts)", pulls.title()).into(),
     };
-    let pulls_nav = nav("nav-pulls", pulls, pulls_tip).when(draft_total > 0, |d| {
-        d.child(
-            div()
-                .id("nav-pulls-drafts")
-                .absolute()
-                .top(px(4.))
-                .right(px(4.))
-                .size(px(8.))
-                .rounded_full()
-                .border_1()
-                .border_color(p.surface)
-                .bg(p.pending.fg),
-        )
-    });
+    let pulls = nav("nav-pulls", pulls, pulls_tip)
+        .when(draft_total > 0, |d| d.child(dot("nav-pulls-drafts", p.pending.fg)));
+
+    // Repositories, Starred, Explore and the pinned repos share one button.
+    let repos_selected =
+        matches!(active, ViewRef::Repos | ViewRef::Repo { .. } | ViewRef::Starred | ViewRef::Explore);
+    let repos = button("nav-repos-menu", &ViewRef::Repos, "Repositories".into(), repos_selected).dropdown_menu(repos_menu(ws, pinned));
+
     let issues = ViewRef::Issues { repo_id: None };
     let search = ViewRef::Search { q: String::new() };
     v_flex()
@@ -157,22 +72,19 @@ pub fn render(
         .h_full()
         .flex_none()
         .items_center()
-        .gap(px(2.))
-        .pt(px(8.))
-        .pb(px(10.))
-        .bg(p.surface)
-        .child(home)
+        .pt(px(6.))
+        .pb(px(12.))
+        .child(nav("nav-home", ViewRef::Home, ViewRef::Home.title()))
         .child(inbox)
-        .child(pulls_nav)
+        .child(pulls)
         .child(nav("nav-issues", issues.clone(), issues.title()))
         .child(nav("nav-reviews", ViewRef::Reviews, ViewRef::Reviews.title()))
-        .child(div().w(px(16.)).h(px(1.)).my(px(6.)).bg(p.border))
+        .child(div().h(px(14.)))
         .child(repos)
         .child(nav("nav-search", search.clone(), search.title()))
         .child(div().flex_1())
-        .child(expand)
-        .child(theme_button)
-        .children(account)
+        .child(theme_button(ws, cx))
+        .child(div().pt(px(8.)).child(account.clone()))
 }
 
 /// The account menu (sidebar and rail): every known account with its unread

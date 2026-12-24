@@ -1,30 +1,33 @@
-//! The main window: title bar, sidebar or rail, active view, footer.
+//! The main window: title bar, sidebar or rail, active view.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use fl_db::queries::{inbox, issue, layout, repo, views};
+use fl_db::queries::{inbox, layout, repo, views};
 use fl_types::{QueueKind, RepoSummary, Scope};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     KeyBinding, MouseButton, NavigationDirection, ParentElement as _, Pixels, PromptLevel, Render, SharedString,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
+    Stateful, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
 };
 
+use crate::account_block::AccountBlock;
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::merge_batch::{MergeBatch, MergeBatchEvent};
+use crate::nav::{SavedNav, SingleNav};
 use crate::drafts;
-use crate::footer::{Footer, FooterEvent};
 use crate::palette::{Palette, PaletteEvent, Run};
-use crate::recents::{RecentItem, Recents, RecentsEvent};
-use crate::{motion, overlay, rail, sidebar, titlebar, views as app_views};
+use crate::parts::{Overlay, sheet};
+use crate::recents::{Recents, RecentsEvent};
+use crate::sidebar::Nav;
+use crate::{motion, rail, sidebar};
 use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
 use crate::store::{self, Store};
+use crate::sync_watch::{SyncEvent, SyncWatch};
 use crate::theme::{ActivePalette as _, RAIL_WIDTH, SIDEBAR_WIDTH};
 use crate::view_ref::ViewRef;
 use crate::theme::TextScale as _;
@@ -85,9 +88,6 @@ const SAVE_DELAY: Duration = Duration::from_secs(2);
 pub(crate) const SIDEBAR_KEY: &str = "sidebar";
 /// A window below this width (px) shows the icon rail in place of the sidebar.
 const NARROW: f32 = 1000.;
-const MAX_CACHE: usize = 16;
-const MAX_HISTORY: usize = 64;
-const MAX_RECENTS: usize = 12;
 
 /// Navigation context published by the workspace for child views (such as the
 /// standalone reading pane's back breadcrumb).
@@ -97,286 +97,6 @@ pub struct NavContext {
 }
 
 impl gpui_kit::Global for NavContext {}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SavedNav {
-    view: ViewRef,
-    #[serde(default)]
-    flat: bool,
-}
-
-/// One cached view in tab-free mode: keeps scroll, filter, and reading state
-/// across recent switches without drawing a tab strip.
-struct CachedView {
-    view_ref: ViewRef,
-    view: AnyView,
-    focus: FocusHandle,
-    repo_name: Option<String>,
-    item: Option<issue::TabLabel>,
-}
-
-impl CachedView {
-    fn title(&self) -> SharedString {
-        match &self.item {
-            Some(item) => format!("#{} {}", item.number, item.title).into(),
-            None => self.view_ref.title_with(self.repo_name.as_deref()),
-        }
-    }
-
-    fn reload_labels(&mut self, store: &Entity<Store>, cx: &App) {
-        let (repo_name, item) = resolve_labels(store, &self.view_ref, cx);
-        self.repo_name = repo_name;
-        self.item = item;
-    }
-}
-
-fn resolve_labels(store: &Entity<Store>, view_ref: &ViewRef, cx: &App) -> (Option<String>, Option<issue::TabLabel>) {
-    let db = store.read(cx).db();
-    let repo_name = view_ref.repo_id().and_then(|id| db.read(|c| repo::full_name(c, id)).ok().flatten());
-    let item = match *view_ref {
-        ViewRef::Pr { id } | ViewRef::Issue { id } => db.read(|c| issue::tab_label(c, id)).ok().flatten(),
-        _ => None,
-    };
-    (repo_name, item)
-}
-
-/// Tab-free workspace navigation: one active view, an LRU view cache, back/forward
-/// history, and an MRU list for the `Ctrl+Tab` switcher.
-struct SingleNav {
-    store: Entity<Store>,
-    cache: Vec<CachedView>,
-    active: ViewRef,
-    history: Vec<ViewRef>,
-    history_ix: usize,
-    recents: Vec<ViewRef>,
-}
-
-impl SingleNav {
-    fn new(store: Entity<Store>, initial: ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> Self {
-        let built = app_views::build(&store, &initial, flat, window, cx);
-        let (repo_name, item) = resolve_labels(&store, &initial, cx);
-        let entry = CachedView {
-            view_ref: initial.clone(),
-            view: built.view,
-            focus: built.focus,
-            repo_name,
-            item,
-        };
-        Self {
-            store,
-            cache: vec![entry],
-            active: initial.clone(),
-            history: vec![initial.clone()],
-            history_ix: 0,
-            recents: vec![initial],
-        }
-    }
-
-    fn ensure(&mut self, view_ref: &ViewRef, flat: bool, window: &mut Window, cx: &mut App) -> usize {
-        if let Some(ix) = self.cache.iter().position(|c| &c.view_ref == view_ref) {
-            return ix;
-        }
-        let built = app_views::build(&self.store, view_ref, flat, window, cx);
-        let (repo_name, item) = resolve_labels(&self.store, view_ref, cx);
-        self.cache.push(CachedView {
-            view_ref: view_ref.clone(),
-            view: built.view,
-            focus: built.focus,
-            repo_name,
-            item,
-        });
-        if self.cache.len() > MAX_CACHE {
-            // Evict the cached view farthest back (or absent) in MRU order,
-            // never evicting the newly added view, the active view, or a view
-            // with an open reply box.
-            let victim = self
-                .cache
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| {
-                    &c.view_ref != view_ref
-                        && c.view_ref != self.active
-                        && !app_views::has_open_reply(&c.view, cx)
-                })
-                .max_by_key(|(_, c)| {
-                    self.recents.iter().position(|r| r == &c.view_ref).unwrap_or(usize::MAX)
-                })
-                .map(|(i, _)| i);
-            if let Some(i) = victim {
-                let evicted = self.cache.remove(i);
-                app_views::flush(&evicted.view, cx);
-            }
-        }
-        self.cache.iter().position(|c| &c.view_ref == view_ref).expect("just inserted")
-    }
-
-    fn touch_recent(&mut self, view_ref: &ViewRef) {
-        self.recents.retain(|r| r != view_ref);
-        self.recents.insert(0, view_ref.clone());
-        self.recents.truncate(MAX_RECENTS);
-    }
-
-    fn open(&mut self, view_ref: ViewRef, window: &mut Window, cx: &mut App) -> FocusHandle {
-        let ix = self.ensure(&view_ref, false, window, cx);
-        if self.history.get(self.history_ix) != Some(&view_ref) {
-            self.history.truncate(self.history_ix + 1);
-            self.history.push(view_ref.clone());
-            if self.history.len() > MAX_HISTORY {
-                self.history.remove(0);
-            }
-            self.history_ix = self.history.len() - 1;
-        }
-        self.touch_recent(&view_ref);
-        self.active = view_ref;
-        self.cache[ix].focus.clone()
-    }
-
-    fn go_to(&mut self, view_ref: ViewRef, window: &mut Window, cx: &mut App) -> (FocusHandle, AnyView) {
-        let target = self
-            .recents
-            .iter()
-            .find(|r| r.same_kind(&view_ref) && self.cache.iter().any(|c| &c.view_ref == *r))
-            .cloned()
-            .unwrap_or(view_ref);
-        let focus = self.open(target, window, cx);
-        let view = self.active_entry().view.clone();
-        (focus, view)
-    }
-
-    fn go_back(&mut self, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
-        if self.history_ix == 0 {
-            return None;
-        }
-        self.history_ix -= 1;
-        let target = self.history[self.history_ix].clone();
-        let ix = self.ensure(&target, false, window, cx);
-        self.touch_recent(&target);
-        self.active = target;
-        Some(self.cache[ix].focus.clone())
-    }
-
-    fn go_forward(&mut self, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
-        if self.history_ix + 1 >= self.history.len() {
-            return None;
-        }
-        self.history_ix += 1;
-        let target = self.history[self.history_ix].clone();
-        let ix = self.ensure(&target, false, window, cx);
-        self.touch_recent(&target);
-        self.active = target;
-        Some(self.cache[ix].focus.clone())
-    }
-
-    fn set_view_ref(&mut self, new_ref: ViewRef, cx: &mut App) {
-        let old = self.active.clone();
-        if new_ref != old {
-            // Drop any stale cached view that already had `new_ref` so the
-            // active (focused) view stays the sole entry for `new_ref`.
-            if let Some(dup_ix) = self.cache.iter().position(|c| c.view_ref == new_ref) {
-                let evicted = self.cache.remove(dup_ix);
-                app_views::flush(&evicted.view, cx);
-            }
-        }
-        if let Some(entry) = self.cache.iter_mut().find(|c| c.view_ref == old) {
-            entry.view_ref = new_ref.clone();
-            entry.reload_labels(&self.store, cx);
-        }
-        if let Some(slot) = self.history.get_mut(self.history_ix) {
-            *slot = new_ref.clone();
-        }
-        self.recents.retain(|r| r != &old && r != &new_ref);
-        self.recents.insert(0, new_ref.clone());
-        self.recents.truncate(MAX_RECENTS);
-        self.active = new_ref;
-    }
-
-    fn reload_labels(&mut self, cx: &App) {
-        for entry in &mut self.cache {
-            entry.reload_labels(&self.store, cx);
-        }
-    }
-
-    fn flush_all(&self, cx: &mut App) {
-        for entry in &self.cache {
-            app_views::flush(&entry.view, cx);
-        }
-    }
-
-    fn active_entry(&self) -> &CachedView {
-        self.cache.iter().find(|c| c.view_ref == self.active).unwrap_or(&self.cache[0])
-    }
-
-    fn can_back(&self) -> bool {
-        self.history_ix > 0
-    }
-
-    fn can_forward(&self) -> bool {
-        self.history_ix + 1 < self.history.len()
-    }
-
-    fn label_of(&self, view_ref: &ViewRef, cx: &App) -> SharedString {
-        if let Some(entry) = self.cache.iter().find(|c| &c.view_ref == view_ref) {
-            return entry.title();
-        }
-        let (repo_name, item) = resolve_labels(&self.store, view_ref, cx);
-        match item {
-            Some(item) => format!("#{} {}", item.number, item.title).into(),
-            None => view_ref.title_with(repo_name.as_deref()),
-        }
-    }
-
-    fn nav_state(&self, cx: &App) -> titlebar::NavState {
-        let back_label = self.history_ix.checked_sub(1).and_then(|i| self.history.get(i)).map(|v| self.label_of(v, cx));
-        let forward_label = self.history.get(self.history_ix + 1).map(|v| self.label_of(v, cx));
-        titlebar::NavState {
-            can_back: self.can_back(),
-            can_forward: self.can_forward(),
-            back_label,
-            forward_label,
-        }
-    }
-
-    fn recent_items(&self, cx: &App) -> Vec<RecentItem> {
-        let drafts = self.store.read(cx).drafts().read(cx);
-        let build = |view_ref: &ViewRef| -> RecentItem {
-            let (repo_name, item) = match self.cache.iter().find(|c| &c.view_ref == view_ref) {
-                Some(entry) => (entry.repo_name.clone(), entry.item.clone()),
-                None => resolve_labels(&self.store, view_ref, cx),
-            };
-            let title = match &item {
-                Some(item) => format!("#{} {}", item.number, item.title).into(),
-                None => view_ref.title_with(repo_name.as_deref()),
-            };
-            let subtitle = item.as_ref().map(|i| SharedString::from(i.repo.clone()));
-            let draft_count = match *view_ref {
-                ViewRef::Pr { id } => drafts.count(id),
-                _ => 0,
-            };
-            RecentItem {
-                view_ref: view_ref.clone(),
-                title,
-                subtitle,
-                item,
-                drafts: draft_count,
-                current: view_ref == &self.active,
-            }
-        };
-        let mut out: Vec<RecentItem> = self.recents.iter().map(build).collect();
-        // Always include PRs with unsent inline drafts so they are never lost.
-        for (pr_id, _) in drafts.prs() {
-            let view_ref = ViewRef::Pr { id: pr_id };
-            if !out.iter().any(|item| item.view_ref == view_ref) {
-                out.push(build(&view_ref));
-            }
-        }
-        out
-    }
-
-    fn dump(&self, cx: &App) -> SavedNav {
-        let flat = app_views::flat_of(&self.active_entry().view, cx).unwrap_or(false);
-        SavedNav { view: self.active.clone(), flat }
-    }
-}
 
 /// The width of the nav box as last drawn (a GPUI global), so a new list view
 /// knows its pane's width before its first layout.
@@ -404,7 +124,8 @@ pub struct Workspace {
     /// The account this window shows. Every read and write goes here.
     store: Entity<Store>,
     nav: SingleNav,
-    footer: Entity<Footer>,
+    sync: Entity<SyncWatch>,
+    account: Entity<AccountBlock>,
     pinned: Vec<RepoSummary>,
     inbox_unread: u32,
     /// The labelled sidebar is shown; false: the icon rail (Ctrl+B). The
@@ -416,34 +137,15 @@ pub struct Workspace {
     window_width: Pixels,
     /// False in a bench run: it neither loads nor overwrites the user's layout.
     save_layout: bool,
-    /// The command palette, while open, and the focus it came from.
-    palette: Option<Entity<Palette>>,
-    palette_return: Option<FocusHandle>,
-    _palette_subscription: Option<Subscription>,
-    /// The `Ctrl+Tab` recent-item switcher, while open, and the focus it came from.
-    recents: Option<Entity<Recents>>,
-    recents_return: Option<FocusHandle>,
-    _recents_subscription: Option<Subscription>,
-    /// The sign-in dialog, while open, and the focus it came from.
-    sign_in: Option<Entity<SignIn>>,
-    sign_in_return: Option<FocusHandle>,
-    _sign_in_subscription: Option<Subscription>,
-    /// The "Appearance…" dialog, while open, and the focus it came from.
-    appearance: Option<Entity<Appearance>>,
-    appearance_return: Option<FocusHandle>,
-    _appearance_subscription: Option<Subscription>,
-    /// The "Merge all green" dialog, while open, and the focus it came from.
-    merge_batch: Option<Entity<MergeBatch>>,
-    merge_batch_return: Option<FocusHandle>,
-    _merge_batch_subscription: Option<Subscription>,
+    palette: Overlay<Palette>,
+    /// The `Ctrl+Tab` recent-item switcher.
+    recents: Overlay<Recents>,
+    sign_in: Overlay<SignIn>,
+    appearance: Overlay<Appearance>,
+    /// The "Merge all green" dialog.
+    merge_batch: Overlay<MergeBatch>,
     /// `--open-menu`: menus shown at launch for screenshots.
     menu_preview: Vec<Entity<PopupMenu>>,
-    /// The palette and dialogs as drawn, kept while they animate out.
-    palette_exit: motion::Exiting<Palette>,
-    recents_exit: motion::Exiting<Recents>,
-    sign_in_exit: motion::Exiting<SignIn>,
-    appearance_exit: motion::Exiting<Appearance>,
-    merge_batch_exit: motion::Exiting<MergeBatch>,
     _save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -472,12 +174,14 @@ impl Workspace {
         };
         let nav = SingleNav::new(store.clone(), initial, flat, window, cx);
 
-        let footer = cx.new(|cx| Footer::new(store.clone(), cx));
+        let sync = cx.new(|cx| SyncWatch::new(store.clone(), cx));
+        let ws = cx.weak_entity();
+        let account = cx.new(|cx| AccountBlock::new(ws, store.clone(), sync.clone(), cx));
         let drafts = store.read(cx).drafts().clone();
         let subscriptions = vec![
-            cx.subscribe_in(&footer, window, |this, _, ev: &FooterEvent, window, cx| match ev {
-                FooterEvent::SignIn => this.open_sign_in(window, cx),
-                FooterEvent::Switch(store) => this.switch_to(store.clone(), window, cx),
+            cx.subscribe_in(&sync, window, |this, _, ev: &SyncEvent, window, cx| match ev {
+                SyncEvent::SignIn => this.open_sign_in(window, cx),
+                SyncEvent::Switch(store) => this.switch_to(store.clone(), window, cx),
             }),
             cx.observe_global::<Accounts>(|_, cx| cx.notify()),
             // GPUI also calls this once after the window opens; act only on
@@ -504,34 +208,20 @@ impl Workspace {
         let mut this = Self {
             store,
             nav,
-            footer,
+            sync,
+            account,
             pinned: Vec::new(),
             inbox_unread: 0,
             sidebar_open,
             narrow_open: false,
             window_width: window.viewport_size().width,
             save_layout,
-            palette: None,
-            palette_return: None,
-            _palette_subscription: None,
-            recents: None,
-            recents_return: None,
-            _recents_subscription: None,
-            sign_in: None,
-            sign_in_return: None,
-            _sign_in_subscription: None,
-            appearance: None,
-            appearance_return: None,
-            _appearance_subscription: None,
-            merge_batch: None,
-            merge_batch_return: None,
-            _merge_batch_subscription: None,
+            palette: Default::default(),
+            recents: Default::default(),
+            sign_in: Default::default(),
+            appearance: Default::default(),
+            merge_batch: Default::default(),
             menu_preview: Vec::new(),
-            palette_exit: Default::default(),
-            recents_exit: Default::default(),
-            sign_in_exit: Default::default(),
-            appearance_exit: Default::default(),
-            merge_batch_exit: Default::default(),
             _save_task: None,
             _subscriptions: subscriptions,
         };
@@ -608,45 +298,59 @@ impl Workspace {
         self.open_recents(true, window, cx);
     }
 
-    fn open_recents(&mut self, step_back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-            return;
-        }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
-        if self.sign_in.is_some() || self.appearance.is_some() || self.merge_batch.is_some() {
-            return;
-        }
-        let items = self.nav.recent_items(cx);
-        if items.is_empty() {
-            return;
-        }
-        self.recents_return = window.focused(cx);
-        let recents = cx.new(|cx| Recents::new(items, step_back, window, cx));
-        self._recents_subscription = Some(cx.subscribe_in(&recents, window, Self::on_recents_event));
-        self.recents = Some(recents);
-        cx.notify();
+    /// A dialog is open. Another one waits for it, except the automatic
+    /// sign-in prompt: `SyncWatch` sends that only once.
+    fn dialog_open(&self) -> bool {
+        self.sign_in.is_open() || self.appearance.is_open() || self.merge_batch.is_open()
     }
 
-    fn close_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.recents = None;
-        self._recents_subscription = None;
-        match self.recents_return.take() {
+    /// Close the palette and the recent items, whichever is open.
+    fn close_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_open() {
+            self.close_palette(window, cx);
+        }
+        if self.recents.is_open() {
+            self.close_recents(window, cx);
+        }
+    }
+
+    /// Give the focus back to `focus`, or to the active view, after an
+    /// overlay closed.
+    fn focus_back(&self, focus: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        match focus {
             Some(focus) => window.focus(&focus, cx),
             None => self.focus_active(window, cx),
         }
         cx.notify();
     }
 
+    fn open_recents(&mut self, step_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.recents.is_open();
+        self.close_popups(window, cx);
+        if was_open || self.dialog_open() {
+            return;
+        }
+        let items = self.nav.recent_items(cx);
+        if items.is_empty() {
+            return;
+        }
+        let focus = window.focused(cx);
+        let recents = cx.new(|cx| Recents::new(items, step_back, window, cx));
+        let events = cx.subscribe_in(&recents, window, Self::on_recents_event);
+        self.recents.show(recents, focus, events);
+        cx.notify();
+    }
+
+    fn close_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.recents.close();
+        self.focus_back(focus, window, cx);
+    }
+
     fn on_recents_event(&mut self, _: &Entity<Recents>, event: &RecentsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             RecentsEvent::Dismiss => self.close_recents(window, cx),
             RecentsEvent::Open(view_ref) => {
-                self.recents = None;
-                self._recents_subscription = None;
-                self.recents_return = None;
+                self.recents.close();
                 self.open(view_ref.clone(), window, cx);
             }
         }
@@ -668,18 +372,16 @@ impl Workspace {
     }
 
     fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
+        let was_open = self.palette.is_open();
+        self.close_popups(window, cx);
+        if was_open {
             return;
         }
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-        }
-        self.palette_return = window.focused(cx);
-        let auth = self.footer.read(cx).auth().cloned();
+        let focus = window.focused(cx);
+        let auth = self.sync.read(cx).auth().cloned();
         let palette = cx.new(|cx| Palette::new(self.store.clone(), &self.pinned, auth.as_ref(), window, cx));
-        self._palette_subscription = Some(cx.subscribe_in(&palette, window, Self::on_palette_event));
-        self.palette = Some(palette);
+        let events = cx.subscribe_in(&palette, window, Self::on_palette_event);
+        self.palette.show(palette, focus, events);
         cx.notify();
     }
 
@@ -693,36 +395,29 @@ impl Workspace {
         self.open_sign_in_with(false, window, cx);
     }
 
-    /// Show the sign-in dialog (once the footer has read the sign-in state).
+    /// Show the sign-in dialog (once [`SyncWatch`] has read the sign-in state).
     fn open_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_sign_in_with(true, window, cx);
     }
 
     fn open_sign_in_with(&mut self, remember_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(auth) = self.footer.read(cx).auth().cloned() else { return };
-        if self.sign_in.is_some() {
+        let Some(auth) = self.sync.read(cx).auth().cloned() else { return };
+        // "Add account…" waits for an open dialog, the automatic prompt does not.
+        if self.sign_in.is_open() || (!remember_focus && self.dialog_open()) {
             return;
         }
-        // "Add account…" waits for an open dialog. The automatic prompt does
-        // not: the footer sends it only once.
-        if !remember_focus && (self.appearance.is_some() || self.merge_batch.is_some()) {
-            return;
-        }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-        }
-        self.sign_in_return = remember_focus.then(|| window.focused(cx)).flatten();
+        self.close_popups(window, cx);
+        let focus = remember_focus.then(|| window.focused(cx)).flatten();
         let dialog = cx.new(|cx| SignIn::new(self.store.clone(), auth, window, cx));
-        self._sign_in_subscription = Some(cx.subscribe_in(&dialog, window, |this, _, ev: &SignInEvent, window, cx| {
-            this.close_sign_in(window, cx);
+        let events = cx.subscribe_in(&dialog, window, |this, dialog, ev: &SignInEvent, window, cx| {
+            dialog.update(cx, |dialog, _| dialog.cancel());
+            let focus = this.sign_in.close();
+            this.focus_back(focus, window, cx);
             if let SignInEvent::Done { switch: Some(store) } = ev {
                 this.switch_to(store.clone(), window, cx);
             }
-        }));
-        self.sign_in = Some(dialog);
+        });
+        self.sign_in.show(dialog, focus, events);
         cx.notify();
     }
 
@@ -736,7 +431,7 @@ impl Workspace {
     /// Appearance dialog is open it shows the mode being edited instead.
     fn on_system_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let system = cx.try_global::<crate::theme::Choices>().is_none_or(|c| c.mode.is_none());
-        if system && self.appearance.is_none() {
+        if system && !self.appearance.is_open() {
             crate::theme::apply(None, Some(window), cx);
         } else {
             crate::theme::sync_title_bar(window, cx.palette().dark);
@@ -758,28 +453,17 @@ impl Workspace {
 
     /// Show the "Appearance…" dialog (from the rail's theme menu or Ctrl+K).
     pub(crate) fn open_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.appearance.is_some() || self.sign_in.is_some() {
+        if self.dialog_open() {
             return;
         }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-        }
-        self.appearance_return = window.focused(cx);
+        self.close_popups(window, cx);
+        let focus = window.focused(cx);
         let dialog = cx.new(|cx| Appearance::new(self.store.clone(), window, cx));
-        self._appearance_subscription =
-            Some(cx.subscribe_in(&dialog, window, |this, _, _: &AppearanceEvent, window, cx| {
-                this.appearance = None;
-                this._appearance_subscription = None;
-                match this.appearance_return.take() {
-                    Some(focus) => window.focus(&focus, cx),
-                    None => this.focus_active(window, cx),
-                }
-                cx.notify();
-            }));
-        self.appearance = Some(dialog);
+        let events = cx.subscribe_in(&dialog, window, |this, _, _: &AppearanceEvent, window, cx| {
+            let focus = this.appearance.close();
+            this.focus_back(focus, window, cx);
+        });
+        self.appearance.show(dialog, focus, events);
         cx.notify();
     }
 
@@ -787,7 +471,7 @@ impl Workspace {
     /// `font_size`. While the Appearance dialog is open its choice changes
     /// instead: Done saves it, Cancel puts it back.
     pub(crate) fn step_font_size(&mut self, bigger: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.appearance.clone() {
+        if let Some(dialog) = self.appearance.view().cloned() {
             dialog.update(cx, |dialog, cx| dialog.step_size(bigger, window, cx));
             return;
         }
@@ -805,7 +489,7 @@ impl Workspace {
 
     /// The open "Appearance…" dialog, if any.
     pub(crate) fn appearance(&self) -> Option<&Entity<Appearance>> {
-        self.appearance.as_ref()
+        self.appearance.view()
     }
 
     fn on_open_merge_batch(&mut self, action: &OpenMergeBatch, window: &mut Window, cx: &mut Context<Self>) {
@@ -814,58 +498,30 @@ impl Workspace {
 
     /// Show the "Merge all green" dialog for `ids`.
     pub(crate) fn open_merge_batch(&mut self, ids: Vec<fl_types::IssueId>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.merge_batch.is_some() || self.sign_in.is_some() || self.appearance.is_some() {
+        if self.dialog_open() {
             return;
         }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
-        }
-        if self.recents.is_some() {
-            self.close_recents(window, cx);
-        }
-        self.merge_batch_return = window.focused(cx);
+        self.close_popups(window, cx);
+        let focus = window.focused(cx);
         let dialog = cx.new(|cx| MergeBatch::new(self.store.clone(), ids, window, cx));
-        self._merge_batch_subscription =
-            Some(cx.subscribe_in(&dialog, window, |this, _, _: &MergeBatchEvent, window, cx| {
-                this.merge_batch = None;
-                this._merge_batch_subscription = None;
-                match this.merge_batch_return.take() {
-                    Some(focus) => window.focus(&focus, cx),
-                    None => this.focus_active(window, cx),
-                }
-                cx.notify();
-            }));
-        self.merge_batch = Some(dialog);
+        let events = cx.subscribe_in(&dialog, window, |this, _, _: &MergeBatchEvent, window, cx| {
+            let focus = this.merge_batch.close();
+            this.focus_back(focus, window, cx);
+        });
+        self.merge_batch.show(dialog, focus, events);
         cx.notify();
     }
 
     /// The open "Merge all green" dialog, if any.
     #[cfg(test)]
     pub(crate) fn merge_batch(&self) -> Option<&Entity<MergeBatch>> {
-        self.merge_batch.as_ref()
-    }
-
-    fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.sign_in.take() {
-            dialog.update(cx, |dialog, _| dialog.cancel());
-        }
-        self._sign_in_subscription = None;
-        match self.sign_in_return.take() {
-            Some(focus) => window.focus(&focus, cx),
-            None => self.focus_active(window, cx),
-        }
-        cx.notify();
+        self.merge_batch.view()
     }
 
     /// Hide the palette and give focus back to where it came from.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        self._palette_subscription = None;
-        match self.palette_return.take() {
-            Some(focus) => window.focus(&focus, cx),
-            None => self.focus_active(window, cx),
-        }
-        cx.notify();
+        let focus = self.palette.close();
+        self.focus_back(focus, window, cx);
     }
 
     fn on_palette_event(&mut self, _: &Entity<Palette>, event: &PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -891,9 +547,11 @@ impl Workspace {
                 let db = store.read(cx).db().clone();
                 let task = cx.background_spawn(async move { db.write(|c| views::delete(c, id)) });
                 cx.spawn(async move |_, cx| {
-                    if task.await.is_ok() {
-                        cx.update(|cx| Store::emit_changed(&store, Scope::VIEWS, cx));
-                    }
+                    let result = task.await;
+                    cx.update(|cx| match result {
+                        Ok(_) => Store::emit_changed(&store, Scope::VIEWS, cx),
+                        Err(e) => Store::notice(&store, format!("Cannot delete the view: {e:#}"), cx),
+                    });
                 })
                 .detach();
             }
@@ -955,7 +613,7 @@ impl Workspace {
     }
 
     pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
-        self.footer.update(cx, |footer, cx| footer.sign_out(cx));
+        self.sync.update(cx, |sync, cx| sync.sign_out(cx));
     }
 
     fn on_sign_out(&mut self, _: &SignOut, _: &mut Window, cx: &mut Context<Self>) {
@@ -999,7 +657,7 @@ impl Workspace {
         let save_layout = self.save_layout;
         // Not inside this workspace's update: the new one replaces it. The
         // old account leaves the list before the new workspace is built, so
-        // its footer does not watch it.
+        // its `SyncWatch` does not watch it.
         window.defer(cx, move |window, cx| {
             let only = next.is_none();
             if let Some(next) = next
@@ -1032,9 +690,9 @@ impl Workspace {
         });
     }
 
-    /// The sign-in state, once the footer has read it.
+    /// The sign-in state, once read.
     pub(crate) fn auth<'a>(&self, cx: &'a App) -> Option<&'a fl_types::AuthState> {
-        self.footer.read(cx).auth()
+        self.sync.read(cx).auth()
     }
 
     /// Focus the active view.
@@ -1049,8 +707,8 @@ impl Workspace {
     }
 
     #[cfg(test)]
-    pub(crate) fn footer(&self) -> &Entity<Footer> {
-        &self.footer
+    pub(crate) fn sync_watch(&self) -> &Entity<SyncWatch> {
+        &self.sync
     }
 
     #[cfg(test)]
@@ -1061,19 +719,19 @@ impl Workspace {
     /// The open sign-in dialog, if any.
     #[cfg(test)]
     pub(crate) fn sign_in(&self) -> Option<&Entity<SignIn>> {
-        self.sign_in.as_ref()
+        self.sign_in.view()
     }
 
     /// The open command palette, if any.
     #[cfg(test)]
     pub(crate) fn palette(&self) -> Option<&Entity<Palette>> {
-        self.palette.as_ref()
+        self.palette.view()
     }
 
     /// The open `Ctrl+Tab` recent-item switcher, if any.
     #[cfg(test)]
     pub(crate) fn recents(&self) -> Option<&Entity<Recents>> {
-        self.recents.as_ref()
+        self.recents.view()
     }
 
     /// Cached views in visit order (active one marked `*`).
@@ -1218,65 +876,98 @@ fn warn_on_quit(window: &mut Window, cx: &App) {
     });
 }
 
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.nav.active.clone();
-        let titlebar_nav = self.nav.nav_state(cx);
-        cx.set_global(NavContext { back_label: titlebar_nav.back_label.clone() });
-        let draft_prs = self.store.read(cx).drafts().read(cx).prs();
-        let auth = self.footer.read(cx).auth();
-        let signed_in = auth.is_none_or(|a| a.signed_in);
-        let login = match auth {
-            Some(a) if a.signed_in => Some(a.login.clone().unwrap_or_else(|| "?".to_owned())),
-            Some(_) => Accounts::login_of(&self.store, cx),
-            None if !self.store.read(cx).read_only() => Accounts::login_of(&self.store, cx),
-            None => None,
-        };
-        let (ws, pinned, login) = (cx.entity(), &self.pinned, login.as_deref());
+impl Workspace {
+    /// The sidebar or the rail, in a box whose width eases to its own: the
+    /// sidebar is clipped while the box grows, the rail sits at the left of a
+    /// shrinking box.
+    fn navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.window_width != window.viewport_size().width {
             self.window_width = window.viewport_size().width;
             self.narrow_open = false;
         }
-        let nav = if self.shows_sidebar() {
-            sidebar::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login, cx).into_any_element()
-        } else {
-            rail::render(&ws, Some(&active), self.inbox_unread, pinned, &draft_prs, login.map(|l| (l, signed_in)), cx).into_any_element()
+        let active = self.nav.active.clone();
+        let draft_prs = self.store.read(cx).drafts().read(cx).prs();
+        let sidebar = self.shows_sidebar();
+        self.account.update(cx, |account, _| account.rail = !sidebar);
+        let nav = Nav {
+            ws: &cx.entity(),
+            active: &active,
+            inbox_unread: self.inbox_unread,
+            pinned: &self.pinned,
+            draft_prs: &draft_prs,
+            account: &self.account,
         };
-        // The new nav shows at once in a box whose width eases to its own:
-        // the sidebar is clipped while the box grows, the rail sits at the
-        // left of a shrinking box.
-        let nav_width = if self.shows_sidebar() { crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()) } else { px(RAIL_WIDTH) };
-        let nav_width = crate::motion::ease_to("nav-width", f32::from(nav_width), crate::motion::SIDEBAR, window, cx);
-        cx.set_global(NavWidth(nav_width));
-        let nav = div()
+        let (nav, width) = if sidebar {
+            (sidebar::render(&nav, cx).into_any_element(), crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()))
+        } else {
+            (rail::render(&nav, cx).into_any_element(), px(RAIL_WIDTH))
+        };
+        let width = motion::ease_to("nav-width", f32::from(width), motion::SIDEBAR, window, cx);
+        cx.set_global(NavWidth(width));
+        div()
             .id("nav")
             .test_support()
-            .w(px(nav_width))
+            .w(px(width))
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .bg(cx.palette().surface)
-            .child(nav);
-        let main_pane = {
-            let view = self.nav.active_entry().view.clone();
-            let id = ElementId::NamedInteger("view-enter".into(), view.entity_id().as_u64());
-            let content = div()
-                .size_full()
-                .border_l_1()
-                .border_color(cx.palette().border)
-                .child(view);
-            crate::motion::fade_in(id, content, crate::motion::TAB)
+            .child(nav)
+            .into_any_element()
+    }
+
+    /// The active view. One item or page fills a sheet; a list sits on the
+    /// frame (and has a sheet for its reading pane).
+    fn main_pane(&self, cx: &App) -> impl IntoElement + use<> {
+        let view = self.nav.active_entry().view.clone();
+        let id = ElementId::NamedInteger("view-enter".into(), view.entity_id().as_u64());
+        let content = match self.nav.active {
+            ViewRef::Repo { .. } | ViewRef::Issue { .. } | ViewRef::Pr { .. } | ViewRef::Settings => sheet(view, cx.palette()),
+            _ => div().size_full().child(view),
         };
-        // Overlays draw while they enter and, after closing, while they
-        // exit (as an inert copy).
-        let palette = self.palette_exit.sample("palette", self.palette.as_ref(), motion::MENU, window, cx);
-        let recents = self.recents_exit.sample("recents", self.recents.as_ref(), motion::MENU, window, cx);
-        let sign_in = self.sign_in_exit.sample("sign-in", self.sign_in.as_ref(), motion::DIALOG, window, cx);
-        let appearance = self.appearance_exit.sample("appearance", self.appearance.as_ref(), motion::DIALOG, window, cx);
-        let merge_batch = self.merge_batch_exit.sample("merge-batch", self.merge_batch.as_ref(), motion::DIALOG, window, cx);
-        v_flex()
-            .id("workspace")
-            .key_context("Workspace")
+        motion::fade_in(id, content, motion::TAB)
+    }
+
+    /// The palette, the recent items and the dialogs. They draw while they
+    /// enter and, after closing, while they exit (as an inert copy).
+    fn overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let dim = cx.palette().backdrop;
+        let (menu, dialog) = (motion::MENU, motion::DIALOG);
+        let close_palette = cx.processor(|this, _: (), window, cx| this.close_palette(window, cx));
+        let close_recents = cx.processor(|this, _: (), window, cx| this.close_recents(window, cx));
+        let palette = self.palette.sample("palette", menu, window, cx);
+        let recents = self.recents.sample("recents", menu, window, cx);
+        let sign_in = self.sign_in.sample("sign-in", dialog, window, cx);
+        let merge_batch = self.merge_batch.sample("merge-batch", dialog, window, cx);
+        let appearance = self.appearance.sample("appearance", dialog, window, cx);
+        [
+            palette.map(|o| o.popup("palette-backdrop", move |window, cx| close_palette((), window, cx))),
+            recents.map(|o| o.popup("recents-backdrop", move |window, cx| close_recents((), window, cx))),
+            sign_in.map(|o| o.dialog("signin-backdrop", 120., Some(dim))),
+            merge_batch.map(|o| o.dialog("merge-batch-backdrop", 96., Some(dim))),
+            // Not dimmed: the app behind it shows each change live.
+            appearance.map(|o| o.dialog("appearance-backdrop", 48., None)),
+            motion::closing_menu(cx),
+            self.previewed_menus(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The `--open-menu` menus, with the same enter motion as a menu opened by
+    /// its button.
+    fn previewed_menus(&self) -> Option<AnyElement> {
+        let menus = self.menu_preview.iter().map(|menu| {
+            let id = ElementId::NamedInteger("menu-enter".into(), menu.entity_id().as_u64());
+            motion::enter(id, div().child(menu.clone()), motion::MENU, 6.)
+        });
+        let row = h_flex().absolute().top(px(48.)).left(px(64.)).gap(px(12.)).items_start().children(menus);
+        (!self.menu_preview.is_empty()).then(|| deferred(row).with_priority(3).into_any_element())
+    }
+
+    /// The workspace's actions and the mouse's back / forward buttons.
+    fn with_actions(root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        root.key_context("Workspace")
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_open_view))
             .on_action(cx.listener(Self::on_go_to))
@@ -1305,11 +996,23 @@ impl Render for Workspace {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
             )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let nav_state = self.nav.nav_state();
+        cx.set_global(NavContext { back_label: nav_state.back_label.clone() });
+        let nav = self.navigation(window, cx);
+        let main_pane = self.main_pane(cx);
+        let overlays = self.overlays(window, cx);
+        let p = *cx.palette();
+        Self::with_actions(v_flex().id("workspace"), cx)
             .size_full()
-            .bg(cx.palette().surface)
-            .text_color(cx.palette().text)
+            .bg(p.surface)
+            .text_color(p.text)
             .text_body()
-            .child(crate::titlebar::render(titlebar_nav, cx))
+            .child(crate::titlebar::render(nav_state, self.shows_sidebar(), cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -1318,129 +1021,7 @@ impl Render for Workspace {
                     .child(nav)
                     .child(div().flex_1().min_w_0().h_full().child(main_pane)),
             )
-            .child(self.footer.clone())
-            .children(palette.map(|(palette, t, live)| {
-                // Over the main pane; a click outside the box closes it.
-                deferred(
-                    overlay::backdrop("palette-backdrop", live)
-                        .when(live, |d| {
-                            d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
-                        })
-                        .child(
-                            div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
-                                div()
-                                    .id("palette-box")
-                                    .relative()
-                                    .occlude()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .child(palette)
-                                    .when(!live, |d| d.child(motion::shield())),
-                                t,
-                                6.,
-                            )),
-                        ),
-                )
-                .with_priority(1)
-            }))
-            .children(recents.map(|(recents, t, live)| {
-                deferred(
-                    overlay::backdrop("recents-backdrop", live)
-                        .when(live, |d| {
-                            d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_recents(window, cx)))
-                        })
-                        .child(
-                            div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(
-                                div()
-                                    .id("recents-box")
-                                    .relative()
-                                    .occlude()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .child(recents)
-                                    .when(!live, |d| d.child(motion::shield())),
-                                t,
-                                6.,
-                            )),
-                        ),
-                )
-                .with_priority(1)
-            }))
-            .children(sign_in.map(|(dialog, t, live)| {
-                // Modal: the backdrop takes clicks but does not close it.
-                let backdrop = cx.palette().backdrop;
-                deferred(
-                    overlay::backdrop("signin-backdrop", live)
-                        .bg(backdrop.opacity(backdrop.a * t))
-                        .flex()
-                        .justify_center()
-                        .pt(px(120.))
-                        .child(motion::surface(
-                            div().relative().child(dialog).when(!live, |d| d.child(motion::shield())),
-                            t,
-                            12.,
-                        )),
-                )
-                .with_priority(2)
-            }))
-            .children(merge_batch.map(|(dialog, t, live)| {
-                // Modal like sign-in: the backdrop takes clicks but does not close it.
-                let backdrop = cx.palette().backdrop;
-                deferred(
-                    overlay::backdrop("merge-batch-backdrop", live)
-                        .bg(backdrop.opacity(backdrop.a * t))
-                        .flex()
-                        .justify_center()
-                        .pt(px(96.))
-                        .child(motion::surface(
-                            div().relative().child(dialog).when(!live, |d| d.child(motion::shield())),
-                            t,
-                            12.,
-                        )),
-                )
-                .with_priority(2)
-            }))
-            .children(appearance.map(|(dialog, t, live)| {
-                // Modal, but without a dimmed backdrop: the app behind it
-                // shows each change live.
-                deferred(
-                    overlay::backdrop("appearance-backdrop", live)
-                        .flex()
-                        .justify_center()
-                        .pt(px(48.))
-                        .pb(px(24.))
-                        .items_start()
-                        // A column with a height limit: the dialog shrinks and
-                        // its body scrolls in a low window.
-                        .child(motion::surface(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .max_h_full()
-                                .child(dialog)
-                                .when(!live, |d| d.child(motion::shield())),
-                            t,
-                            12.,
-                        )),
-                )
-                .with_priority(2)
-            }))
-            .children(motion::closing_menu(cx))
-            .children((!self.menu_preview.is_empty()).then(|| {
-                deferred(
-                    h_flex()
-                        .absolute()
-                        .top(px(48.))
-                        .left(px(64.))
-                        .gap(px(12.))
-                        .items_start()
-                        // The same enter motion as a menu opened by its button.
-                        .children(self.menu_preview.iter().map(|menu| {
-                            let id = gpui_kit::ElementId::NamedInteger("menu-enter".into(), menu.entity_id().as_u64());
-                            crate::motion::enter(id, div().child(menu.clone()), crate::motion::MENU, 6.)
-                        })),
-                )
-                .with_priority(3)
-            }))
+            .children(overlays)
     }
 }
 
@@ -1846,6 +1427,34 @@ mod tests {
             assert!(ws.read(cx).recents().is_none());
             assert_eq!(groups(ws.read(cx), cx), [["Inbox", "Home", "*#42 ship stream"]]);
         });
+    }
+
+    /// The Back label comes from the history, not from the database, also when
+    /// that page is no longer cached.
+    #[gpui_kit::test]
+    fn the_back_label_needs_no_database_read(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = open_seeded(
+            cx,
+            dir.path(),
+            "INSERT INTO users(id, login) VALUES (1, 'me');
+             INSERT INTO repos(id, node_id, owner, name, updated_at) VALUES (1, 'R', 'o', 'a', 0);
+             INSERT INTO issues(id, node_id, repo_id, number, is_pr, state, title, author_id, created_at, updated_at)
+               VALUES (7, 'I', 1, 42, 1, 'open', 'ship stream', 1, 0, 10);",
+        );
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open(ViewRef::Pr { id: 7 }, window, cx);
+                ws.open(ViewRef::Home, window, cx);
+                ws.nav.cache.retain(|c| c.view_ref != ViewRef::Pr { id: 7 });
+                // No change event: only a read while drawing would see it.
+                ws.store.read(cx).db().write(|c| c.execute("UPDATE issues SET title = 'other'", [])).unwrap();
+            });
+            window.render_frame(cx);
+            assert_eq!(cx.global::<NavContext>().back_label.as_deref(), Some("#42 ship stream"));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

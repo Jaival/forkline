@@ -2,26 +2,28 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account_block;
 mod accounts;
 mod appearance;
 mod assets;
 mod bench;
 mod drafts;
 mod fonts;
-mod footer;
 mod github;
 mod icons;
 mod menu_preview;
 mod merge_batch;
 mod motion;
-mod overlay;
+mod nav;
 mod palette;
+mod parts;
 mod rail;
 mod recents;
 mod repo_color;
 mod sidebar;
 mod signin;
 mod store;
+mod sync_watch;
 mod text;
 mod theme;
 mod titlebar;

@@ -44,7 +44,7 @@ pub struct Store {
 impl EventEmitter<DataChanged> for Store {}
 
 /// A message for the user about work that ended after its view moved on
-/// (e.g. "Done all" sent after the Inbox tab closed). The footer shows it
+/// (e.g. "Done all" sent after the Inbox tab closed). The error toast shows it
 /// in its toast.
 pub struct Notice(pub gpui_kit::SharedString);
 
@@ -189,7 +189,7 @@ impl Store {
         store.update(cx, |_, cx| cx.emit(DataChanged { scopes }));
     }
 
-    /// Show `text` in the footer toast.
+    /// Show `text` in the error toast.
     pub fn notice(store: &Entity<Self>, text: impl Into<gpui_kit::SharedString>, cx: &mut App) {
         let notice = Notice(text.into());
         store.update(cx, |_, cx| cx.emit(notice));

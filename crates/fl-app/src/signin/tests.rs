@@ -37,7 +37,7 @@ fn dialog(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<Entity<Sign
 
 fn signed_in_as(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
     cx.read(|cx| {
-        let footer = ws.read(cx).footer().read(cx);
+        let footer = ws.read(cx).sync_watch().read(cx);
         footer.auth().filter(|a| a.signed_in).map(|a| a.login.clone().unwrap_or_default())
     })
 }
@@ -63,7 +63,7 @@ fn signed_out(cx: &mut TestAppContext, dir: &std::path::Path, api: &str) -> (Any
 fn signed_in_opens_no_dialog(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, ws) = open_seeded(cx, dir.path(), "");
-    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
     assert!(dialog(cx, &ws).is_none());
 }
 
@@ -88,7 +88,7 @@ fn signed_out_opens_the_dialog_until_dismissed(cx: &mut TestAppContext) {
     assert!(dialog(cx, &ws).is_none());
 
     // The footer link opens it again.
-    click(cx, handle, "footer-sign-in");
+    click(cx, handle, "sync-sign-in");
     assert!(dialog(cx, &ws).is_some());
 }
 

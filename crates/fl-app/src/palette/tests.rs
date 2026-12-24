@@ -81,7 +81,7 @@ fn enter_runs_the_selected_command(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn signed_in_offers_sign_out_and_it_signs_out(cx: &mut TestAppContext) {
     let (handle, ws, _dir) = start(cx);
-    let signed_in = |cx: &mut TestAppContext| cx.read(|cx| ws.read(cx).footer().read(cx).auth().map(|a| a.signed_in));
+    let signed_in = |cx: &mut TestAppContext| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().map(|a| a.signed_in));
     crate::test_support::wait_for(cx, "auth read", |cx| signed_in(cx).is_some());
     press(cx, handle, "ctrl-k");
     let l = labels(cx, &ws);
@@ -188,4 +188,22 @@ fn delete_view_removes_the_row(cx: &mut TestAppContext) {
     assert!(left.is_empty());
     press(cx, handle, "ctrl-k");
     assert!(!has(&labels(cx, &ws), "View: Bugs"));
+}
+
+/// A write that fails says so, and the view stays.
+#[gpui_kit::test]
+fn a_failed_delete_view_shows_a_notice(cx: &mut TestAppContext) {
+    let (handle, ws, _dir) = start(cx);
+    let db = cx.read(|cx| crate::accounts::Accounts::active(cx).read(cx).db().clone());
+    db.write(|c| {
+        c.execute_batch("CREATE TRIGGER t BEFORE DELETE ON saved_views BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-k");
+    type_text(cx, handle, "delete view: bugs");
+    press(cx, handle, "enter");
+    cx.run_until_parked();
+    let notice = cx.read(|cx| ws.read(cx).sync_watch().read(cx).notice().cloned());
+    assert!(notice.is_some_and(|n| n.contains("disk full")));
+    assert_eq!(db.read(fl_db::queries::views::list).unwrap().len(), 1);
 }

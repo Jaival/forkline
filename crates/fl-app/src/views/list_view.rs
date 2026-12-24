@@ -1,10 +1,12 @@
 //! A queue beside a reading pane, in one dock panel.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use fl_types::{Action, QueueKind, QueueQuery, QueueRow, Scope};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
+use gpui_kit::base::{ResizeHandleRenderer, ResizeHandleState};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, resize_handle_appearance};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,7 +22,8 @@ use super::reading::{
     ShowCommits, ShowConversation, ShowFiles, Snooze, StartMerge, ToggleDiff, ToggleState, ToggleViewed,
 };
 use crate::store::{self, Store};
-use crate::theme::{ActivePalette as _, TextScale as _};
+use crate::parts::sheet;
+use crate::theme::{ActivePalette as _, SHEET_MARGIN, TextScale as _};
 use crate::view_ref::ViewRef;
 use crate::workspace::{NavWidth, OpenView};
 
@@ -35,7 +38,7 @@ const LIST_MAX: f32 = 640.;
 const READING_START: f32 = 420.;
 const READING_MIN: f32 = 320.;
 
-/// Width of the list in a pane of `pane` px: `wanted`, less while the reading
+/// Width of the list in a view with `pane` px for it and the reading pane: `wanted`, less while the reading
 /// pane has under `READING_START`. A width the user dragged wins as long as
 /// `READING_MIN` is left.
 fn list_width(pane: f32, wanted: f32, dragged: Option<f32>) -> f32 {
@@ -156,7 +159,7 @@ impl ListView {
             let nav = cx.try_global::<NavWidth>().copied().unwrap_or_default();
             self.pane = f32::from(window.viewport_size().width) - nav.0;
         }
-        let width = list_width(self.pane, self.wanted, self.dragged);
+        let width = list_width(self.pane - SHEET_MARGIN, self.wanted, self.dragged);
         if width != self.width {
             self.width = width;
             self.panes = cx.new(|_| ResizableState::default());
@@ -283,10 +286,20 @@ impl ListView {
     }
 }
 
+/// The kit's handle between the list and the sheet, but with no line until the
+/// mouse is on it.
+fn quiet_handle() -> ResizeHandleRenderer {
+    let kit = resize_handle_appearance();
+    Rc::new(move |handle, window, cx| match handle.state() {
+        ResizeHandleState::Idle => Some(div().into_any_element()),
+        _ => kit(handle, window, cx),
+    })
+}
+
 impl Render for ListView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit_list(window, cx);
-        let widest = (self.pane - READING_MIN).clamp(LIST_MIN, LIST_MAX);
+        let widest = (self.pane - SHEET_MARGIN - READING_MIN).clamp(LIST_MIN, LIST_MAX);
         let this = cx.weak_entity();
         div()
             .size_full()
@@ -334,7 +347,8 @@ impl Render for ListView {
                                         .fixed()
                                         .child(self.queue.clone()),
                                 )
-                                .child(resizable_panel().child(self.reading.clone())),
+                                .child(resizable_panel().child(sheet(self.reading.clone(), cx.palette())))
+                                .with_handle_appearance(quiet_handle()),
                         ),
                     ),
             )
@@ -348,17 +362,20 @@ mod tests {
 
     use super::*;
     use crate::test_support::{active, open};
+    use crate::theme::{RAIL_WIDTH, SIDEBAR_WIDTH};
 
     #[test]
     fn the_list_leaves_room_for_the_reading_pane() {
-        // The window less the rail (52) or the sidebar (228).
-        assert_eq!(list_width(800. - 52., 520., None), 328.);
-        assert_eq!(list_width(1400. - 228., 520., None), 520.);
-        assert_eq!(list_width(1100. - 228., 520., None), 452.);
+        let beside_rail = |window: f32| window - RAIL_WIDTH - SHEET_MARGIN;
+        let beside_sidebar = |window: f32| window - SIDEBAR_WIDTH - SHEET_MARGIN;
+        assert_eq!(list_width(beside_rail(800.), 520., None), 316.);
+        assert_eq!(list_width(beside_sidebar(1000.), 520., None), 360.);
+        assert_eq!(list_width(beside_sidebar(1100.), 520., None), 460.);
+        assert_eq!(list_width(beside_sidebar(1400.), 520., None), 520.);
         assert_eq!(list_width(500., 380., None), 280.);
         // A dragged width.
-        assert_eq!(list_width(1400. - 228., 380., Some(600.)), 600.);
-        assert_eq!(list_width(800. - 52., 380., Some(600.)), 428.);
+        assert_eq!(list_width(beside_sidebar(1400.), 380., Some(600.)), 600.);
+        assert_eq!(list_width(beside_rail(800.), 380., Some(600.)), 416.);
         assert_eq!(list_width(500., 380., Some(600.)), 280.);
     }
 
@@ -384,13 +401,15 @@ mod tests {
         assert_eq!(widths(cx)[0], 380.);
         resize(cx, handle, 800.);
         let pane = cx.read(|cx| list.read(cx).pane);
-        assert!((745. ..=748.).contains(&pane), "the window less the rail: {pane}");
-        assert_eq!(widths(cx)[0], (pane - 420.).round());
+        assert_eq!(pane, 800. - RAIL_WIDTH, "the window less the rail");
+        assert_eq!(widths(cx)[0], pane - SHEET_MARGIN - READING_START);
+        resize(cx, handle, 1000.);
+        assert_eq!(widths(cx)[0], 1000. - SIDEBAR_WIDTH - SHEET_MARGIN - READING_START);
         resize(cx, handle, 1400.);
         assert_eq!(widths(cx)[0], 380., "back to the starting width");
 
         // Drag the divider 150 px to the right.
-        let at = cx.read(|cx| list.read(cx).panes.read(cx).sizes()[0]) + px(crate::theme::SIDEBAR_WIDTH);
+        let at = cx.read(|cx| list.read(cx).panes.read(cx).sizes()[0]) + px(SIDEBAR_WIDTH);
         cx.update_window(handle, |_, window, cx| {
             window.drag(point(at, px(300.)), point(at + px(150.), px(300.)), cx);
             window.render_frame(cx);
@@ -401,7 +420,7 @@ mod tests {
         resize(cx, handle, 1300.);
         assert_eq!(widths(cx)[0], dragged);
         resize(cx, handle, 800.);
-        assert_eq!(widths(cx)[0], (pane - 320.).round());
+        assert_eq!(widths(cx)[0], pane - SHEET_MARGIN - READING_MIN);
         resize(cx, handle, 1400.);
         assert_eq!(widths(cx)[0], dragged, "it comes back with the room");
     }

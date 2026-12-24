@@ -1,0 +1,148 @@
+//! Parts that more than one view draws: overlays, floating boxes, the sheet
+//! and the frame's icon buttons.
+
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, Div, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Render, SharedString, Stateful, Styled, Subscription, Window, deferred, div, px,
+};
+
+use crate::motion;
+use crate::theme::{ActivePalette as _, Palette, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, SHEET_MARGIN};
+
+/// A view over the window (palette, dialog): the view while open, the focus
+/// it came from, and its copy while it animates out.
+pub struct Overlay<T> {
+    open: Option<Open<T>>,
+    exit: motion::Exiting<T>,
+}
+
+struct Open<T> {
+    view: Entity<T>,
+    focus: Option<FocusHandle>,
+    _events: Subscription,
+}
+
+impl<T> Default for Overlay<T> {
+    fn default() -> Self {
+        Self { open: None, exit: Default::default() }
+    }
+}
+
+impl<T: Render> Overlay<T> {
+    /// The open view, if any.
+    pub fn view(&self) -> Option<&Entity<T>> {
+        self.open.as_ref().map(|o| &o.view)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Show `view`. `focus`: where the focus goes back to; `events`: the
+    /// subscription to the view, dropped when it closes.
+    pub fn show(&mut self, view: Entity<T>, focus: Option<FocusHandle>, events: Subscription) {
+        self.open = Some(Open { view, focus, _events: events });
+    }
+
+    /// Close it and hand out the focus it came from.
+    pub fn close(&mut self) -> Option<FocusHandle> {
+        self.open.take()?.focus
+    }
+
+    /// The view as drawn this frame, also while it animates out.
+    pub fn sample(&mut self, id: &'static str, duration: Duration, window: &mut Window, cx: &mut App) -> Option<Shown> {
+        let live = self.open.as_ref().map(|o| &o.view);
+        let (view, t, live) = self.exit.sample(id, live, duration, window, cx)?;
+        Some(Shown { view: view.into_any_element(), t, live })
+    }
+}
+
+/// One frame of an [`Overlay`]: its progress, and whether it is the live view
+/// (false: the closing copy, which takes no input).
+pub struct Shown {
+    view: AnyElement,
+    t: f32,
+    live: bool,
+}
+
+impl Shown {
+    /// Over the main pane, near the top; a click outside the box closes it.
+    pub fn popup(self, id: &'static str, close: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+        let live = self.live;
+        let content = div()
+            .id("popup-box")
+            .relative()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.view)
+            .when(!live, |d| d.child(motion::shield()));
+        let layer = backdrop(id, live)
+            .when(live, |d| d.on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx)))
+            .child(div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(content, self.t, 6.)));
+        deferred(layer).with_priority(1).into_any_element()
+    }
+
+    /// Modal, `top` px down: the backdrop takes clicks but does not close it.
+    /// `dim`: the backdrop's colour, if it has one.
+    pub fn dialog(self, id: &'static str, top: f32, dim: Option<Hsla>) -> AnyElement {
+        // A column with a height limit: a dialog that can shrink does so, and
+        // its body scrolls in a low window.
+        let content = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .max_h_full()
+            .child(self.view)
+            .when(!self.live, |d| d.child(motion::shield()));
+        let layer = backdrop(id, self.live)
+            .when_some(dim, |d, dim| d.bg(dim.opacity(dim.a * self.t)))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(top))
+            .pb(px(24.))
+            .child(motion::surface(content, self.t, 12.));
+        deferred(layer).with_priority(2).into_any_element()
+    }
+}
+
+/// A full-window layer. While `live` (not closing) it takes the mouse.
+fn backdrop(id: &'static str, live: bool) -> Stateful<Div> {
+    div().id(id).absolute().top_0().left_0().size_full().when(live, |d| d.occlude())
+}
+
+pub trait Floating: Styled + Sized {
+    /// The corners, edge, fill, text colour and shadow of a box over the page.
+    fn floating(self, p: &Palette) -> Self {
+        self.rounded(RADIUS_LG).border_1().border_color(p.edge).bg(p.raised).text_color(p.text).shadow(p.shadows())
+    }
+}
+
+impl<E: Styled> Floating for E {}
+
+/// The page on the frame: `content` on a rounded sheet. The clip is square, so
+/// `content` must not fill its own corners.
+pub fn sheet(content: impl IntoElement, p: &Palette) -> Div {
+    div().size_full().pr(px(SHEET_MARGIN)).pb(px(SHEET_MARGIN)).child(
+        div().size_full().overflow_hidden().rounded(RADIUS_SHEET).border_1().border_color(p.edge).bg(p.bg).child(content),
+    )
+}
+
+/// A button on the frame: no fill until the mouse is over it.
+pub fn frame_button(id: &'static str, cx: &App) -> Button {
+    let p = cx.palette();
+    let style = ButtonCustomVariant::new(cx).foreground(p.text_muted).hover(p.hover).active(p.hover);
+    // The kit's padding grows with the text and would cut the icon.
+    Button::new(id).custom(style).p_0().justify_center().rounded(RADIUS_MD)
+}
+
+/// A [`frame_button`] with one icon.
+pub fn icon_button(id: &'static str, icon: IconName, tip: impl Into<SharedString>, cx: &App) -> Button {
+    frame_button(id, cx).size(px(30.)).icon(Icon::new(icon).with_size(px(16.))).tooltip(tip)
+}

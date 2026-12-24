@@ -256,7 +256,7 @@ fn the_footer_names_an_inactive_account(cx: &mut TestAppContext) {
     let dir = two_accounts("", failed);
     let (_, ws) = open_seeded(cx, dir.path(), "");
     let bob = open_bob(cx);
-    let errors = |cx: &mut TestAppContext| cx.read(|cx| ws.read(cx).footer().read(cx).errors_for_test());
+    let errors = |cx: &mut TestAppContext| cx.read(|cx| ws.read(cx).sync_watch().read(cx).errors_for_test());
     // No token: signed out.
     let both = "bob: Signed out. Sign in as bob again. 1 change did not reach GitHub.";
     wait_for(cx, "the footer names bob", |cx| errors(cx).iter().any(|e| e.as_ref() == both));
@@ -335,7 +335,7 @@ fn open_bob_signed_in(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Ent
     });
     wait_for(cx, "auth and background ready", |cx| {
         cx.read(|cx| {
-            let f = ws.read(cx).footer().read(cx);
+            let f = ws.read(cx).sync_watch().read(cx);
             f.auth().is_some() && f.errors_for_test().is_empty()
         })
     });
@@ -400,7 +400,7 @@ fn the_account_menu_in_sidebar_and_rail_switches_and_adds_accounts(cx: &mut Test
 
     let ws = shown_workspace(cx, handle);
     assert_eq!(cx.read(|cx| ws.read(cx).store().clone()), bob, "switched to bob from sidebar");
-    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
 
     // Collapse to icon rail and switch back to me from the rail's account menu.
     crate::test_support::press(cx, handle, "ctrl-b");
@@ -418,7 +418,7 @@ fn the_account_menu_in_sidebar_and_rail_switches_and_adds_accounts(cx: &mut Test
 
     let ws = shown_workspace(cx, handle);
     assert_eq!(cx.read(|cx| ws.read(cx).store().clone()), me, "switched back to me from rail");
-    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
 
     // "Add account…" opens the sign-in dialog; Cancel closes it and restores focus.
     crate::test_support::click(cx, handle, "nav-account");
@@ -460,7 +460,7 @@ fn add_account_cancel_while_checking_token_stores_nothing(cx: &mut TestAppContex
     let dir = seeded(ME);
     let (handle, ws) = crate::test_support::open_with(cx, dir.path(), "", &server.uri(), Some("me-token"));
     cx.update(Accounts::persist);
-    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
     cx.update(|cx| cx.set_reduce_motion(false));
 
     // Open "Add account…" from the account menu (items: 0=me, 1=sep, 2=Add account…, 3=Sign out).
@@ -501,7 +501,7 @@ fn signing_out_switches_to_another_signed_in_account(cx: &mut TestAppContext) {
     wait_for(cx, "switched to bob", |cx| shown_store(cx, handle) == bob);
 
     let ws_bob = shown_workspace(cx, handle);
-    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).sync_watch().read(cx).auth().is_some()));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
     assert!(cx.read(|cx| ws_bob.read(cx).sign_in().is_none()), "no sign-in dialog on bob");
     let file = File::load(dir.path()).unwrap().unwrap();
@@ -544,7 +544,7 @@ fn the_palette_switches_accounts_adds_and_signs_out(cx: &mut TestAppContext) {
     wait_for(cx, "switched to bob", |cx| shown_store(cx, handle) == bob);
 
     let ws_bob = shown_workspace(cx, handle);
-    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).sync_watch().read(cx).auth().is_some()));
     crate::test_support::press(cx, handle, "ctrl-k");
     let l = palette_labels(cx, &ws_bob);
     assert!(l.iter().any(|x| x == "Switch to me"), "{l:?}");
@@ -573,7 +573,7 @@ fn switching_to_a_signed_out_account_opens_it_and_prompts_sign_in(cx: &mut TestA
     file.save(dir.path()).unwrap();
 
     let (handle, ws) = open_seeded(cx, dir.path(), "");
-    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
     assert_eq!(open_count(cx), 1, "signed-out bob stays closed");
 
     crate::test_support::click(cx, handle, "nav-account");
@@ -653,7 +653,7 @@ fn remove_account_asks_then_switches_and_deletes(cx: &mut TestAppContext) {
     let me = cx.read(|cx| ws.read(cx).store().clone());
     let bob = open_bob_signed_in(cx, handle, &ws);
     let ws_bob = switch(cx, handle, &bob);
-    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "bob auth read", |cx| cx.read(|cx| ws_bob.read(cx).sync_watch().read(cx).auth().is_some()));
 
     crate::test_support::press(cx, handle, "ctrl-k");
     let labels = cx.read(|cx| ws_bob.read(cx).palette().map(|p| p.read(cx).labels(cx)).unwrap_or_default());
@@ -688,8 +688,8 @@ fn remove_account_asks_then_switches_and_deletes(cx: &mut TestAppContext) {
     assert_eq!((file.active, file.accounts.len()), (10, 1));
     assert!(dir.path().join("forkline.db").exists());
     let ws_me = shown_workspace(cx, handle);
-    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws_me.read(cx).footer().read(cx).auth().is_some()));
-    let errors = cx.read(|cx| ws_me.read(cx).footer().read(cx).errors_for_test());
+    wait_for(cx, "me auth read", |cx| cx.read(|cx| ws_me.read(cx).sync_watch().read(cx).auth().is_some()));
+    let errors = cx.read(|cx| ws_me.read(cx).sync_watch().read(cx).errors_for_test());
     assert!(errors.is_empty(), "the removed account is not reported as signed out: {errors:?}");
 }
 
@@ -737,7 +737,7 @@ fn removing_the_only_account_leaves_an_empty_one(cx: &mut TestAppContext) {
     std::fs::create_dir_all(dir.path().join("git/o/a.git")).unwrap();
     let (handle, ws) = open_seeded(cx, dir.path(), "");
     cx.update(Accounts::persist);
-    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
 
     let empty = remove_only(cx, handle);
     assert_eq!(cx.read(Accounts::active), empty);
@@ -771,7 +771,7 @@ fn removing_an_only_account_outside_the_root_opens_the_root(cx: &mut TestAppCont
     }
     let (handle, ws) = open_seeded(cx, dir.path(), "");
     cx.update(Accounts::persist);
-    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
 
     let empty = remove_only(cx, handle);
     assert_eq!(viewer(cx, &empty), None);
@@ -790,7 +790,7 @@ fn the_only_account_can_be_removed_again_after_a_failure(cx: &mut TestAppContext
     let dir = seeded(ME);
     let (handle, ws) = open_seeded(cx, dir.path(), "");
     cx.update(Accounts::persist);
-    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
     // Others may read and write (1 | 2), not delete (4).
     let db = fl_db::db_path(dir.path());
     let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(db).unwrap();
@@ -823,7 +823,7 @@ fn a_failed_removal_of_the_only_account_is_reported(cx: &mut TestAppContext) {
     std::fs::write(&locked, "").unwrap();
     let (handle, ws) = open_seeded(cx, dir.path(), "");
     cx.update(Accounts::persist);
-    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).footer().read(cx).auth().is_some()));
+    wait_for(cx, "auth read", |cx| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().is_some()));
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
 
     let shown = remove_only(cx, handle);
@@ -831,6 +831,6 @@ fn a_failed_removal_of_the_only_account_is_reported(cx: &mut TestAppContext) {
     assert_eq!(cx.read(Accounts::active), shown);
     let ws = shown_workspace(cx, handle);
     wait_for(cx, "the failure shows", |cx| {
-        cx.read(|cx| ws.read(cx).footer().read(cx).errors_for_test()).iter().any(|e| e.contains("Cannot finish removing"))
+        cx.read(|cx| ws.read(cx).sync_watch().read(cx).errors_for_test()).iter().any(|e| e.contains("Cannot finish removing"))
     });
 }

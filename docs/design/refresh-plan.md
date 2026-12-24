@@ -279,6 +279,27 @@ First move the state, then change the look:
 at 800, 1000 and 1400 px; captures at the same widths in dark, light and High
 contrast.
 
+**As built (2026-12-24):**
+
+- `footer.rs` is gone: `sync_watch.rs` holds the state, `account_block.rs`
+  draws it. The line below the name shows errors, failed, pending and "Sign in
+  to sync"; the last sync shows only when none of them does, and the note
+  replaces it. The tooltip always has everything.
+- In the rail the dot on the avatar opens the most urgent thing only: errors,
+  then failed changes, then sign-in.
+- "Syncing repos: 2 of 5" is "Syncing 2 of 5", to fit the line.
+- The collapse / expand button and the recent items are icon buttons in the
+  title bar, as in the prototype; the app name is gone from it.
+- Repository, issue, pull request and Settings pages fill one sheet. The sheet
+  clips to a rectangle, so its content must not fill its own corners.
+- **No Mica (D3).** GPUI turns ClearType off for the whole window as soon as
+  its background is not opaque (`Window::should_use_subpixel_rendering`), so
+  text would be less sharp than before: (a) fails. (b) and (c) were not
+  measured.
+- `Appearance` now also waits for an open merge dialog: the five overlays
+  share one check.
+- The key hints are gone until step 6.
+
 ### 3. Lists
 
 Files: `views/queue/render.rs`, `views/rows.rs`, `views/queue.rs`,
