@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{ids_json, nodes, user};
 use crate::queue::is_pending;
-use crate::{Result, parse_ts};
+use crate::{Result, now, parse_ts};
 
 fn set_links(tx: &Transaction<'_>, table: &str, col: &str, issue: i64, ids: &[i64]) -> rusqlite::Result<()> {
     tx.prepare_cached(&format!("DELETE FROM {table} WHERE issue_id = ?1"))?.execute([issue])?;
@@ -52,14 +52,14 @@ pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &V
     let author = user(tx, &n["author"])?;
     tx.prepare_cached(
         "INSERT INTO issues (id, node_id, repo_id, number, is_pr, state, title, body_html, body_md, author_id,
-           milestone, comments_count, created_at, updated_at, closed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+           milestone, comments_count, created_at, updated_at, closed_at, fetched_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17)
          ON CONFLICT(id) DO UPDATE SET node_id = excluded.node_id,
            state = CASE WHEN ?16 THEN state ELSE excluded.state END,
            title = excluded.title, body_html = excluded.body_html, body_md = excluded.body_md,
            author_id = excluded.author_id, milestone = excluded.milestone,
            comments_count = excluded.comments_count, updated_at = excluded.updated_at,
-           closed_at = excluded.closed_at",
+           closed_at = excluded.closed_at, fetched_at = excluded.fetched_at",
     )?
     .execute(params![
         id,
@@ -78,6 +78,7 @@ pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &V
         n["updatedAt"].as_str().map_or(0, parse_ts),
         n["closedAt"].as_str().map(parse_ts),
         is_pending(tx, "issues", id, "state")?,
+        now(),
     ])?;
 
     if !is_pending(tx, "issues", id, "labels")? {

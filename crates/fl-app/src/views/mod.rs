@@ -120,32 +120,38 @@ pub fn flat_of(view: &AnyView, cx: &App) -> Option<bool> {
     Some(list.read(cx).queue.read(cx).flat())
 }
 
+/// The reading pane of `view`: an item's own view, or the pane beside a queue.
+fn reading_pane(view: &AnyView, cx: &App) -> Option<Entity<reading::ReadingPane>> {
+    match view.clone().downcast::<reading::ReadingPane>() {
+        Ok(reading) => Some(reading),
+        Err(view) => Some(view.downcast::<list_view::ListView>().ok()?.read(cx).reading.clone()),
+    }
+}
+
+/// The user came (back) to `view`: fetch the item in its reading pane from
+/// GitHub if it is not fresh, or in any case (`now`).
+pub fn look(view: &AnyView, now: bool, cx: &mut App) {
+    if let Some(reading) = reading_pane(view, cx) {
+        reading.update(cx, |reading, cx| reading.look(now, cx));
+    }
+}
+
 /// Send what `view` holds back for its Undo (an approve, a "Done all") now:
 /// the view is about to be evicted or the workspace is switching accounts.
 pub fn flush(view: &AnyView, cx: &mut App) {
-    let reading = if let Ok(list) = view.clone().downcast::<list_view::ListView>() {
-        let list = list.read(cx);
-        let (queue, reading) = (list.queue.clone(), list.reading.clone());
+    if let Ok(list) = view.clone().downcast::<list_view::ListView>() {
+        let queue = list.read(cx).queue.clone();
         queue.update(cx, |queue, cx| queue.flush_done(cx));
-        reading
-    } else if let Ok(reading) = view.clone().downcast::<reading::ReadingPane>() {
-        reading
-    } else {
-        return;
-    };
-    reading.update(cx, |reading, cx| reading.send_approval_now(cx));
+    }
+    if let Some(reading) = reading_pane(view, cx) {
+        reading.update(cx, |reading, cx| reading.send_approval_now(cx));
+    }
 }
 
 /// Whether `view` currently has an open reply composer whose text should not be
 /// dropped by cache eviction.
 pub fn has_open_reply(view: &AnyView, cx: &App) -> bool {
-    if let Ok(reading) = view.clone().downcast::<reading::ReadingPane>() {
-        reading.read(cx).has_reply()
-    } else if let Ok(list) = view.clone().downcast::<list_view::ListView>() {
-        list.read(cx).reading.read(cx).has_reply()
-    } else {
-        false
-    }
+    reading_pane(view, cx).is_some_and(|reading| reading.read(cx).has_reply())
 }
 
 /// Build the view for one tab. `flat` applies to queue lists only.
