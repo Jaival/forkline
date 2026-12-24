@@ -18,13 +18,14 @@ use gpui_kit::{
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::merge_batch::{MergeBatch, MergeBatchEvent};
 use crate::drafts;
-use crate::footer::{Footer, FooterEvent};
+use crate::footer::Footer;
 use crate::palette::{Palette, PaletteEvent, Run};
 use crate::recents::{RecentItem, Recents, RecentsEvent};
 use crate::{motion, overlay, rail, sidebar, titlebar, views as app_views};
 use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
 use crate::store::{self, Store};
+use crate::sync_watch::{SyncEvent, SyncWatch};
 use crate::theme::{ActivePalette as _, RAIL_WIDTH, SIDEBAR_WIDTH};
 use crate::view_ref::ViewRef;
 use crate::theme::TextScale as _;
@@ -404,6 +405,7 @@ pub struct Workspace {
     /// The account this window shows. Every read and write goes here.
     store: Entity<Store>,
     nav: SingleNav,
+    sync: Entity<SyncWatch>,
     footer: Entity<Footer>,
     pinned: Vec<RepoSummary>,
     inbox_unread: u32,
@@ -472,12 +474,13 @@ impl Workspace {
         };
         let nav = SingleNav::new(store.clone(), initial, flat, window, cx);
 
-        let footer = cx.new(|cx| Footer::new(store.clone(), cx));
+        let sync = cx.new(|cx| SyncWatch::new(store.clone(), cx));
+        let footer = cx.new(|cx| Footer::new(sync.clone(), cx));
         let drafts = store.read(cx).drafts().clone();
         let subscriptions = vec![
-            cx.subscribe_in(&footer, window, |this, _, ev: &FooterEvent, window, cx| match ev {
-                FooterEvent::SignIn => this.open_sign_in(window, cx),
-                FooterEvent::Switch(store) => this.switch_to(store.clone(), window, cx),
+            cx.subscribe_in(&sync, window, |this, _, ev: &SyncEvent, window, cx| match ev {
+                SyncEvent::SignIn => this.open_sign_in(window, cx),
+                SyncEvent::Switch(store) => this.switch_to(store.clone(), window, cx),
             }),
             cx.observe_global::<Accounts>(|_, cx| cx.notify()),
             // GPUI also calls this once after the window opens; act only on
@@ -504,6 +507,7 @@ impl Workspace {
         let mut this = Self {
             store,
             nav,
+            sync,
             footer,
             pinned: Vec::new(),
             inbox_unread: 0,
@@ -676,7 +680,7 @@ impl Workspace {
             self.close_recents(window, cx);
         }
         self.palette_return = window.focused(cx);
-        let auth = self.footer.read(cx).auth().cloned();
+        let auth = self.sync.read(cx).auth().cloned();
         let palette = cx.new(|cx| Palette::new(self.store.clone(), &self.pinned, auth.as_ref(), window, cx));
         self._palette_subscription = Some(cx.subscribe_in(&palette, window, Self::on_palette_event));
         self.palette = Some(palette);
@@ -693,18 +697,18 @@ impl Workspace {
         self.open_sign_in_with(false, window, cx);
     }
 
-    /// Show the sign-in dialog (once the footer has read the sign-in state).
+    /// Show the sign-in dialog (once [`SyncWatch`] has read the sign-in state).
     fn open_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_sign_in_with(true, window, cx);
     }
 
     fn open_sign_in_with(&mut self, remember_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(auth) = self.footer.read(cx).auth().cloned() else { return };
+        let Some(auth) = self.sync.read(cx).auth().cloned() else { return };
         if self.sign_in.is_some() {
             return;
         }
         // "Add account…" waits for an open dialog. The automatic prompt does
-        // not: the footer sends it only once.
+        // not: `SyncWatch` sends it only once.
         if !remember_focus && (self.appearance.is_some() || self.merge_batch.is_some()) {
             return;
         }
@@ -955,7 +959,7 @@ impl Workspace {
     }
 
     pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
-        self.footer.update(cx, |footer, cx| footer.sign_out(cx));
+        self.sync.update(cx, |sync, cx| sync.sign_out(cx));
     }
 
     fn on_sign_out(&mut self, _: &SignOut, _: &mut Window, cx: &mut Context<Self>) {
@@ -999,7 +1003,7 @@ impl Workspace {
         let save_layout = self.save_layout;
         // Not inside this workspace's update: the new one replaces it. The
         // old account leaves the list before the new workspace is built, so
-        // its footer does not watch it.
+        // its `SyncWatch` does not watch it.
         window.defer(cx, move |window, cx| {
             let only = next.is_none();
             if let Some(next) = next
@@ -1032,9 +1036,9 @@ impl Workspace {
         });
     }
 
-    /// The sign-in state, once the footer has read it.
+    /// The sign-in state, once read.
     pub(crate) fn auth<'a>(&self, cx: &'a App) -> Option<&'a fl_types::AuthState> {
-        self.footer.read(cx).auth()
+        self.sync.read(cx).auth()
     }
 
     /// Focus the active view.
@@ -1049,8 +1053,8 @@ impl Workspace {
     }
 
     #[cfg(test)]
-    pub(crate) fn footer(&self) -> &Entity<Footer> {
-        &self.footer
+    pub(crate) fn sync_watch(&self) -> &Entity<SyncWatch> {
+        &self.sync
     }
 
     #[cfg(test)]
@@ -1224,7 +1228,7 @@ impl Render for Workspace {
         let titlebar_nav = self.nav.nav_state(cx);
         cx.set_global(NavContext { back_label: titlebar_nav.back_label.clone() });
         let draft_prs = self.store.read(cx).drafts().read(cx).prs();
-        let auth = self.footer.read(cx).auth();
+        let auth = self.sync.read(cx).auth();
         let signed_in = auth.is_none_or(|a| a.signed_in);
         let login = match auth {
             Some(a) if a.signed_in => Some(a.login.clone().unwrap_or_else(|| "?".to_owned())),

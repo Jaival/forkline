@@ -81,7 +81,7 @@ fn enter_runs_the_selected_command(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn signed_in_offers_sign_out_and_it_signs_out(cx: &mut TestAppContext) {
     let (handle, ws, _dir) = start(cx);
-    let signed_in = |cx: &mut TestAppContext| cx.read(|cx| ws.read(cx).footer().read(cx).auth().map(|a| a.signed_in));
+    let signed_in = |cx: &mut TestAppContext| cx.read(|cx| ws.read(cx).sync_watch().read(cx).auth().map(|a| a.signed_in));
     crate::test_support::wait_for(cx, "auth read", |cx| signed_in(cx).is_some());
     press(cx, handle, "ctrl-k");
     let l = labels(cx, &ws);
