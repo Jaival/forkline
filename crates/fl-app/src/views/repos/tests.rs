@@ -141,6 +141,26 @@ fn pin_button_pins_its_row(cx: &mut TestAppContext) {
     assert_eq!(query_i64(cx, "SELECT pinned FROM repos WHERE id = 3"), 1);
 }
 
+/// A pin or a sync choice that cannot be saved says so.
+#[gpui_kit::test]
+fn a_failed_write_shows_a_notice(cx: &mut TestAppContext) {
+    let (_d, handle, ws, view) = open(cx, ViewRef::Repos);
+    write(cx, "CREATE TRIGGER t BEFORE UPDATE ON repos BEGIN SELECT RAISE(ABORT, 'disk full'); END;", Scope::REPOS);
+    let notice = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.read(|cx| ws.read(cx).sync_watch().read(cx).notice().map(|n| n.to_string())).unwrap_or_default()
+    };
+    press(cx, handle, "j");
+    press(cx, handle, "p");
+    assert!(notice(cx).starts_with("Cannot unpin the repository: "), "{}", notice(cx));
+    press(cx, handle, "j");
+    press(cx, handle, "p");
+    assert!(notice(cx).starts_with("Cannot pin the repository: "), "{}", notice(cx));
+    let store = cx.read(|cx| view.read(cx).store.clone());
+    cx.update(|cx| set_sync_mine(&store, 2, true, cx));
+    assert!(notice(cx).starts_with("Cannot save what is synced: "), "{}", notice(cx));
+}
+
 #[gpui_kit::test]
 fn slash_filters_and_escape_clears(cx: &mut TestAppContext) {
     let (_d, handle, _, view) = open(cx, ViewRef::Repos);
