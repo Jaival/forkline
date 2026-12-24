@@ -527,9 +527,11 @@ impl Queue {
         let db = store.read(cx).db().clone();
         let task = cx.background_spawn(async move { db.write(|c| views::save(c, kind, &text, &text, fl_sync::now())) });
         cx.spawn(async move |_, cx| {
-            if task.await.is_ok() {
-                cx.update(|cx| Store::emit_changed(&store, Scope::VIEWS, cx));
-            }
+            let saved = task.await;
+            cx.update(|cx| match saved {
+                Ok(_) => Store::emit_changed(&store, Scope::VIEWS, cx),
+                Err(e) => Store::notice(&store, format!("Cannot save the view: {e:#}"), cx),
+            });
         })
         .detach();
     }

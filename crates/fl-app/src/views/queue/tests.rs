@@ -831,3 +831,22 @@ fn a_repo_pinned_later_is_in_the_filter_menu(cx: &mut TestAppContext) {
     crate::test_support::write(cx, "UPDATE repos SET pinned = 1 WHERE id = 2;", Scope::REPOS);
     assert_eq!(names(cx), ["o/a", "o/b"]);
 }
+
+#[gpui_kit::test]
+fn a_failed_save_view_shows_a_notice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), SEED);
+    index(cx);
+    let trigger = "CREATE TRIGGER t BEFORE INSERT ON saved_views BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    crate::test_support::write(cx, trigger, Scope::VIEWS);
+    press_now(cx, handle, "/");
+    type_text(cx, handle, "issue");
+    cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(SaveView), cx)).unwrap();
+    cx.run_until_parked();
+    assert!(notice(cx, &ws).contains("disk full"));
+}
+
+/// The text of the notice on show.
+fn notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+    cx.read(|cx| ws.read(cx).sync_watch().read(cx).notice().map(|n| n.to_string()).unwrap_or_default())
+}
