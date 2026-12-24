@@ -307,10 +307,11 @@ impl<T: Send + 'static> Rows<T> {
         .detach();
     }
 
-    /// Append the next page, if there is one and no read is in flight.
+    /// Append the next page, if there is one and no read is in flight. After
+    /// a failed read the next reload tries again, not the next frame.
     pub fn load_more<V: HasRows<Row = T>>(&mut self, cx: &mut Context<V>) {
         let Some(offset) = self.next else { return };
-        if self.loading {
+        if self.loading || self.failed {
             return;
         }
         self.loading = true;
@@ -324,15 +325,27 @@ impl<T: Send + 'static> Rows<T> {
                     return;
                 }
                 rows.loading = false;
-                if let Ok(page) = page {
-                    rows.items.extend(page.items);
-                    rows.next = page.next;
-                    v.rows_changed(cx);
-                    cx.notify();
+                match page {
+                    Ok(page) => {
+                        rows.items.extend(page.items);
+                        rows.next = page.next;
+                        v.rows_changed(cx);
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        rows.failed = true;
+                        let store = rows.store.clone();
+                        Store::notice(&store, format!("Cannot load more rows: {e}"), cx);
+                    }
                 }
             });
         })
         .detach();
+    }
+
+    #[cfg(test)]
+    pub fn is_loading(&self) -> bool {
+        self.loading
     }
 
     /// More rows exist past the loaded ones.

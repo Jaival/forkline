@@ -850,3 +850,49 @@ fn a_failed_save_view_shows_a_notice(cx: &mut TestAppContext) {
 fn notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     cx.read(|cx| ws.read(cx).sync_watch().read(cx).notice().map(|n| n.to_string()).unwrap_or_default())
 }
+
+#[gpui_kit::test]
+fn a_failed_done_all_shows_a_notice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), SEED);
+    let queue = queue_of(cx, handle, &ws);
+    drop_table(cx, "notifications");
+    queue.update(cx, |q, cx| q.done_all(None, false, cx));
+    cx.run_until_parked();
+    let text = notice(cx, &ws);
+    assert!(text.starts_with("Cannot mark as done: "), "{text}");
+}
+
+/// A next page that cannot be read says so once; the list does not ask for it
+/// again on every frame.
+#[gpui_kit::test]
+fn a_failed_next_page_shows_a_notice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let sql = "
+        INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 150)
+        INSERT INTO issues(id,node_id,repo_id,number,is_pr,state,title,created_at,updated_at)
+          SELECT i,'I',1,i,1,'open','pr',0,i FROM n;";
+    let (handle, ws) = start(cx, dir.path(), sql);
+    cx.update_window(handle, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open(ViewRef::Pulls { repo_id: None }, window, cx));
+    })
+    .unwrap();
+    let queue = queue_of(cx, handle, &ws);
+    drop_table(cx, "issues");
+    queue.update(cx, |q, cx| q.rows.load_more(cx));
+    cx.run_until_parked();
+    let text = notice(cx, &ws);
+    assert!(text.starts_with("Cannot load more rows: "), "{text}");
+    queue.update(cx, |q, cx| {
+        assert_eq!(q.rows.items.len(), 100, "the loaded rows stay");
+        q.rows.load_more(cx);
+        assert!(!q.rows.is_loading(), "no second try before a reload");
+    });
+}
+
+/// Make the reads of `table` fail, without telling the views.
+fn drop_table(cx: &mut TestAppContext, table: &str) {
+    let db = cx.read(|cx| crate::accounts::Accounts::active(cx).read(cx).db().clone());
+    db.write(|c| c.execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table};"))).unwrap();
+}

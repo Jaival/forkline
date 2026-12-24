@@ -300,10 +300,11 @@ impl Queue {
             let cond = fl_search::queue_filter(c, &filter, query.kind)?;
             queue::inbox_keys(c, &query, cond.as_ref(), group, closed_only)
         });
-        let Ok(keys) = keys else { return };
-        if keys.is_empty() {
-            return;
-        }
+        let keys = match keys {
+            Ok(keys) if keys.is_empty() => return,
+            Ok(keys) => keys,
+            Err(e) => return Store::notice(&self.store, format!("Cannot mark as done: {e}"), cx),
+        };
         self.pending_done = keys;
         self.rebuild();
         self.tell_selected(cx);
