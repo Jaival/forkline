@@ -5,7 +5,7 @@
 use fl_types::{Action, ReviewEvent};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea};
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use super::action_bar::{Approve, CancelReply, Reply};
 use super::{PaneTab, ReadingPane};
-use crate::parts::Floating as _;
+use crate::parts::{Floating as _, composer};
 use crate::theme::{ActivePalette as _, RADIUS_MD, TextScale as _, scaled};
 
 /// The bar at the default font size, and its gap to the edges of the sheet.
@@ -226,63 +226,48 @@ impl ReadingPane {
         let review = self.open_pr().is_some();
         let drafts = if review { self.draft_count(cx) } else { 0 };
         let empty = self.reply_body(cx).is_none_or(|b| b.is_empty()) && drafts == 0;
-        let p = *cx.palette();
+        let buttons = h_flex()
+            .flex_none()
+            .gap(px(8.))
+            .when(drafts > 0, |d| {
+                let s = if drafts == 1 { "" } else { "s" };
+                d.child(
+                    div()
+                        .id("review-drafts")
+                        .test_support()
+                        .text_color(cx.palette().text)
+                        .child(format!("{drafts} inline comment{s} go with it")),
+                )
+            })
+            .when(review, |d| {
+                d.child(
+                    Button::new("review-request-changes")
+                        .small()
+                        .ghost()
+                        .label("Request changes")
+                        .disabled(empty)
+                        .on_click(cx.listener(|this, _, window, cx| this.send_review(ReviewEvent::RequestChanges, window, cx))),
+                )
+                .child(
+                    Button::new("review-approve")
+                        .small()
+                        .ghost()
+                        .label("Approve")
+                        .on_click(cx.listener(|this, _, window, cx| this.send_review(ReviewEvent::Approve, window, cx))),
+                )
+            })
+            .child(
+                Button::new("reply-send")
+                    .small()
+                    .primary()
+                    .label("Comment")
+                    .on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx))),
+            );
         Some(
-            v_flex()
+            composer(state, "Ctrl+Enter to send, Esc to cancel", buttons, cx.palette())
                 .flex_none()
-                .key_context("Reply")
                 .on_action(cx.listener(Self::cancel_reply))
                 .p(px(8.))
-                .gap(px(6.))
-                .child(Textarea::new(state).appearance(false).bordered(false))
-                .child(
-                    h_flex()
-                        .pl(px(6.))
-                        .gap(px(8.))
-                        .items_center()
-                        .text_small()
-                        .text_color(p.text_muted)
-                        .child(div().flex_1().min_w_0().truncate().child("Ctrl+Enter to send, Esc to cancel"))
-                        .when(drafts > 0, |d| {
-                            let s = if drafts == 1 { "" } else { "s" };
-                            d.child(
-                                div()
-                                    .id("review-drafts")
-                                    .test_support()
-                                    .flex_none()
-                                    .text_color(p.text)
-                                    .child(format!("{drafts} inline comment{s} go with it")),
-                            )
-                        })
-                        .when(review, |d| {
-                            d.child(
-                                Button::new("review-request-changes")
-                                    .small()
-                                    .ghost()
-                                    .label("Request changes")
-                                    .disabled(empty)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_review(ReviewEvent::RequestChanges, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("review-approve")
-                                    .small()
-                                    .ghost()
-                                    .label("Approve")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_review(ReviewEvent::Approve, window, cx)
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("reply-send")
-                                .small()
-                                .primary()
-                                .label("Comment")
-                                .on_click(cx.listener(|this, _, window, cx| this.send_reply(window, cx))),
-                        ),
-                )
                 .into_any_element(),
         )
     }
