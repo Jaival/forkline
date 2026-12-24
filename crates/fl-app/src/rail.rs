@@ -177,8 +177,8 @@ pub fn render(
 
 /// The account menu (sidebar and rail): every known account with its unread
 /// count (the active one checked), then "Add account…", "Sign out" and
-/// "Remove account…" (when there is another account). A kit
-/// menu, so it closes on an outside click and on Esc.
+/// "Remove account…". A kit menu, so it closes on an outside click and on
+/// Esc.
 pub fn account_menu(
     ws: &Entity<Workspace>,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
@@ -206,8 +206,8 @@ pub fn account_menu(
         menu = menu.min_w(px(210.));
         let active_signed_in = accounts.iter().find(|a| a.active).is_some_and(|a| !a.signed_out);
         let signed_in = auth.as_ref().map_or(active_signed_in, |a| a.signed_in);
-        // The only account cannot be removed: the window needs one to show.
-        let has_other = accounts.iter().any(|a| a.active) && accounts.len() > 1 && Accounts::can_remove(cx);
+        // Not after the only account was removed: the empty one has no user.
+        let removable = accounts.iter().any(|a| a.active) && Accounts::can_remove(cx);
         for acct in accounts {
             let login = acct.login;
             let unread = acct.unread;
@@ -266,7 +266,7 @@ pub fn account_menu(
                     .on_click(move |_, _, cx| ws_out.update(cx, |ws, cx| ws.sign_out(cx))),
             );
         }
-        if has_other {
+        if removable {
             let ws_remove = ws.clone();
             menu = menu.item(
                 PopupMenuItem::new("Remove account…")

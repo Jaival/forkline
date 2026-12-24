@@ -197,9 +197,8 @@ impl Palette {
         ];
         let mut account = Vec::new();
         let accounts = crate::accounts::Accounts::list(&store, cx);
-        // The only account cannot be removed: the window needs one to show.
-        let removable =
-            accounts.len() > 1 && accounts.iter().any(|a| a.active) && crate::accounts::Accounts::can_remove(cx);
+        // Not after the only account was removed: the empty one has no user.
+        let removable = accounts.iter().any(|a| a.active) && crate::accounts::Accounts::can_remove(cx);
         for acct in accounts {
             if acct.active {
                 continue;

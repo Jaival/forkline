@@ -964,7 +964,8 @@ impl Workspace {
 
     /// Remove the account on screen (D6): ask first, naming what is not
     /// sent yet, then switch to another account and delete this one's
-    /// token, database and clones. The only account cannot be removed.
+    /// token, database and clones. After the only account, an empty
+    /// signed-out one shows.
     pub(crate) fn remove_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         let login = Accounts::login_of(&self.store, cx).unwrap_or_else(|| "this account".to_owned());
@@ -991,8 +992,7 @@ impl Workspace {
     fn remove_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.store.clone();
         let next = match Accounts::other(&old, cx) {
-            Ok(Some(next)) => next,
-            Ok(None) => return Store::notice(&old, "Add another account first, or sign out instead.", cx),
+            Ok(next) => next,
             Err(e) => return Store::notice(&old, format!("Cannot remove the account: {e:#}"), cx),
         };
         // No flush or layout save: the account and its database go away.
@@ -1001,19 +1001,34 @@ impl Workspace {
         // old account leaves the list before the new workspace is built, so
         // its footer does not watch it.
         window.defer(cx, move |window, cx| {
-            if let Err(e) = Accounts::activate(next, cx) {
+            let only = next.is_none();
+            if let Some(next) = next
+                && let Err(e) = Accounts::activate(next, cx)
+            {
                 Store::notice(&old, format!("Cannot remove the account: {e:#}"), cx);
                 return;
             }
-            let task = Accounts::remove(old, cx);
-            show_active(save_layout, window, cx);
-            cx.spawn(async move |cx| {
-                if let Err(e) = task.await {
-                    // `remove` words the whole message.
-                    cx.update(|cx| Store::notice(&Accounts::active(cx), format!("{e:#}"), cx));
-                }
-            })
-            .detach();
+            let task = Accounts::remove(old.clone(), cx);
+            if !only {
+                show_active(save_layout, window, cx);
+            }
+            window
+                .spawn(cx, async move |cx| {
+                    let result = task.await;
+                    let _ = cx.update(|window, cx| {
+                        let active = Accounts::active(cx);
+                        // The empty account can open only once the files of
+                        // the old one are gone.
+                        if only && active != old {
+                            show_active(save_layout, window, cx);
+                        }
+                        if let Err(e) = result {
+                            // `remove` words the whole message.
+                            Store::notice(&active, format!("{e:#}"), cx);
+                        }
+                    });
+                })
+                .detach();
         });
     }
 

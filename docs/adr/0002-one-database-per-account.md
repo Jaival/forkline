@@ -57,7 +57,9 @@ A.
 - No SQL migration; `fl_db::queries` and `fl-search` did not change.
 - A combined inbox, or two accounts on screen at once, needs new work.
 - A repo used by both accounts is cloned twice.
-- The only account cannot be removed from the app: the window needs one to
-  show. Sign out instead.
+- The window always needs an account to show. Removing the only one opens an
+  empty database in the data directory, marked signed out so that a `gh`
+  token does not claim it. The next user to sign in gets it. (Until
+  2026-12-24 the only account could not be removed.)
 - An env token (`FORKLINE_GITHUB_TOKEN`) of another user than the database's
   now refuses to sync instead of mixing data.
