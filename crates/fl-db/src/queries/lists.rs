@@ -1,4 +1,4 @@
-//! Issue / PR list queries. Owner: agent 3 (home feed added in Phase 0).
+//! Issue / PR list queries.
 
 use fl_types::{IssueFilter, IssueRow, Page, PageReq};
 use rusqlite::types::Value;

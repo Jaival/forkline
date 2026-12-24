@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use fl_db::Db;
+use fl_db::sync_state::{SourceKey, State, save_state, state};
 use fl_types::Scope;
 use reqwest::Method;
 use rusqlite::{OptionalExtension, params};
 
-use super::{Emit, State, ids_json, list_cached, repo, save_state, state, touched, user};
+use super::{Emit, ids_json, list_cached, repo, user};
 use crate::github::Github;
 use crate::{Result, parse_ts, read, write};
 
@@ -24,7 +25,7 @@ const STARS_PER_USER: u32 = 30;
 /// Explore-only repos no star references any more are deleted. Stops early,
 /// without an error, when the REST budget runs low; the next run goes on.
 pub async fn explore(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emit<'_>) -> Result<()> {
-    let mut changed = list_cached(gh, token, db, "following", "/user/following?per_page=100", now, |tx, users| {
+    let mut changed = list_cached(gh, token, db, SourceKey::Following, "/user/following?per_page=100", now, |tx, users| {
         let mut ids = Vec::with_capacity(users.len());
         for u in users.iter().take(MAX_FOLLOWING) {
             ids.extend(user(tx, u)?);
@@ -46,9 +47,8 @@ pub async fn explore(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emi
         if gh.rate().is_some_and(|(remaining, _)| remaining < crate::github::LOW_REMAINING) {
             break;
         }
-        let key = format!("explore:{user_id}");
-        let k = key.clone();
-        let old = read(db, move |c| Ok(state(c, &k)?)).await?;
+        let key = SourceKey::StarsOf(user_id);
+        let old = read(db, move |c| Ok(state(c, key)?)).await?;
         let mut headers = vec![("Accept", "application/vnd.github.star+json")];
         headers.extend(old.etag.as_deref().map(|e| ("If-None-Match", e)));
         let path = format!("/users/{login}/starred?per_page={STARS_PER_USER}");
@@ -81,7 +81,7 @@ pub async fn explore(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emi
                     )?;
                 }
             }
-            save_state(&tx, &key, &State { etag, ..touched(now) })?;
+            save_state(&tx, key, &State { etag, ..State::synced(now) })?;
             tx.commit()?;
             Ok(())
         })

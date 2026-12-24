@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use fl_db::sync_state::{REPO_KEY_SQL, SourceKey, State, save_state, state};
 use fl_types::Scope;
 
 use super::Engine;
@@ -93,16 +94,16 @@ impl Engine {
         let now = now();
         let emit = |s: Scope| self.emit(s);
         let (repos, searches, notes, due) = read(&self.db, move |c| {
-            let repos = sync::state(c, "repos")?.last_synced_at.unwrap_or(0);
-            let searches = sync::state(c, "search")?.last_synced_at.unwrap_or(0);
-            let n = sync::state(c, "notifications")?;
+            let repos = state(c, SourceKey::Repos)?.last_synced_at.unwrap_or(0);
+            let searches = state(c, SourceKey::Searches)?.last_synced_at.unwrap_or(0);
+            let n = state(c, SourceKey::Inbox)?;
             let notes = n.last_synced_at.unwrap_or(0) + n.poll_interval.unwrap_or(0).max(NOTIFICATIONS_MIN);
             let due: Vec<(i64, String)> = c
-                .prepare(
+                .prepare(&format!(
                     "SELECT r.id, r.owner || '/' || r.name FROM repos r
-                     LEFT JOIN sync_state s ON s.key = 'repo:' || r.id
-                     WHERE r.pinned = 1 AND r.sync_enabled = 1 AND COALESCE(s.last_synced_at, 0) + ?1 <= ?2",
-                )?
+                     LEFT JOIN sync_state s ON s.key = {REPO_KEY_SQL}
+                     WHERE r.pinned = 1 AND r.sync_enabled = 1 AND COALESCE(s.last_synced_at, 0) + ?1 <= ?2"
+                ))?
                 .query_map([DEEP_EVERY, now], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             Ok((repos, searches, notes, due))
@@ -130,18 +131,9 @@ impl Engine {
                 return Ok(());
             }
             self.check_budget()?;
-            match sync::deep(&self.gh, token, &self.db, repo_id, now, &emit).await {
-                Ok(()) => {}
-                Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
-                Err(e) => {
-                    // One broken repo (deleted, no access) must not block the rest.
-                    repo_error = Some(format!("{full_name}: {e}"));
-                    let key = format!("repo:{repo_id}");
-                    write(&self.db, move |c| {
-                        Ok(sync::save_state(c, &key, &sync::State { last_synced_at: Some(now), ..Default::default() })?)
-                    })
-                    .await?;
-                }
+            let run = sync::deep(&self.gh, token, &self.db, repo_id, now, &emit);
+            if let Some(e) = self.run_source(SourceKey::Repo(repo_id), now, run).await? {
+                repo_error = Some(format!("{full_name}: {e}"));
             }
         }
         if replaced() {
@@ -149,16 +141,9 @@ impl Engine {
         }
         if searches + DEEP_EVERY <= now {
             self.check_budget()?;
-            match sync::searches(&self.gh, token, &self.db, now, &emit).await {
-                Ok(()) => {}
-                Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
-                Err(e) => {
-                    repo_error = repo_error.or(Some(format!("Search: {e}")));
-                    write(&self.db, move |c| {
-                        Ok(sync::save_state(c, "search", &sync::State { last_synced_at: Some(now), ..Default::default() })?)
-                    })
-                    .await?;
-                }
+            let run = sync::searches(&self.gh, token, &self.db, now, &emit);
+            if let Some(e) = self.run_source(SourceKey::Searches, now, run).await? {
+                repo_error = repo_error.or(Some(format!("Search: {e}")));
             }
         }
         if replaced() {
@@ -169,7 +154,7 @@ impl Engine {
         if repos_due && !self.gh.rate().is_some_and(|(remaining, _)| remaining < LOW_REMAINING) {
             match sync::explore(&self.gh, token, &self.db, now, &emit).await {
                 Ok(()) => self.rt().note = None,
-                Err(e @ (Error::RateLimited { .. } | Error::Unauthorized | Error::Network(_) | Error::Db(_))) => return Err(e),
+                Err(e) if e.stops_the_pass() => return Err(e),
                 // Explore is optional (an org may block OAuth Apps): a
                 // muted note, once per launch, not a sync error.
                 Err(e) => {
@@ -182,6 +167,19 @@ impl Engine {
         match repo_error {
             Some(e) => Err(Error::Invalid(e)),
             None => Ok(()),
+        }
+    }
+
+    /// Run one source. `Ok(Some(error))`: it failed, but the others can go on
+    /// (e.g. one repo was deleted). It then waits its turn like a synced one.
+    async fn run_source(&self, key: SourceKey, now: i64, run: impl Future<Output = Result<()>>) -> Result<Option<Error>> {
+        match run.await {
+            Ok(()) => Ok(None),
+            Err(e) if e.stops_the_pass() => Err(e),
+            Err(e) => {
+                write(&self.db, move |c| Ok(save_state(c, key, &State::synced(now))?)).await?;
+                Ok(Some(e))
+            }
         }
     }
 }

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use fl_db::Db;
+use fl_db::sync_state::SourceKey;
 use fl_types::Scope;
 use rusqlite::{Connection, Transaction, params};
 use serde_json::Value;
@@ -18,7 +19,7 @@ pub const AUTO_PIN_DAYS: i64 = 45;
 /// Sync metadata of every accessible repo and the starred flags.
 pub async fn repos(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emit<'_>) -> Result<()> {
     const OWN: &str = "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member";
-    for (key, path, flag) in [("repos", OWN, "member"), ("starred", "/user/starred?per_page=100", "starred")] {
+    for (key, path, flag) in [(SourceKey::Repos, OWN, "member"), (SourceKey::Starred, "/user/starred?per_page=100", "starred")] {
         if list_cached(gh, token, db, key, path, now, move |tx, items| write_list(tx, items, flag, now)).await? {
             emit(Scope::REPOS | Scope::SYNC);
         }

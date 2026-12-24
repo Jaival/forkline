@@ -1,7 +1,9 @@
-//! Sync status for the account block. Owner: agent 1.
+//! Sync status for the account block.
 
 use fl_types::SyncStatus;
 use rusqlite::Connection;
+
+use crate::sync_state::REPO_KEY_SQL;
 
 pub fn status(conn: &Connection) -> rusqlite::Result<SyncStatus> {
     conn.prepare_cached(
@@ -30,10 +32,10 @@ pub fn status(conn: &Connection) -> rusqlite::Result<SyncStatus> {
 /// `(done, pinned)`: pinned repos that finished a deep sync, and all pinned
 /// repos. A deep sync stamps `repo:<id>` when it ends.
 pub fn deep_progress(conn: &Connection) -> rusqlite::Result<(u32, u32)> {
-    conn.prepare_cached(
+    conn.prepare_cached(&format!(
         "SELECT (SELECT count(*) FROM repos r WHERE r.pinned = 1 AND EXISTS
-                   (SELECT 1 FROM sync_state s WHERE s.key = 'repo:' || r.id AND s.last_synced_at IS NOT NULL)),
-                (SELECT count(*) FROM repos WHERE pinned = 1)",
-    )?
+                   (SELECT 1 FROM sync_state s WHERE s.key = {REPO_KEY_SQL} AND s.last_synced_at IS NOT NULL)),
+                (SELECT count(*) FROM repos WHERE pinned = 1)"
+    ))?
     .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
 }

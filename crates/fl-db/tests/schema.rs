@@ -162,7 +162,7 @@ fn query_plans_use_indexes() {
         "SELECT id FROM notifications WHERE done = 0 AND repo_id = 1 ORDER BY updated_at DESC".into(),
         "SELECT id FROM search_docs WHERE issue_id = 1".into(),
         "SELECT id FROM action_queue WHERE state = 'pending' AND next_attempt_at <= 0".into(),
-        // Action queue worker and footer (agent 1).
+        // Action queue worker and the list of failed changes.
         "SELECT id FROM action_queue WHERE state = 'pending' AND next_attempt_at <= 0 ORDER BY next_attempt_at, id LIMIT 1".into(),
         "SELECT id, summary FROM action_queue WHERE state = 'failed' ORDER BY next_attempt_at, id LIMIT 100".into(),
         "SELECT 1 FROM pending_fields WHERE table_name = 'issues' AND row_id = 1 AND field = 'state'".into(),
