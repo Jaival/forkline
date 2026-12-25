@@ -5,7 +5,7 @@ use fl_types::{Action, ActionId, SyncError, SyncStatus, Task, TaskOf, TaskState}
 
 use super::Activity;
 use crate::sync_watch::SyncWatch;
-use crate::test_support::{click, open_seeded, press, query_i64, start, wait_for};
+use crate::test_support::{click, label, open_seeded, press, query_i64, start, wait_for};
 use crate::workspace::Workspace;
 
 /// Two pinned repositories, two comments GitHub refused, and two "Done" that
@@ -39,14 +39,8 @@ impl Ui<'_> {
         Ui { cx, handle, ws, watch }
     }
 
-    /// What a screen reader says about an element, if it is there.
     fn label(&mut self, id: impl Into<ElementId>) -> Option<String> {
-        self.cx
-            .update_window(self.handle, |_, window, cx| {
-                window.render_frame(cx);
-                window.try_find(id).map(|e| e.label().unwrap_or_default().to_owned())
-            })
-            .unwrap()
+        label(self.cx, self.handle, id)
     }
 
     /// The labels of `(id, 0)`, `(id, 1)`, …
@@ -75,9 +69,9 @@ impl Ui<'_> {
         self.cx.run_until_parked();
     }
 
-    fn wait(&mut self, what: &str, done: impl Fn(&SyncWatch) -> bool) {
+    fn wait(&mut self, what: &str, done: impl Fn(&SyncWatch, &gpui_kit::App) -> bool) {
         let watch = self.watch.clone();
-        wait_for(self.cx, what, |cx| cx.read(|cx| done(watch.read(cx))));
+        wait_for(self.cx, what, |cx| cx.read(|cx| done(watch.read(cx), cx)));
     }
 
     /// Pass one second at a time; how often `entity` redrew.
@@ -166,7 +160,7 @@ fn signed_out_offers_the_sign_in(cx: &mut TestAppContext) {
 fn try_again_and_discard_what_was_refused(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let mut ui = Ui::new(cx, dir.path(), SEED);
-    ui.wait("the tasks", |w| w.rows().0.len() == 3);
+    ui.wait("the tasks", |w, cx| w.rows(cx).0.len() == 3);
     let (first, second, batch) = ("Comment not sent, relay #12", "Comment not sent, relay #12", "2 not marked as done, Inbox");
     assert_eq!(ui.list("tray-task"), [batch, first, second]);
     ui.click("tray");
@@ -176,17 +170,17 @@ fn try_again_and_discard_what_was_refused(cx: &mut TestAppContext) {
 
     // Try again: it is in the queue, and shows on the item.
     ui.click(("task-retry", 1usize));
-    ui.wait("7 waits", |w| w.rows().0.iter().filter(|r| r.reason.is_some()).count() == 2);
+    ui.wait("7 waits", |w, cx| w.rows(cx).0.iter().filter(|r| r.reason.is_some()).count() == 2);
     assert_eq!(query_i64(ui.cx, "SELECT COUNT(*) FROM action_queue WHERE id = 7 AND state = 'pending'"), 1);
     assert_eq!(query_i64(ui.cx, "SELECT COUNT(*) FROM comments WHERE issue_id = 1 AND body_md = 'first'"), 1);
     assert_eq!(ui.list("task"), [batch, second, "Send comment, relay #12"]);
 
     // The buttons of a batch are for all of it.
     ui.click(("task-discard", 0usize));
-    ui.wait("5 and 6 are gone", |w| w.rows().0.len() == 2);
+    ui.wait("5 and 6 are gone", |w, cx| w.rows(cx).0.len() == 2);
     assert_eq!(query_i64(ui.cx, "SELECT COUNT(*) FROM action_queue WHERE id IN (5, 6)"), 0);
     ui.click(("task-discard", 0usize));
-    ui.wait("8 is gone", |w| w.rows().0.len() == 1);
+    ui.wait("8 is gone", |w, cx| w.rows(cx).0.len() == 1);
     assert_eq!(query_i64(ui.cx, "SELECT COUNT(*) FROM action_queue"), 1);
     assert!(ui.cx.read(|cx| ui.watch.read(cx).notice().is_none()));
 }

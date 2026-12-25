@@ -1,11 +1,15 @@
 //! What the account block and the activity tray say: the state of sync in one
 //! phrase, and each task in words. Nothing is drawn here.
 
+use std::time::Instant;
+
 use fl_types::{Action, ActionId, IssueState, ReviewEvent, SyncError, SyncSource, SyncStatus, Task, TaskOf, TaskState, Timestamp};
 use gpui_kit::SharedString;
 
+use crate::accounts::Removal;
 use crate::sync_text;
 use crate::text::clock;
+use crate::undo::Undo;
 
 /// The state of sync. The most important one that applies, in this order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,20 +50,31 @@ pub enum Tone {
     Bad,
 }
 
+/// What the user waits for.
+#[derive(Default)]
+pub struct Work<'a> {
+    pub tasks: &'a [Task],
+    /// So many changes are not in the action queue yet.
+    pub undo: u32,
+    /// So many accounts are being removed.
+    pub removing: usize,
+}
+
 impl State {
     /// `status`: `None` until it is read. `others`: the logins of the other
     /// accounts that need the user.
-    pub fn new(status: Option<&SyncStatus>, signed_out: bool, others: &[&str], tasks: &[Task]) -> Self {
+    pub fn new(status: Option<&SyncStatus>, signed_out: bool, others: &[&str], work: &Work) -> Self {
         let Some(s) = status else {
             return if signed_out { Self::SignedOut } else { Self::Loading };
         };
         // Explore is optional: only its own row says that it failed.
         let failed: Vec<&SyncSource> =
             s.sources.iter().filter(|s| s.error.is_some() && s.source != SyncSource::Explore).map(|s| &s.source).collect();
-        let asked: Vec<&Task> = tasks
-            .iter()
-            .filter(|t| matches!((&t.what, &t.state), (TaskOf::Source(_), TaskState::Waits | TaskState::Runs)))
-            .collect();
+        let sources_asked =
+            work.tasks.iter().filter(|t| matches!((&t.what, &t.state), (TaskOf::Source(_), TaskState::Waits | TaskState::Runs)));
+        let asked: Vec<String> =
+            sources_asked.map(|t| title(t, true)).chain((0..work.removing).map(|_| REMOVING.to_owned())).collect();
+        let changes = s.pending_actions + work.undo;
         match (&s.problem, failed.as_slice(), others) {
             _ if signed_out || s.error.is_some() => Self::SignedOut,
             _ if s.failed_actions > 0 => Self::Refused(s.failed_actions),
@@ -68,10 +83,10 @@ impl State {
             (.., [one]) => Self::Account((*one).to_owned()),
             (.., [_, ..]) => Self::Accounts(others.len()),
             (Some(SyncError::Limit { until }), ..) => Self::Paused(*until),
-            (Some(SyncError::Offline), ..) => Self::Offline(s.pending_actions),
-            _ if s.pending_actions > 0 => Self::Sending(s.pending_actions),
+            (Some(SyncError::Offline), ..) => Self::Offline(changes),
+            _ if changes > 0 => Self::Sending(changes),
             _ if s.repos_synced < s.repos_pinned => Self::First(s.repos_synced, s.repos_pinned),
-            _ if asked.len() == 1 => Self::Busy(title(asked[0], true)),
+            _ if asked.len() == 1 => Self::Busy(asked[0].clone()),
             _ if !asked.is_empty() => Self::Busy(format!("{} tasks left", asked.len())),
             _ if s.last_synced_at.is_none() => Self::Never,
             _ => Self::Current,
@@ -163,6 +178,8 @@ pub fn name(source: &SyncSource) -> &str {
     }
 }
 
+const REMOVING: &str = "Removing account";
+
 /// The small drawing before a task.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Sign {
@@ -170,6 +187,8 @@ pub enum Sign {
     Runs,
     /// Runs, and this part of it is done.
     Part(f32),
+    /// It can be undone, and this part of the time is left.
+    Undo(f32),
     Over,
     /// GitHub refused a change.
     Refused,
@@ -190,6 +209,8 @@ pub struct Row {
     pub ended_at: Option<Timestamp>,
     /// The changes it stands for, while they are in the queue.
     pub ids: Vec<ActionId>,
+    /// What to undo, before they are.
+    pub undo: Option<u64>,
 }
 
 impl Row {
@@ -240,6 +261,36 @@ impl Row {
             reason,
             ended_at: if let TaskState::Over { at } = task.state { Some(at) } else { None },
             ids: if let TaskOf::Change { ids, .. } = &task.what { ids.clone() } else { Vec::new() },
+            undo: None,
+        }
+    }
+
+    pub fn undo(undo: &Undo, now: Instant) -> Self {
+        let [waits, runs, ..] = change(&undo.action, undo.total);
+        let left = undo.until.map(|until| until.saturating_duration_since(now).as_secs_f32());
+        Self {
+            key: format!("undo:{}", undo.id).into(),
+            sign: left.map_or(Sign::Runs, |left| Sign::Undo(left / undo.time.as_secs_f32())),
+            title: if left.is_some() { waits } else { runs },
+            place: left.map_or_else(|| undo.place.clone(), |left| format!("Sends in {} s", left.ceil())),
+            reason: None,
+            ended_at: None,
+            ids: Vec::new(),
+            undo: left.map(|_| undo.id),
+        }
+    }
+
+    pub fn removal(removal: &Removal) -> Self {
+        Self {
+            key: format!("remove:{}", removal.dir).into(),
+            sign: if removal.over { Sign::Over } else { Sign::Runs },
+            title: if removal.over { "Account removed" } else { REMOVING }.into(),
+            place: removal.login.clone(),
+            reason: None,
+            // It is not kept under "Earlier".
+            ended_at: None,
+            ids: Vec::new(),
+            undo: None,
         }
     }
 
@@ -248,16 +299,17 @@ impl Row {
         match self.sign {
             Sign::Refused => 0,
             Sign::Failed => 1,
-            Sign::Runs | Sign::Part(_) => 2,
-            Sign::Over => 3,
-            Sign::Waits => 4,
+            Sign::Undo(_) => 2,
+            Sign::Runs | Sign::Part(_) => 3,
+            Sign::Over => 4,
+            Sign::Waits => 5,
         }
     }
 }
 
-/// The tasks in words, the most urgent first.
-pub fn rows(tasks: &[Task], held: Option<&SyncError>) -> Vec<Row> {
-    let mut rows: Vec<Row> = tasks.iter().map(|t| Row::new(t, held)).collect();
+/// The tasks in words, and `more` rows, the most urgent first.
+pub fn rows(tasks: &[Task], held: Option<&SyncError>, more: impl IntoIterator<Item = Row>) -> Vec<Row> {
+    let mut rows: Vec<Row> = tasks.iter().map(|t| Row::new(t, held)).chain(more).collect();
     rows.sort_by_key(Row::rank);
     rows
 }
@@ -344,7 +396,7 @@ fn change(action: &Action, n: u32) -> [String; 4] {
 mod tests {
     use fl_types::{Action, MergeMethod, SourceStatus, SyncError, SyncSource, SyncStatus, Task, TaskOf, TaskState};
 
-    use super::{Ring, Sign, State, Tone, rows};
+    use super::{Ring, Row, Sign, State, Tone, Work, rows};
     use crate::text::clock;
 
     /// Five pinned repositories, all current.
@@ -378,13 +430,13 @@ mod tests {
 
     #[track_caller]
     fn says(status: &SyncStatus, line: &str, sentence: &str, tone: Tone) {
-        let state = State::new(Some(status), false, &[], &[]);
+        let state = State::new(Some(status), false, &[], &Work::default());
         assert_eq!((state.line().as_str(), state.sentence().as_str(), state.tone()), (line, sentence, tone));
     }
 
     #[test]
     fn each_state_has_its_words() {
-        assert_eq!(State::new(None, false, &[], &[]).line(), "Loading…");
+        assert_eq!(State::new(None, false, &[], &Work::default()).line(), "Loading…");
         says(&status(), "Up to date", "Up to date", Tone::Quiet);
         says(&SyncStatus { last_synced_at: None, ..status() }, "Not synced yet", "Not synced yet", Tone::Quiet);
         says(&SyncStatus { repos_synced: 2, ..status() }, "Syncing 2 of 5", "Syncing 2 of 5", Tone::Quiet);
@@ -412,14 +464,14 @@ mod tests {
         says(&SyncStatus { failed_actions: 1, ..status() }, "1 not saved", "1 change was not saved", Tone::Bad);
         says(&SyncStatus { failed_actions: 2, ..status() }, "2 not saved", "2 changes were not saved", Tone::Bad);
         says(&SyncStatus { error: Some("Sign in again.".into()), ..status() }, "Sign in to sync", "Sign in to sync", Tone::Bad);
-        assert_eq!(State::new(Some(&status()), true, &[], &[]), State::SignedOut);
-        assert_eq!(State::new(Some(&status()), false, &["bob"], &[]).line(), "bob needs you");
-        assert_eq!(State::new(Some(&status()), false, &["bob", "eve"], &[]).line(), "2 accounts need you");
+        assert_eq!(State::new(Some(&status()), true, &[], &Work::default()), State::SignedOut);
+        assert_eq!(State::new(Some(&status()), false, &["bob"], &Work::default()).line(), "bob needs you");
+        assert_eq!(State::new(Some(&status()), false, &["bob", "eve"], &Work::default()).line(), "2 accounts need you");
     }
 
     #[test]
     fn the_ring_shows_the_state_in_the_rail() {
-        let ring = |s: SyncStatus| State::new(Some(&s), false, &[], &[]).ring();
+        let ring = |s: SyncStatus| State::new(Some(&s), false, &[], &Work::default()).ring();
         assert_eq!(ring(status()), Ring::None);
         assert_eq!(ring(SyncStatus { repos_synced: 2, ..status() }), Ring::Part(0.4));
         assert_eq!(ring(SyncStatus { pending_actions: 1, ..status() }), Ring::Turns);
@@ -437,7 +489,7 @@ mod tests {
             problem: Some(SyncError::Limit { until: 5 }),
             ..failed(&[4])
         };
-        let state = |s: &SyncStatus, signed_out, others: &[&str]| State::new(Some(s), signed_out, others, &[]);
+        let state = |s: &SyncStatus, signed_out, others: &[&str]| State::new(Some(s), signed_out, others, &Work::default());
         assert_eq!(state(&s, true, &["bob"]), State::SignedOut);
         assert_eq!(state(&s, false, &["bob"]), State::Refused(1));
         s.failed_actions = 0;
@@ -478,7 +530,7 @@ mod tests {
 
     /// (sign, title, place) of one task.
     fn row(task: Task, held: Option<SyncError>) -> (Sign, String, String) {
-        let row = rows(&[task], held.as_ref()).remove(0);
+        let row = rows(&[task], held.as_ref(), []).remove(0);
         (row.sign, row.title, row.place)
     }
 
@@ -495,7 +547,7 @@ mod tests {
         reads(task(merge(), 1, 1, Over { at: 1 }), None, Sign::Over, "Merged", "relay #12");
         let refused = task(merge(), 1, 0, Refused(SyncError::Other("GitHub 405: a check failed.".into())));
         reads(refused.clone(), None, Sign::Refused, "Not merged", "relay #12");
-        assert_eq!(rows(&[refused], None)[0].reason.as_deref(), Some("GitHub 405: a check failed. Your change was undone here."));
+        assert_eq!(rows(&[refused], None, [])[0].reason.as_deref(), Some("GitHub 405: a check failed. Your change was undone here."));
 
         reads(task(merge(), 4, 0, Waits), None, Sign::Waits, "Merge 4 pull requests", "relay #12 and 3 more");
         reads(task(done(), 48, 0, Waits), None, Sign::Waits, "Mark 48 as done", "Inbox");
@@ -512,7 +564,7 @@ mod tests {
         let gone = sync(relay(), Refused(SyncError::NoAccess));
         reads(gone.clone(), None, Sign::Failed, "relay not updated", "No access");
         let why = "GitHub does not let you see o/relay any more. Unpin it or ask for access.";
-        assert_eq!(rows(&[gone], None)[0].reason.as_deref(), Some(why));
+        assert_eq!(rows(&[gone], None, [])[0].reason.as_deref(), Some(why));
     }
 
     #[test]
@@ -526,14 +578,27 @@ mod tests {
             sync(relay(), Refused(SyncError::NotFound)),
             task(done(), 1, 0, refused),
         ];
-        let signs: Vec<Sign> = rows(&tasks, None).iter().map(|r| r.sign).collect();
-        assert_eq!(signs, [Sign::Refused, Sign::Failed, Sign::Runs, Sign::Over, Sign::Waits]);
+        let undo = Row { sign: Sign::Undo(0.5), ..rows(&tasks[..1], None, []).remove(0) };
+        let signs: Vec<Sign> = rows(&tasks, None, [undo]).iter().map(|r| r.sign).collect();
+        assert_eq!(signs, [Sign::Refused, Sign::Failed, Sign::Undo(0.5), Sign::Runs, Sign::Over, Sign::Waits]);
+    }
+
+    /// The engine does not know these yet, or at all.
+    #[test]
+    fn undo_and_removal_are_in_the_line() {
+        let line = |s: &SyncStatus, undo, removing| {
+            State::new(Some(s), false, &[], &Work { tasks: &[], undo, removing }).line()
+        };
+        assert_eq!(line(&status(), 2, 0), "Sending 2 changes");
+        let offline = SyncStatus { pending_actions: 1, problem: Some(SyncError::Offline), ..status() };
+        assert_eq!(line(&offline, 2, 0), "Offline, 3 waiting");
+        assert_eq!(line(&status(), 0, 1), "Removing account");
     }
 
     /// Without changes of the user, the line names what they asked for.
     #[test]
     fn a_source_that_was_asked_for_is_in_the_line() {
-        let line = |tasks: &[Task]| State::new(Some(&status()), false, &[], tasks).line();
+        let line = |tasks: &[Task]| State::new(Some(&status()), false, &[], &Work { tasks, ..Work::default() }).line();
         assert_eq!(line(&[sync(SyncSource::Searches, TaskState::Runs)]), "Updating searches");
         assert_eq!(line(&[sync(relay(), TaskState::Waits), sync(SyncSource::Inbox, TaskState::Runs)]), "2 tasks left");
         assert_eq!(line(&[sync(relay(), TaskState::Over { at: 1 })]), "Up to date");

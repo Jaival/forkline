@@ -58,6 +58,10 @@ fn sign(row: &Row, p: &Palette) -> Div {
         Sign::Waits => parts::ring(9., p.stem, p.accent, 0., 0.).into_any_element(),
         Sign::Runs => turning(row.key.clone().into(), RING, p).into_any_element(),
         Sign::Part(part) => parts::ring(RING, p.stem, p.accent, 0., part).into_any_element(),
+        // The animation only asks for frames: each one reads what is left.
+        Sign::Undo(left) => parts::ring(RING, p.stem, p.text_muted, 0., left)
+            .with_animation(row.key.clone(), Animation::new(Duration::from_secs(1)).repeat().with_max_fps(30.), |ring, _| ring)
+            .into_any_element(),
         Sign::Over => icon(IconName::Check, p.open.fg),
         Sign::Refused => icon(IconName::Close, p.closed.fg),
         Sign::Failed => icon(IconName::Close, p.pending.fg),
@@ -71,7 +75,7 @@ fn words(row: &Row, p: &Palette) -> Div {
         Sign::Waits => p.text_muted,
         Sign::Refused => p.closed.fg,
         Sign::Failed => p.pending.fg,
-        Sign::Runs | Sign::Part(_) | Sign::Over => p.text,
+        Sign::Runs | Sign::Part(_) | Sign::Undo(_) | Sign::Over => p.text,
     };
     v_flex()
         .flex_1()
@@ -116,7 +120,7 @@ pub fn closed(rows: &[Row], p: &Palette) -> Option<impl motion::Hoverable + use<
             Sign::Runs | Sign::Part(_) => p.accent,
             Sign::Refused => p.closed.fg,
             Sign::Failed => p.pending.fg,
-            Sign::Over | Sign::Waits => p.stem,
+            Sign::Undo(_) | Sign::Over | Sign::Waits => p.stem,
         };
         let top = ix + 1 == shown && more == 0;
         let [bend, _] = parts::branch_end(STEM, STEM + BRANCH_ARM, scaled(ROW / 2.), color);
@@ -176,7 +180,7 @@ impl Activity {
     fn shows_seconds(&self, cx: &App) -> bool {
         let watch = self.watch.read(cx);
         let synced = watch.status.iter().flat_map(|s| &s.sources).filter_map(|s| s.last_synced_at);
-        let ended = watch.rows().1.into_iter().filter_map(|r| r.ended_at);
+        let ended = watch.rows(cx).1.into_iter().filter_map(|r| r.ended_at);
         // The last redraw takes "59 s" to "1 min"; a late tick can miss a second.
         synced.chain(ended).any(|at| fl_sync::now() - at <= 61)
     }
@@ -226,11 +230,17 @@ impl Activity {
                 )
         });
         // Nothing of it was sent.
-        let cancel = (row.sign == Sign::Waits && !row.ids.is_empty()).then(|| {
-            let ids = row.ids.clone();
-            text_button(("task-cancel", ix), "Cancel", p.text_muted, cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.watch.update(cx, |watch, cx| watch.cancel(ids.clone(), cx))))
-        });
+        let back = match row.undo {
+            Some(id) => Some(
+                text_button(("task-undo", ix), "Undo", p.text_muted, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.watch.update(cx, |watch, cx| watch.undo(id, cx)))),
+            ),
+            None => (row.sign == Sign::Waits && !row.ids.is_empty()).then(|| {
+                let ids = row.ids.clone();
+                text_button(("task-cancel", ix), "Cancel", p.text_muted, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.watch.update(cx, |watch, cx| watch.cancel(ids.clone(), cx))))
+            }),
+        };
         v_flex()
             .id(("task", ix))
             .test_support()
@@ -239,12 +249,12 @@ impl Activity {
                 h_flex()
                     .min_h(scaled(44.))
                     .pl(px(12.))
-                    .pr(px(if cancel.is_some() { 4. } else { 12. }))
+                    .pr(px(if back.is_some() { 4. } else { 12. }))
                     .gap(px(11.))
                     .items_center()
                     .child(sign(row, &p))
                     .child(words(row, &p))
-                    .children(cancel)
+                    .children(back)
                     .when(row.ended_at.is_some(), |d| d.child(div().text_small().text_color(p.text_muted).child("now"))),
             )
             .children(row.reason.clone().map(|why| reason(("task-reason", ix), why, &p).pl(px(39.))))
@@ -396,8 +406,8 @@ impl Render for Activity {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let watch = self.watch.read(cx);
-        let state = watch.state();
-        let (rows, earlier) = watch.rows();
+        let state = watch.state(cx);
+        let (rows, earlier) = watch.rows(cx);
         let status = watch.status.clone();
         let accounts = watch.other_problems();
         let why = status.as_ref().and_then(|s| s.error.clone().or_else(|| s.problem.as_ref().map(sync_text::problem)));

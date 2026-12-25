@@ -131,7 +131,7 @@ impl AccountBlock {
                 self.with_menu(button)
             }
         };
-        let tray = if self.tray_open { None } else { tray::closed(&self.watch.read(cx).rows().0, p) };
+        let tray = if self.tray_open { None } else { tray::closed(&self.watch.read(cx).rows(cx).0, p) };
         // The tray's line goes on to the avatar.
         let stem = tray.is_some().then(|| {
             div()
@@ -235,7 +235,7 @@ fn above(content: AnyElement) -> impl IntoElement {
 impl Render for AccountBlock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toast = self.toast(window, cx);
-        let state = self.watch.read(cx).state();
+        let state = self.watch.read(cx).state(cx);
         let login = self.login(cx);
         let account = if self.rail { self.in_rail(login.as_deref(), &state, cx) } else { self.in_sidebar(login.as_deref(), &state, cx) };
         div().relative().w_full().min_w_0().when(self.rail, |d| d.flex().justify_center()).child(account).children(toast.map(above))

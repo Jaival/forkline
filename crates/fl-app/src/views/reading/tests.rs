@@ -4,7 +4,7 @@ use fl_types::{CheckState, IssueState, ReviewEvent};
 use rusqlite::Connection;
 
 use super::*;
-use crate::test_support::{active, cancel_change, click_now, drop_table, open_seeded, press_now};
+use crate::test_support::{active, cancel_change, click_now, drop_table, label, open_seeded, press_now};
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
 use crate::views::queue::{Queue, UNDO_DONE};
@@ -385,9 +385,18 @@ fn undo_takes_an_approve_back(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
     show(cx, handle, &ws, "101", 3);
+    let task = |cx: &mut TestAppContext, id: &'static str| label(cx, handle, (id, 0usize));
     press_now(cx, handle, "a");
+    assert_eq!(task(cx, "tray-task").as_deref(), Some("Send approval, Sends in 6 s"));
     click_now(cx, handle, "action-approve-undo");
     assert_eq!(count(cx, handle, "action-approve"), 1);
+    assert_eq!(task(cx, "tray-task"), None);
+    // The tray can do it too.
+    press_now(cx, handle, "a");
+    press_now(cx, handle, "ctrl-j");
+    click_now(cx, handle, ("task-undo", 0usize));
+    assert_eq!((count(cx, handle, "action-approve"), task(cx, "task")), (1, None));
+    press_now(cx, handle, "ctrl-j");
     cx.executor().advance_clock(UNDO_DONE);
     press_now(cx, handle, "j");
     assert!(payloads(cx, "submit_review").is_empty());

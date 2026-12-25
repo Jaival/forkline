@@ -14,14 +14,15 @@
 use std::time::Duration;
 
 use fl_types::{ActionId, AuthState, Scope, SyncStatus, TaskState, Timestamp};
-use gpui_kit::{Context, Entity, EventEmitter, SharedString, Subscription, Task};
+use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use crate::accounts::Accounts;
-use crate::activity::{self, Row, State};
+use crate::activity::{self, Row, State, Work};
 use crate::store::{self, Notice, Store};
+use crate::undo::Undos;
 
 /// So long a task that is over stands among the ones that are not.
-const FRESH: Duration = Duration::from_secs(3);
+pub(crate) const FRESH: Duration = Duration::from_secs(3);
 /// So many tasks that are over stay in the opened tray.
 const EARLIER: usize = 3;
 
@@ -54,7 +55,9 @@ pub struct SyncWatch {
     signing_out: bool,
     /// Redraws once a minute, and with it the window and the ages in its lists.
     _tick: Task<()>,
-    _subscriptions: [Subscription; 3],
+    /// Redraws once a second while something can be undone.
+    _countdown: Option<Task<()>>,
+    _subscriptions: [Subscription; 4],
 }
 
 /// Another open account, as this one watches it.
@@ -73,7 +76,13 @@ impl SyncWatch {
         let notices = cx.subscribe(&store, |this, _, ev: &Notice, cx| {
             this.show_notice(ev.0.clone(), cx);
         });
-        let accounts = cx.observe_global::<Accounts>(|this, cx| this.watch_others(cx));
+        let accounts = cx.observe_global::<Accounts>(|this, cx| {
+            this.watch_others(cx);
+            // One that is being removed is a task.
+            cx.notify();
+        });
+        let undos = store.read(cx).undos().clone();
+        let undos = cx.observe(&undos, Self::count_down);
         let tick = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(60)).await;
@@ -93,7 +102,8 @@ impl SyncWatch {
             others: Vec::new(),
             signing_out: false,
             _tick: tick,
-            _subscriptions: [subscription, notices, accounts],
+            _countdown: None,
+            _subscriptions: [subscription, notices, accounts, undos],
         };
         this.refetch(cx);
         this.watch_others(cx);
@@ -105,19 +115,50 @@ impl SyncWatch {
         self.auth.as_ref()
     }
 
-    pub(crate) fn state(&self) -> State {
+    pub(crate) fn state(&self, cx: &App) -> State {
         let signed_out = self.auth.as_ref().is_some_and(|a| !a.signed_in);
         let others: Vec<&str> = self.others.iter().filter(|o| o.problem.is_some()).map(|o| o.login.as_ref()).collect();
-        State::new(self.status.as_ref(), signed_out, &others, &self.tasks)
+        let work = Work {
+            tasks: &self.tasks,
+            undo: self.store.read(cx).undos().read(cx).changes(),
+            removing: Accounts::removals(cx).iter().filter(|r| !r.over).count(),
+        };
+        State::new(self.status.as_ref(), signed_out, &others, &work)
+    }
+
+    /// Say how long something can be undone.
+    fn count_down(&mut self, undos: Entity<Undos>, cx: &mut Context<Self>) {
+        cx.notify();
+        self._countdown = undos.read(cx).waiting().then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+    }
+
+    /// Take back what is in its undo time.
+    pub(crate) fn undo(&self, id: u64, cx: &mut App) {
+        if let Some(take_back) = self.store.read(cx).undos().read(cx).take_back(id) {
+            take_back(cx);
+        }
     }
 
     /// The tasks of now (one that is over stays [`FRESH`] long), the most
     /// urgent first, and the last ones that are over, the youngest first.
-    pub(crate) fn rows(&self) -> (Vec<Row>, Vec<Row>) {
+    pub(crate) fn rows(&self, cx: &App) -> (Vec<Row>, Vec<Row>) {
         let held = self.status.as_ref().and_then(|s| s.problem.as_ref());
+        let clock = cx.background_executor().now();
+        let undos = self.store.read(cx).undos().read(cx).list().iter().map(|u| Row::undo(u, clock));
+        let removals = Accounts::removals(cx).iter().map(Row::removal);
         let fresh = |row: &Row, at| self.fresh.iter().any(|(key, end)| *end == at && **key == *row.key);
-        let (now, mut earlier): (Vec<Row>, Vec<Row>) =
-            activity::rows(&self.tasks, held).into_iter().partition(|row| row.ended_at.is_none_or(|at| fresh(row, at)));
+        let (now, mut earlier): (Vec<Row>, Vec<Row>) = activity::rows(&self.tasks, held, undos.chain(removals))
+            .into_iter()
+            .partition(|row| row.ended_at.is_none_or(|at| fresh(row, at)));
         earlier.sort_by_key(|row| std::cmp::Reverse(row.ended_at));
         earlier.truncate(EARLIER);
         (now, earlier)
@@ -238,6 +279,7 @@ impl SyncWatch {
         };
         let known = ends(&self.tasks);
         self.tasks = tasks;
+        self.store.read(cx).undos().clone().update(cx, |u, _| u.clear_sent());
         let fresh: Vec<_> = ends(&self.tasks).into_iter().filter(|end| !first && !known.contains(end)).collect();
         if fresh.is_empty() {
             return;

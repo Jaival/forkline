@@ -122,6 +122,15 @@ pub fn start_on(
     (handle, ws)
 }
 
+/// What a screen reader says about an element, if it is there.
+pub fn label(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) -> Option<String> {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).map(|e| e.label().unwrap_or_default().to_owned())
+    })
+    .unwrap()
+}
+
 /// The focused tab's content view as `T`.
 pub fn active<T: 'static>(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) -> Entity<T> {
     cx.update_window(handle, |_, window, cx| ws.read(cx).active_view(window, cx).unwrap().downcast::<T>().ok().unwrap())

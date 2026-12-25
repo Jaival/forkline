@@ -30,6 +30,7 @@ mod text;
 mod theme;
 mod titlebar;
 mod tray;
+mod undo;
 #[cfg(test)]
 mod test_support;
 mod view_ref;

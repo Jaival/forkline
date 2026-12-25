@@ -163,7 +163,7 @@ pub fn account_menu(
             }
             menu = menu.item(item);
         }
-        let state: SharedString = ws.read(cx).sync_watch().read(cx).state().line().into();
+        let state: SharedString = ws.read(cx).sync_watch().read(cx).state(cx).line().into();
         let ws_activity = ws.clone();
         let activity = PopupMenuItem::element(move |_, cx| {
             let state = div().text_small().text_color(cx.palette().text_muted).child(state.clone());
