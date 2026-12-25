@@ -544,6 +544,7 @@ fn more_notifications(env: &common::Env, n: i64) {
 /// `(title of its first action, place, sent, total, state)` of each task.
 fn brief(tasks: &[Task]) -> Vec<(String, &str, u32, u32, String)> {
     let name = |t: &Task| match &t.what {
+        TaskOf::Change { action: None, .. } => "unreadable".to_owned(),
         TaskOf::Change { action, .. } => serde_json::to_value(action).unwrap()["kind"].as_str().unwrap().to_owned(),
         TaskOf::Source(source) => format!("{source:?}"),
     };
@@ -585,13 +586,46 @@ async fn a_change_is_a_task_until_it_was_sent() {
 }
 
 /// Another version of the app can queue an action that this one does not know.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unreadable_change_does_not_hide_the_other_tasks() {
-    let env = common::env().await;
+/// Here it closed issue 1, and a comment waits after it.
+async fn unreadable_then_comment(env: &common::Env) {
     env.engine.enqueue(close(1)).await.unwrap();
     env.db.write(|c| c.execute("UPDATE action_queue SET kind = 'later', payload_json = '{\"kind\":\"later\"}'", [])).unwrap();
     env.engine.enqueue(Action::Comment { issue_id: 1, body_md: "hi".into() }).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_change_does_not_hide_the_other_tasks() {
+    let env = common::env().await;
+    unreadable_then_comment(&env).await;
     assert_eq!(brief(&env.engine.tasks().await.unwrap()), [("comment".into(), "r #1", 0, 1, "waits".into())]);
+}
+
+/// It cannot be sent, so it fails like one that GitHub refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_change_does_not_block_the_others() {
+    let env = common::env().await;
+    Mock::given(method("POST"))
+        .and(path("/repos/o/r/issues/1/comments"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 555 })))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    unreadable_then_comment(&env).await;
+    env.take_emitted();
+
+    assert_eq!(env.engine.process_actions().await.unwrap(), 2);
+    assert_eq!(env.q::<String>("SELECT state FROM issues WHERE id = 1"), "open", "undone here");
+    assert_eq!(env.emits(Scope::ISSUES), 2, "one for each change");
+    let tasks = env.engine.tasks().await.unwrap();
+    let why = "This version of Forkline cannot read this change";
+    assert_eq!(brief(&tasks), [("unreadable".into(), "r #1", 0, 1, why.into()), ("comment".into(), "r #1", 1, 1, "over".into())]);
+
+    // The newer version can still send it.
+    let id = ids(&tasks[0])[0];
+    assert!(env.engine.retry(id).await.is_err());
+    assert_eq!(env.q::<String>("SELECT payload_json FROM action_queue WHERE state = 'failed'"), "{\"kind\":\"later\"}");
+    env.engine.discard(id).await.unwrap();
+    assert_eq!(env.engine.status().await.unwrap().failed_actions, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
