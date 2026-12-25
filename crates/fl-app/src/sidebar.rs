@@ -1,6 +1,6 @@
 //! The labelled sidebar on the left edge (the default): navigation with
-//! names and the inbox count, pinned repositories, then the account
-//! (`account_block.rs`) and the theme menu. Ctrl+B swaps it for the icon rail
+//! names and the inbox count, pinned repositories, then the activity tray, the
+//! account and the theme menu (`account_block.rs`). Ctrl+B swaps it for the icon rail
 //! (`rail.rs`); both use the same `nav-*` element ids.
 
 use fl_types::{IssueId, RepoSummary};
@@ -57,14 +57,7 @@ pub fn render(nav: &Nav, cx: &App) -> impl IntoElement + use<> {
         .child(entry("nav-search", ViewRef::Search { q: String::new() }))
         .child(pinned_heading(nav, cx))
         .child(pinned_list(nav, cx))
-        .child(
-            h_flex()
-                .pt(px(6.))
-                .gap(px(4.))
-                .items_center()
-                .child(div().flex_1().min_w_0().child(nav.account.clone()))
-                .child(theme_button(nav.ws, cx)),
-        )
+        .child(div().pt(px(6.)).child(nav.account.clone()))
 }
 
 /// One view's row.
@@ -129,6 +122,8 @@ fn pinned_row(nav: &Nav, r: &RepoSummary, cx: &App) -> impl IntoElement + use<> 
         .id(SharedString::from(format!("nav-pinned-{repo_id}")))
         .test_support()
         .h(scaled(30.))
+        // The list scrolls when the tray takes its room.
+        .flex_none()
         .px(px(10.))
         .gap(px(11.))
         .items_center()

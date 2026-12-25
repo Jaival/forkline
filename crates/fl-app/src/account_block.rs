@@ -1,28 +1,36 @@
-//! The account at the bottom of the sidebar or the rail, and what
-//! [`SyncWatch`] says about it: "Synced 12 s ago", errors, failed and pending
-//! changes. In the rail a dot on the avatar and the tooltip say it. The list
-//! of failed changes and the error toast stand above the account.
+//! The account at the bottom of the sidebar or the rail. In the sidebar the
+//! activity tray rises from the avatar and the line under the name says the
+//! state of sync; in the rail a ring round the avatar shows it. The error toast
+//! stands above the account.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window, deferred, div, px, relative,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, deferred,
+    div, px, relative,
 };
 
 use crate::accounts::Accounts;
+use crate::activity::{Ring, State, Tone};
 use crate::motion::{self, DropdownMenu as _};
-use crate::parts::{self, DOT_LARGE, Floating as _, frame_button};
+use crate::parts::{self, frame_button};
 use crate::rail;
+use crate::sidebar;
 use crate::store::Store;
-use crate::sync_watch::{Op, Popover, SyncEvent, SyncWatch};
-use crate::theme::{ActivePalette as _, RAIL_BUTTON, TextScale as _, scaled};
+use crate::sync_text;
+use crate::sync_watch::{SyncEvent, SyncWatch};
+use crate::theme::{ActivePalette as _, Palette, RAIL_BUTTON, STEM_LINE, TextScale as _, scaled};
+use crate::tray::{self, STEM};
 use crate::workspace::Workspace;
 
 const AVATAR: f32 = 28.;
+/// The ring round it in the rail.
+const RING: f32 = 38.;
+/// The height of the account in the sidebar.
+pub(crate) const ACCOUNT_ROW: f32 = 44.;
 
 pub struct AccountBlock {
     ws: WeakEntity<Workspace>,
@@ -30,101 +38,25 @@ pub struct AccountBlock {
     watch: Entity<SyncWatch>,
     /// Drawn in the rail: the avatar alone.
     pub(crate) rail: bool,
+    /// The opened tray shows the tasks instead.
+    pub(crate) tray_open: bool,
     /// The errors last shown in the toast, kept while it fades out.
     toast_shown: Vec<SharedString>,
     _changes: Subscription,
 }
 
-/// What needs the user, the most urgent first. A click on it opens the
-/// message, the list or the sign-in dialog.
-#[derive(Clone, Copy, PartialEq)]
-enum Alert {
-    Errors(usize),
-    Failed(u32),
-    SignIn,
-}
-
-impl Alert {
-    fn id(self) -> &'static str {
-        match self {
-            Self::Errors(_) => "sync-error",
-            Self::Failed(_) => "sync-failed",
-            Self::SignIn => "sync-sign-in",
-        }
-    }
-
-    fn text(self) -> SharedString {
-        match self {
-            Self::Errors(1) => "1 error".into(),
-            Self::Errors(n) => format!("{n} errors").into(),
-            Self::Failed(n) => format!("{n} failed").into(),
-            Self::SignIn => "Sign in to sync".into(),
-        }
-    }
-
-    fn open(self, watch: &mut SyncWatch, cx: &mut Context<SyncWatch>) {
-        match self {
-            Self::Errors(_) => watch.toggle_toast(cx),
-            Self::Failed(_) => watch.toggle(Popover::Failed, cx),
-            Self::SignIn => cx.emit(SyncEvent::SignIn),
-        }
-    }
-}
-
-/// [`SyncWatch`] in words.
-struct Status {
-    alerts: Vec<Alert>,
-    pending: u32,
-    /// "Synced 12 s ago", or how far the first sync is.
-    synced: String,
-    note: Option<String>,
-}
-
-impl Status {
-    fn new(watch: &SyncWatch) -> Self {
-        let errors = watch.errors().len();
-        let signed_out = watch.auth().is_some_and(|a| !a.signed_in);
-        let failed = watch.status.as_ref().map_or(0, |s| s.failed_actions);
-        let synced = match &watch.status {
-            None => "Loading…".to_owned(),
-            // Until every pinned repo had its first deep sync, say how far it
-            // got: lists fill in over minutes on a first run.
-            Some(s) if s.repos_synced < s.repos_pinned => format!("Syncing {} of {}", s.repos_synced, s.repos_pinned),
-            Some(s) => s
-                .last_synced_at
-                .map_or("Not synced yet".to_owned(), |t| format!("Synced {} ago", crate::text::ago(fl_sync::now() - t))),
-        };
-        Self {
-            alerts: [
-                (errors > 0).then_some(Alert::Errors(errors)),
-                (failed > 0).then_some(Alert::Failed(failed)),
-                signed_out.then_some(Alert::SignIn),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-            pending: watch.status.as_ref().map_or(0, |s| s.pending_actions),
-            synced,
-            note: watch.status.as_ref().and_then(|s| s.note.clone()),
-        }
-    }
-
-    /// Everything, one part per line.
-    fn tooltip(&self, login: Option<&str>) -> SharedString {
-        let signed_out = self.alerts.contains(&Alert::SignIn);
-        let account = login.map(|l| if signed_out { format!("{l} (signed out)") } else { format!("Signed in as {l}") });
-        let alerts = self.alerts.iter().map(|a| a.text().to_string());
-        let pending = (self.pending > 0).then(|| format!("{} pending", self.pending));
-        let synced = (!signed_out).then(|| self.synced.clone());
-        let lines: Vec<String> = account.into_iter().chain(alerts).chain(pending).chain(synced).chain(self.note.clone()).collect();
-        lines.join("\n").into()
+fn color(tone: Tone, p: &Palette) -> Hsla {
+    match tone {
+        Tone::Quiet | Tone::Off => p.text_muted,
+        Tone::Warn => p.pending.fg,
+        Tone::Bad => p.closed.fg,
     }
 }
 
 impl AccountBlock {
     pub fn new(ws: WeakEntity<Workspace>, store: Entity<Store>, watch: Entity<SyncWatch>, cx: &mut Context<Self>) -> Self {
         let changes = cx.observe(&watch, |_, _, cx| cx.notify());
-        Self { ws, store, watch, rail: false, toast_shown: Vec::new(), _changes: changes }
+        Self { ws, store, watch, rail: false, tray_open: false, toast_shown: Vec::new(), _changes: changes }
     }
 
     fn login(&self, cx: &App) -> Option<String> {
@@ -135,100 +67,134 @@ impl AccountBlock {
         }
     }
 
-    /// A click handler that changes the watch.
-    fn on_watch<E, F>(&self, f: F) -> impl Fn(&E, &mut Window, &mut App) + 'static + use<E, F>
-    where
-        F: Fn(&mut SyncWatch, &mut Context<SyncWatch>) + 'static,
-    {
-        let watch = self.watch.clone();
-        move |_, _, cx| watch.update(cx, |w, cx| f(w, cx))
+    /// Who it is and the state of sync, one part per line.
+    fn tooltip(&self, login: Option<&str>, state: &State, cx: &App) -> SharedString {
+        let account = login.map(|l| if *state == State::SignedOut { format!("{l} (signed out)") } else { format!("Signed in as {l}") });
+        let problem = self.watch.read(cx).status.as_ref().and_then(|s| s.problem.as_ref()).map(sync_text::problem);
+        let lines: Vec<String> = account.into_iter().chain([state.sentence()]).chain(problem).collect();
+        lines.join("\n").into()
     }
 
-    /// `el` opens what `alert` is about. It occludes the account button below.
-    fn alert(&self, alert: Alert, el: Div) -> AnyElement {
-        el.id(alert.id())
-            .occlude()
-            .cursor_pointer()
-            .on_click(self.on_watch(move |w, cx| alert.open(w, cx)))
-            .test_support()
+    /// The state of sync under the name. A click opens the tray, or the sign-in
+    /// dialog; it occludes the account button below.
+    fn line(&self, state: &State, cx: &App) -> impl IntoElement + use<> {
+        let p = cx.palette();
+        let text = state.line();
+        let signed_out = *state == State::SignedOut;
+        let (ws, watch) = (self.ws.clone(), self.watch.clone());
+        h_flex().w_full().min_w_0().child(
+            div()
+                .id(if signed_out { "sync-sign-in" } else { "sync-line" })
+                .test_support()
+                .aria_label(text.clone())
+                .min_w_0()
+                .truncate()
+                .text_small()
+                .text_color(color(state.tone(), p))
+                .occlude()
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .when(!signed_out, |d| d.tooltip(tray::tip(format!("{}\nActivity (Ctrl+J)", state.sentence()))))
+                .on_click(move |_, window, cx| match signed_out {
+                    true => watch.update(cx, |_, cx| cx.emit(SyncEvent::SignIn)),
+                    false => _ = ws.update(cx, |ws, cx| ws.toggle_activity(window, cx)),
+                })
+                .child(text),
+        )
+    }
+
+    fn in_sidebar(&self, login: Option<&str>, state: &State, cx: &App) -> AnyElement {
+        let p = cx.palette();
+        let line = self.line(state, cx);
+        let row = h_flex().w_full().min_w_0().gap(px(10.)).items_center();
+        let account = match login {
+            None => row
+                .px(px(8.))
+                .h(scaled(ACCOUNT_ROW))
+                .child(h_flex().w(px(AVATAR)).flex_none().justify_center().child(self.no_account(p)))
+                .child(line)
+                .into_any_element(),
+            Some(login) => {
+                let name =
+                    div().w_full().truncate().text_secondary().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(login.to_owned());
+                let button = frame_button("nav-account", cx)
+                    .w_full()
+                    .h(scaled(ACCOUNT_ROW))
+                    .pl(px(8.))
+                    .pr(px(2.))
+                    .justify_start()
+                    .child(
+                        row.child(fl_ui::avatar(login, AVATAR, p.avatar(login)))
+                            .child(v_flex().flex_1().min_w_0().items_start().child(name).child(line)),
+                    )
+                    .tooltip(self.tooltip(Some(login), state, cx));
+                self.with_menu(button)
+            }
+        };
+        let tray = if self.tray_open { None } else { tray::closed(&self.watch.read(cx).rows().0, p) };
+        // The tray's line goes on to the avatar.
+        let stem = tray.is_some().then(|| {
+            div()
+                .absolute()
+                .left(px(STEM - STEM_LINE / 2.))
+                .w(px(STEM_LINE))
+                .top_0()
+                .bottom(relative(0.5))
+                .mb(px(AVATAR / 2.))
+                .bg(p.stem)
+        });
+        let ws = self.ws.clone();
+        let tray = tray.map(|tray| {
+            let tray = tray
+                .tooltip(tray::tip("Activity (Ctrl+J)"))
+                .on_click(move |_, window, cx| _ = ws.update(cx, |ws, cx| ws.toggle_activity(window, cx)));
+            motion::hover_bg(tray, p.hover.opacity(0.), Some(p.hover))
+        });
+        v_flex()
+            .w_full()
+            .children(tray)
+            .child(
+                h_flex()
+                    .relative()
+                    .gap(px(4.))
+                    .items_center()
+                    .children(stem)
+                    .child(div().flex_1().min_w_0().child(account))
+                    .children(self.ws.upgrade().map(|ws| sidebar::theme_button(&ws, cx))),
+            )
             .into_any_element()
     }
 
-    /// The line below the name: what needs the user, else the last sync.
-    fn status_line(&self, status: &Status, cx: &App) -> Div {
+    fn in_rail(&self, login: Option<&str>, state: &State, cx: &App) -> AnyElement {
         let p = cx.palette();
-        let quiet = status.alerts.is_empty() && status.pending == 0;
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(8.))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_small()
-            .text_color(p.text_muted)
-            .children(status.alerts.iter().map(|&a| {
-                let color = if a == Alert::SignIn { p.accent_text } else { p.closed.fg };
-                self.alert(a, div().flex_none().text_color(color).hover(|s| s.underline()).child(a.text()))
-            }))
-            .when(status.pending > 0, |d| d.child(format!("{} pending", status.pending)))
-            .when(quiet, |d| {
-                let text = status.note.clone().unwrap_or_else(|| status.synced.clone());
-                d.child(div().min_w_0().truncate().child(text))
-            })
-    }
-
-    fn in_sidebar(&self, login: Option<&str>, status: &Status, cx: &App) -> AnyElement {
-        let p = cx.palette();
-        let line = self.status_line(status, cx);
-        let row = h_flex().w_full().min_w_0().gap(px(10.)).items_center();
-        let Some(login) = login else {
-            return row
-                .px(px(8.))
-                .h(scaled(44.))
-                .child(Icon::new(IconName::CircleUser).with_size(px(16.)).text_color(p.text_muted))
-                .child(line)
-                .into_any_element();
-        };
-        let name = div().w_full().truncate().text_secondary().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(login.to_owned());
-        let button = frame_button("nav-account", cx)
-            .w_full()
-            .h(scaled(44.))
-            .pl(px(8.))
-            .pr(px(2.))
-            .justify_start()
-            .child(
-                row.child(fl_ui::avatar(login, AVATAR, p.avatar(login)))
-                    .child(v_flex().flex_1().min_w_0().items_start().child(name).child(line)),
-            )
-            .tooltip(status.tooltip(Some(login)));
-        self.with_menu(button)
-    }
-
-    fn in_rail(&self, login: Option<&str>, status: &Status, cx: &App) -> AnyElement {
-        let p = cx.palette();
-        let button = frame_button("nav-account", cx).size(px(RAIL_BUTTON)).tooltip(status.tooltip(login));
+        let button = frame_button("nav-account", cx).size(px(RAIL_BUTTON)).tooltip(self.tooltip(login, state, cx));
+        let watch = self.watch.clone();
         let button = match login {
             Some(login) => self.with_menu(button.child(fl_ui::avatar(login, AVATAR, p.avatar(login)))),
             None => button
-                .icon(Icon::new(IconName::CircleUser).with_size(px(16.)))
-                .on_click(self.on_watch(|_, cx| cx.emit(SyncEvent::SignIn)))
+                .icon(self.no_account(p))
+                .on_click(move |_, _, cx| watch.update(cx, |_, cx| cx.emit(SyncEvent::SignIn)))
                 .into_any_element(),
         };
-        // The dot is small; the box around it takes the click.
-        let dot = |color: Hsla| {
-            div().absolute().top(px(-2.)).right(px(-2.)).size(px(16.)).flex().items_center().justify_center().child(
-                parts::dot(DOT_LARGE, color).border_2().border_color(p.surface),
-            )
+        let color = color(state.tone(), p);
+        let ring = match state.ring() {
+            Ring::None => None,
+            Ring::Part(part) => Some(parts::ring(RING, p.stem, p.accent, 0., part).into_any_element()),
+            Ring::Turns => Some(tray::turning("sync-ring-turns".into(), RING, p).into_any_element()),
+            Ring::Full => Some(parts::ring(RING, color, color, 0., 0.).into_any_element()),
         };
+        let offset = px((RAIL_BUTTON - RING) / 2.);
         div()
             .relative()
-            .child(button)
-            .children(status.alerts.first().map(|&a| {
-                let color = if a == Alert::SignIn { p.pending.fg } else { p.closed.fg };
-                self.alert(a, dot(color))
+            .children(ring.map(|ring| {
+                div().id("sync-ring").test_support().aria_label(state.line()).absolute().top(offset).left(offset).child(ring)
             }))
-            .when(status.alerts.is_empty() && status.pending > 0, |d| d.child(dot(p.pending.fg)))
+            .child(button)
             .into_any_element()
+    }
+
+    fn no_account(&self, p: &Palette) -> Icon {
+        Icon::new(IconName::CircleUser).with_size(px(16.)).text_color(p.text_muted)
     }
 
     fn with_menu(&self, button: Button) -> AnyElement {
@@ -236,48 +202,6 @@ impl AccountBlock {
             Some(ws) => button.dropdown_menu(rail::account_menu(&ws)).into_any_element(),
             None => button.into_any_element(),
         }
-    }
-
-    fn failed_list(&self, cx: &Context<Self>) -> AnyElement {
-        let p = *cx.palette();
-        let failed = &self.watch.read(cx).failed;
-        let button = |id: gpui_kit::ElementId, label: &'static str, op: Op| {
-            Button::new(id).xsmall().ghost().label(label).on_click(self.on_watch(move |w, cx| w.run(op, cx)))
-        };
-        let rows = failed.iter().enumerate().map(|(ix, f)| {
-            h_flex()
-                .gap_2()
-                .py(px(6.))
-                .items_start()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(f.summary.clone()))
-                        .child(div().truncate().text_color(p.closed.fg).child(f.error.clone())),
-                )
-                .child(button(("failed-retry", ix).into(), "Retry", Op::Retry(f.id)))
-                .child(button(("failed-discard", ix).into(), "Discard", Op::Discard(f.id)))
-        });
-        let header = h_flex()
-            .gap_2()
-            .pb_1()
-            .items_start()
-            .child(div().flex_1().text_color(p.text_muted).child("These changes did not reach GitHub and were undone."))
-            .when(failed.len() > 1, |d| {
-                d.child(button("failed-retry-all".into(), "Retry all", Op::RetryAll))
-                    .child(button("failed-discard-all".into(), "Discard all", Op::DiscardAll))
-            });
-        div()
-            .id("sync-failed-list")
-            .occlude()
-            .w(px(440.))
-            .p_2()
-            .floating(&p)
-            .text_small()
-            .child(header)
-            .child(div().id("sync-failed-rows").max_h(px(260.)).overflow_y_scroll().children(rows))
-            .into_any_element()
     }
 
     /// The error toast. It fades in and, once closed (or its errors clear),
@@ -295,26 +219,25 @@ impl AccountBlock {
         }
         let t = t.filter(|_| !self.toast_shown.is_empty())?;
         let title = if self.toast_shown.len() == 1 { "Error" } else { "Errors" };
-        let close = self.on_watch::<(), _>(|w, cx| w.close_toast(cx));
-        let toast = fl_ui::Toast::error("sync-toast", title, self.toast_shown.clone()).on_close(move |window, cx| close(&(), window, cx));
+        let watch = self.watch.clone();
+        let toast = fl_ui::Toast::error("sync-toast", title, self.toast_shown.clone())
+            .on_close(move |_, cx| watch.update(cx, |w, cx| w.close_toast(cx)));
         let content = div().relative().child(toast).when(!live, |d| d.child(motion::shield()));
         Some(motion::surface(content, t, -6.).into_any_element())
     }
 }
 
-/// `content` over the page, just above the account.
+/// `content` over the page and the opened tray, just above the account.
 fn above(content: AnyElement) -> impl IntoElement {
-    deferred(div().absolute().left_0().bottom(relative(1.)).pb(px(6.)).child(content)).with_priority(1)
+    deferred(div().absolute().left_0().bottom(relative(1.)).pb(px(6.)).child(content)).with_priority(2)
 }
 
 impl Render for AccountBlock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toast = self.toast(window, cx);
-        let watch = self.watch.read(cx);
-        let failed_list = (watch.popover == Some(Popover::Failed) && !watch.failed.is_empty()).then(|| self.failed_list(cx));
-        let status = Status::new(watch);
+        let state = self.watch.read(cx).state();
         let login = self.login(cx);
-        let account = if self.rail { self.in_rail(login.as_deref(), &status, cx) } else { self.in_sidebar(login.as_deref(), &status, cx) };
-        div().relative().w_full().min_w_0().when(self.rail, |d| d.flex().justify_center()).child(account).children(failed_list.map(above)).children(toast.map(above))
+        let account = if self.rail { self.in_rail(login.as_deref(), &state, cx) } else { self.in_sidebar(login.as_deref(), &state, cx) };
+        div().relative().w_full().min_w_0().when(self.rail, |d| d.flex().justify_center()).child(account).children(toast.map(above))
     }
 }

@@ -260,6 +260,7 @@ fn the_footer_names_an_inactive_account(cx: &mut TestAppContext) {
     // No token: signed out.
     let both = "bob: Signed out. Sign in as bob again. 1 change did not reach GitHub.";
     wait_for(cx, "the footer names bob", |cx| errors(cx).iter().any(|e| e.as_ref() == both));
+    assert_eq!(cx.read(|cx| ws.read(cx).sync_watch().read(cx).state().line()), "bob needs you");
     cx.update(|cx| {
         bob.read(cx).sync().set_test_token(Some("bob-token"));
         Store::emit_changed(&bob, fl_types::Scope::SYNC, cx);

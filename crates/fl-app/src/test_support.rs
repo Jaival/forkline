@@ -63,6 +63,7 @@ fn open_app(
         crate::theme::apply(Some(gpui_kit::component::ThemeMode::Dark), None, cx);
         workspace::init(cx);
         crate::recents::init(cx);
+        crate::tray::init(cx);
         views::init(cx);
         signin::init(cx);
         crate::appearance::init(cx);

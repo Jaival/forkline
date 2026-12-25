@@ -4,6 +4,7 @@
 
 mod account_block;
 mod accounts;
+mod activity;
 mod appearance;
 mod assets;
 mod bench;
@@ -28,6 +29,7 @@ mod sync_watch;
 mod text;
 mod theme;
 mod titlebar;
+mod tray;
 #[cfg(test)]
 mod test_support;
 mod view_ref;
@@ -150,6 +152,7 @@ fn main() {
         let kit_ms = bench::epoch_ms();
         workspace::init(cx);
         recents::init(cx);
+        tray::init(cx);
         views::init(cx);
         signin::init(cx);
         appearance::init(cx);
