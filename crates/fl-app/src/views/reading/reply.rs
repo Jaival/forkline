@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use super::action_bar::{Approve, CancelReply, Reply};
@@ -31,51 +31,58 @@ const AVATAR: f32 = 26.;
 impl ReadingPane {
     /// Open the reply box under the item and focus it.
     pub(crate) fn reply(&mut self, _: &Reply, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown.detail.is_none() {
-            return;
-        }
-        let state = self.reply_box(window, cx);
+        let Some(field) = self.reply_field() else { return };
+        let state = self.reply_box(field, window, cx);
         self.shown.return_focus.save(window, cx);
         state.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
-    /// The reply box, opened if it is not.
-    fn reply_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+    /// The reply box, opened with the text of `field` if it is not.
+    fn reply_box(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
         if let Some(state) = &self.shown.reply {
             return state.clone();
         }
         let state = super::text_box("Reply", 3, 12, window, cx);
-        let subscription = cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| {
+        let drafts = self.store.read(cx).drafts().clone();
+        drafts::fill(&drafts, field, &state, window, cx);
+        let events = cx.subscribe_in(&state, window, |this, state, ev: &InputEvent, window, cx| {
             match ev {
                 InputEvent::PressEnter { secondary: true, .. } => this.send_reply(window, cx),
                 InputEvent::Change => {
-                    this.forget_cancelled(cx);
+                    let text = state.read(cx).value();
+                    this.keep_text(&text, cx);
                     // Request changes needs text.
                     cx.notify();
                 }
                 _ => {}
             }
         });
+        let input = state.clone();
+        let text = cx.observe_in(&drafts, window, move |this, drafts, window, cx| {
+            if !drafts::fill(&drafts, field, &input, window, cx) {
+                this.shown.reply = None;
+                this.shown._reply_subscription = None;
+            }
+        });
         self.shown.reply = Some(state.clone());
-        self.shown._reply_subscription = Some(subscription);
+        self.shown._reply_subscription = Some(Subscription::join(events, text));
         state
     }
 
-    /// The reply field opens with the text of a cancelled comment on the item.
-    /// It does not take the focus.
-    pub(super) fn show_cancelled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The reply field opens with the text that waits for the item. It does
+    /// not take the focus.
+    pub(super) fn show_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.reply_field() else { return };
-        let drafts = self.store.read(cx).drafts().clone();
-        if drafts.read(cx).has_text(field) {
-            let state = self.reply_box(window, cx);
-            drafts::fill(&drafts, field, &state, window, cx);
+        if self.store.read(cx).drafts().read(cx).has_text(field) {
+            self.reply_box(field, window, cx);
         }
     }
 
-    fn forget_cancelled(&self, cx: &mut Context<Self>) {
+    /// Another item can come on show before `text` is sent.
+    fn keep_text(&self, text: &str, cx: &mut Context<Self>) {
         if let Some(field) = self.reply_field() {
-            self.store.read(cx).drafts().clone().update(cx, |d, _| d.forget_text(field));
+            self.store.read(cx).drafts().clone().update(cx, |d, cx| d.keep_text(field, text, cx));
         }
     }
 
@@ -123,7 +130,7 @@ impl ReadingPane {
 
     /// Drop the reply box and give focus back to where `R` was pressed.
     fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_cancelled(cx);
+        self.keep_text("", cx);
         self.shown.reply = None;
         self.shown._reply_subscription = None;
         self.shown.return_focus.restore(Some(&self.focus), window, cx);

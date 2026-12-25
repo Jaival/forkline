@@ -380,7 +380,7 @@ impl Render for FilesTab {
             (Load::Ready(()), Some(diff)) => diff.clone(),
         };
         bench::diff_shown(&diff, window, cx);
-        self.show_cancelled(window, cx);
+        self.show_text(window, cx);
         let this = cx.entity().downgrade();
         let annotate = {
             let this = this.clone();

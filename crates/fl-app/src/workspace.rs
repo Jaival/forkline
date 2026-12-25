@@ -18,7 +18,6 @@ use crate::account_block::{ACCOUNT_ROW, AccountBlock};
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::merge_batch::{MergeBatch, MergeBatchEvent};
 use crate::nav::{SavedNav, SingleNav};
-use crate::drafts;
 use crate::palette::{Palette, PaletteEvent, Run};
 use crate::parts::{Overlay, sheet};
 use crate::recents::{Recents, RecentsEvent};
@@ -706,14 +705,14 @@ impl Workspace {
         let store = self.store.read(cx);
         let login = Accounts::login_of(&self.store, cx).unwrap_or_else(|| "this account".to_owned());
         let unsent = store.db().read(fl_sync::queue::unsent).unwrap_or(0);
-        let (prs, drafts) = store.drafts().read(cx).totals();
+        let drafts = store.drafts().read(cx).unsent().warning();
         let mut detail = format!("Forkline deletes {login}'s cached data, clones and sign-in from this computer.");
         if unsent > 0 {
             let actions = if unsent == 1 { "1 action".to_owned() } else { format!("{unsent} actions") };
             detail.push_str(&format!(" {actions} not sent to GitHub yet will be lost."));
         }
-        if drafts > 0 {
-            detail.push_str(&format!(" {}, lost too.", drafts::warning(prs, drafts)));
+        if let Some(drafts) = drafts {
+            detail.push_str(&format!(" {drafts}, lost too."));
         }
         let title = format!("Remove {login}?");
         let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Remove", "Cancel"], cx);
@@ -928,19 +927,17 @@ fn show_active(save_layout: bool, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Closing the window with unsent inline drafts asks first: they live in
-/// memory only. "Quit" closes the window (the app quits with its last one).
+/// Closing the window with unsent inline drafts or replies asks first: they
+/// live in memory only. "Quit" closes the window (the app quits with its last
+/// one).
 fn warn_on_quit(window: &mut Window, cx: &App) {
     let prompting = Rc::new(Cell::new(false));
     let confirmed = Rc::new(Cell::new(false));
     window.on_window_should_close(cx, move |window, cx| {
-        let (prs, n) = Accounts::draft_totals(cx);
-        if n == 0 || confirmed.get() {
-            return true;
-        }
+        let Some(unsent) = Accounts::unsent(cx).warning().filter(|_| !confirmed.get()) else { return true };
         if !prompting.get() {
             prompting.set(true);
-            let detail = format!("{}. Quitting drops them.", drafts::warning(prs, n));
+            let detail = format!("{unsent}. Quitting drops them.");
             let answer =
                 window.prompt(PromptLevel::Warning, "Quit Forkline?", Some(&detail), &["Quit", "Cancel"], cx);
             let (prompting, confirmed) = (prompting.clone(), confirmed.clone());
