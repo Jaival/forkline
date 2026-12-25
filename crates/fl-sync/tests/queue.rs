@@ -154,6 +154,33 @@ async fn labels_and_assignees_roll_back_to_old_sets() {
     assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue WHERE state = 'failed'"), 2);
 }
 
+/// Issue 1 has label 100. It is deleted on GitHub while a change waits that
+/// replaces it, or that adds another one to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn labels_roll_back_without_a_deleted_one() {
+    for label_ids in [vec![101], vec![100, 101]] {
+        let env = common::env().await;
+        Mock::given(method("PUT"))
+            .and(path("/repos/o/r/issues/1/labels"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&env.server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/o/r/issues/1/comments"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 555 })))
+            .expect(1)
+            .mount(&env.server)
+            .await;
+        env.engine.enqueue(Action::SetLabels { issue_id: 1, label_ids }).await.unwrap();
+        env.engine.enqueue(Action::Comment { issue_id: 1, body_md: "hi".into() }).await.unwrap();
+        env.db.write(|c| c.execute("DELETE FROM labels WHERE id = 100", [])).unwrap();
+
+        assert_eq!(env.engine.process_actions().await.unwrap(), 2, "the comment after it goes out");
+        assert_eq!(env.q::<i64>("SELECT count(*) FROM issue_labels"), 0);
+        assert_eq!(env.q::<String>("SELECT json_group_array(kind || ' ' || state) FROM action_queue"), "[\"set_labels failed\"]");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn review_with_inline_comment_is_local_then_removed_on_failure() {
     let env = common::env().await;
