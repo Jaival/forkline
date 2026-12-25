@@ -17,6 +17,7 @@ use fl_sync::Identity;
 use gpui_kit::{App, AppContext as _, Entity, Global, SharedString, Task};
 use serde::{Deserialize, Serialize};
 
+use crate::drafts::Unsent;
 use crate::store::Store;
 use crate::sync_watch::FRESH;
 
@@ -213,11 +214,9 @@ impl Accounts {
         cx.global::<Self>().active.clone()
     }
 
-    /// `(pull requests, drafts)` not sent yet, over all accounts: the quit
-    /// warning.
-    pub fn draft_totals(cx: &App) -> (usize, usize) {
-        let this = cx.global::<Self>();
-        this.open.iter().map(|(_, s)| s.read(cx).drafts().read(cx).totals()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    /// What is not sent yet, over all accounts: the quit warning.
+    pub fn unsent(cx: &App) -> Unsent {
+        cx.global::<Self>().open.iter().map(|(_, s)| s.read(cx).drafts().read(cx).unsent()).sum()
     }
 
     /// Store the token of `identity` in its own account: the active one if

@@ -420,6 +420,41 @@ fn the_text_of_a_cancelled_reply_goes_back_to_its_thread(cx: &mut TestAppContext
     assert_eq!(reply_text(cx, handle, &tab), Some((1, "newer".into())));
 }
 
+/// The box of another thread opens before the text is sent.
+#[gpui_kit::test]
+fn a_written_reply_waits_for_its_thread(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    add_thread(cx, &tab, "b.txt", "2");
+    let write_reply = |cx: &mut TestAppContext, ix: usize, text: &str| {
+        click_now(cx, handle, ("thread-reply", ix));
+        cx.update_window(handle, |_, window, cx| window.input(text, cx)).unwrap();
+    };
+    write_reply(cx, 0, "fixed");
+    write_reply(cx, 1, "no");
+    assert_eq!(reply_text(cx, handle, &tab), Some((2, "no".into())));
+    // The user goes on at its end.
+    write_reply(cx, 0, " in v2");
+    assert_eq!(reply_text(cx, handle, &tab), Some((1, "fixed in v2".into())));
+
+    // Another item, and back.
+    click_now(cx, handle, "reading-mode-thread");
+    click_now(cx, handle, ("queue-row", 1usize));
+    wait_for(cx, "issue detail", |cx| cx.read(|cx| reading.read(cx).shown.files.is_none()));
+    click_now(cx, handle, ("queue-row", 0usize));
+    wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
+    press_now(cx, handle, "d");
+    let tab = files_tab(cx, &reading);
+    wait_for(cx, "files ready", |cx| ready(cx, &tab));
+    assert_eq!(reply_text(cx, handle, &tab), Some((1, "fixed in v2".into())));
+    // One box at a time: the next text shows when this one is closed.
+    click_now(cx, handle, "thread-reply-cancel");
+    assert_eq!(reply_text(cx, handle, &tab), Some((2, "no".into())));
+    click_now(cx, handle, "thread-reply-cancel");
+    assert_eq!(reply_text(cx, handle, &tab), None);
+}
+
 // ---- inline review comments (parity step 5) --------------------------------
 
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
