@@ -33,17 +33,19 @@ impl Engine {
     /// Ask every source again, however fresh it is. Not the inbox: it is asked
     /// every minute, and GitHub says how often it may be (`X-Poll-Interval`).
     pub async fn sync_now(&self) -> Result<()> {
-        write(&self.db, |c| {
+        let asked = write(&self.db, |c| {
             let tx = c.transaction()?;
-            for key in [SourceKey::Repos, SourceKey::Searches, SourceKey::Explore] {
-                make_due(&tx, key)?;
+            let repos = synced_repos(&tx)?.into_iter().map(SourceKey::Repo);
+            let asked: Vec<_> = [SourceKey::Repos, SourceKey::Searches, SourceKey::Explore].into_iter().chain(repos).collect();
+            for key in &asked {
+                make_due(&tx, *key)?;
             }
-            for id in synced_repos(&tx)? {
-                make_due(&tx, SourceKey::Repo(id))?;
-            }
-            Ok(tx.commit()?)
+            tx.commit()?;
+            Ok(asked)
         })
         .await?;
+        self.rt().asked = asked;
+        self.emit(Scope::SYNC);
         self.wake();
         Ok(())
     }
@@ -181,11 +183,7 @@ impl Engine {
         // low.
         if self.is_due(SourceKey::Explore, REPOS_EVERY).await? {
             let run = sync::explore(&self.gh, token, &self.db, now(), &emit);
-            let failed = self.run_source(token, SourceKey::Explore, &[Api::Rest], run).await?;
-            // Explore is optional (an org may block OAuth Apps): a muted
-            // note, once per launch, not an alert.
-            let mut rt = self.rt();
-            rt.note = failed.map(|e| format!("Explore: {e}")).filter(|note| rt.noted.insert(note.clone()));
+            self.run_source(token, SourceKey::Explore, &[Api::Rest], run).await?;
         }
         Ok(())
     }
@@ -215,33 +213,53 @@ impl Engine {
     /// Run one source and keep how it went, unless one of the APIs it needs
     /// rests, or the user signed out or in again (that sign-in wakes a new
     /// pass). An error that would stop the other sources too is not the
-    /// source's: it comes back as `Err`, and the source stays due. It stays
-    /// due after a rate limit too. Any other error is `Ok(Some(error))`.
+    /// source's: it comes back, and the source stays due. It stays due after a
+    /// rate limit too.
     async fn run_source(
         &self,
         token: &str,
         key: SourceKey,
         needs: &[Api],
         run: impl Future<Output = Result<()>>,
-    ) -> Result<Option<Error>> {
+    ) -> Result<()> {
         if self.rt().token.as_deref() != Some(token) || self.may_ask(needs).is_err() {
-            return Ok(None);
+            return Ok(());
         }
-        self.rt().running.push(key);
+        let first = matches!(key, SourceKey::Repo(_))
+            && read(&self.db, move |c| Ok(state(c, key)?)).await?.last_synced_at.is_none();
+        let asked = {
+            let mut rt = self.rt();
+            rt.running.push(key);
+            first || rt.asked.contains(&key)
+        };
+        if asked {
+            self.emit(Scope::SYNC);
+        }
         let result = run.await;
         self.rt().running.retain(|k| *k != key);
-        let failed = match result {
-            Ok(()) => None,
-            Err(Error::RateLimited { .. }) => return Ok(None),
-            Err(e) if e.stops_the_pass() => return Err(e),
+        let synced = match result {
+            Ok(()) => true,
+            Err(e) if e.stops_the_pass() || matches!(e, Error::RateLimited { .. }) => {
+                if asked {
+                    self.emit(Scope::SYNC);
+                }
+                return if e.stops_the_pass() { Err(e) } else { Ok(()) };
+            }
             Err(e) => {
                 let error = SyncError::from(&e);
                 write(&self.db, move |c| Ok(save_failure(c, key, now(), &error)?)).await?;
-                Some(e)
+                false
             }
         };
+        {
+            let mut rt = self.rt();
+            rt.asked.retain(|k| *k != key);
+            if asked && synced {
+                rt.synced(key);
+            }
+        }
         self.emit(Scope::SYNC);
-        Ok(failed)
+        Ok(())
     }
 }
 

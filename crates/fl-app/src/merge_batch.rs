@@ -179,8 +179,8 @@ impl MergeBatch {
         let method = self.method;
         let mut repos: Vec<i64> = green.iter().map(|r| r.repo_id).collect();
         repos.dedup();
-        let actions: Vec<Action> = green.iter().map(|r| Action::Merge { pr_id: r.issue_id, method }).collect();
-        let total = actions.len();
+        let prs: Vec<IssueId> = green.iter().map(|r| r.issue_id).collect();
+        let actions: Vec<Action> = prs.iter().map(|&pr_id| Action::Merge { pr_id, method }).collect();
         Store::save_merge_method(&self.store, repos, method, cx);
         let store = self.store.read(cx);
         let engine = store.sync().clone();
@@ -188,18 +188,20 @@ impl MergeBatch {
         // The store it was queued on, also after a switch to another account.
         // Weak: a removed account must not stay open for its report.
         let store = self.store.downgrade();
-        cx.spawn(async move |_, cx| report(&store, task.await, total, cx).await).detach();
+        cx.spawn(async move |_, cx| report(&store, task.await, prs, cx).await).detach();
         cx.emit(MergeBatchEvent::Close);
     }
 }
 
-/// Wait until every queued merge is done or failed, then show one toast.
+/// Wait until every queued merge is done or failed, then show one toast. A
+/// merge the user took back in the tray does not count.
 async fn report(
     store: &WeakEntity<Store>,
     queued: Result<fl_sync::Result<fl_sync::queue::Batch>, tokio::task::JoinError>,
-    total: usize,
+    prs: Vec<IssueId>,
     cx: &mut AsyncApp,
 ) {
+    let mut total = prs.len();
     let batch = match queued {
         Ok(Ok(batch)) => batch,
         Ok(Err(e)) => return notice(store, result_text(total, total, Some(&e.to_string())), cx),
@@ -222,6 +224,13 @@ async fn report(
                 Ok(Ok(p)) if p.pending == 0 => {
                     failed += p.failed;
                     error = error.or(p.first_error);
+                    // Now, not before: until then a merge shows as done here.
+                    let merged = cx.update(|cx| {
+                        Some(store.upgrade()?.read(cx).read(cx, move |c| queue::merge_batch(c, &prs)))
+                    });
+                    let Some(merged) = merged else { return };
+                    let Ok(rows) = merged.await else { return };
+                    total = failed + rows.iter().filter(|r| r.blocker.as_deref() == Some("Merged")).count();
                     break;
                 }
                 Ok(Ok(_)) => {}
@@ -230,7 +239,9 @@ async fn report(
             }
         }
     }
-    notice(store, result_text(total, failed, error.as_deref()), cx);
+    if total > 0 {
+        notice(store, result_text(total, failed, error.as_deref()), cx);
+    }
 }
 
 fn notice(store: &WeakEntity<Store>, text: String, cx: &mut AsyncApp) {

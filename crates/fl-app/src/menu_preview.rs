@@ -2,7 +2,7 @@
 //! PrintWindow screenshots of menus that otherwise need a click (no input
 //! is sent to the window). Each menu comes from the same builder as its
 //! button's dropdown; they are drawn side by side near the top left, not at
-//! their buttons.
+//! their buttons. "activity" opens the activity tray in its own place.
 
 use std::rc::Rc;
 
@@ -13,7 +13,7 @@ use gpui_kit::{App, Entity, WeakEntity, Window};
 use crate::workspace::Workspace;
 
 /// The names `--open-menu` takes.
-pub const NAMES: [&str; 7] = ["account", "theme", "pinned", "pinned-colour", "repo-colour", "repo-filter", "all"];
+pub const NAMES: [&str; 8] = ["account", "theme", "pinned", "pinned-colour", "repo-colour", "repo-filter", "activity", "all"];
 
 /// Build the menus `name` shows (see [`NAMES`]): "pinned-colour" is the
 /// pinned menu with its "Colour" submenu and the first repo's colours open
@@ -46,6 +46,9 @@ pub fn build(name: &str, ws: &Entity<Workspace>, window: &mut Window, cx: &mut A
     if all || name == "repo-filter" {
         let builder = crate::views::queue::repo_filter_menu(Rc::new(entries), WeakEntity::new_invalid());
         menus.push(PopupMenu::build(window, cx, builder));
+    }
+    if name == "activity" {
+        ws.update(cx, |ws, cx| ws.toggle_activity(window, cx));
     }
     menus
 }

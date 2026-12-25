@@ -16,7 +16,6 @@ impl Engine {
             Blocked::WrongUser(why) => why.clone(),
         });
         s.problem = self.problem(&rt);
-        s.note.clone_from(&rt.note);
         for source in &mut s.sources {
             source.running = rt.running.contains(&SourceKey::from(&source.source));
         }
@@ -38,7 +37,7 @@ impl Engine {
     pub(super) fn tell(&self) {
         let news = {
             let mut rt = self.rt();
-            let now = (self.problem(&rt), rt.note.clone());
+            let now = self.problem(&rt);
             std::mem::replace(&mut rt.told, now.clone()) != now
         };
         if news {

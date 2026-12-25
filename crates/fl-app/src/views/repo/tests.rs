@@ -2,7 +2,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext};
 
 use super::*;
-use crate::test_support::{active, press, query_i64, start_on, tabs, write};
+use crate::test_support::{active, label, press, query_i64, start_on, tabs, write};
 
 const SEED: &str = "
     INSERT INTO users (id, login) VALUES (1, 'ann'), (2, 'bob');
@@ -62,6 +62,26 @@ fn a_missing_repo_says_so(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx, &ws), ["Inbox", "*Repository 99"]);
     // `p` does nothing without a repo.
     press(cx, handle, "p");
+}
+
+/// Not only the tray: the page shows old data, so it says why.
+#[gpui_kit::test]
+fn a_repo_that_failed_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, _, _) = open(cx, dir.path(), 1);
+    let problem = |cx: &mut TestAppContext| label(cx, handle, "repo-problem");
+    write(cx, "UPDATE repos SET pinned = 1", Scope::REPOS);
+    assert_eq!(problem(cx), None);
+    write(cx, "INSERT INTO sync_state(key, error, failed_at) VALUES ('repo:1', '\"no_access\"', 1)", Scope::SYNC);
+    let why = "GitHub does not let you see acme/rocket any more. Unpin it or ask for access.";
+    assert_eq!(problem(cx).as_deref(), Some(why));
+    // Not pinned, it is not synced, and there is nothing left to do.
+    press(cx, handle, "p");
+    assert_eq!(problem(cx), None);
+    press(cx, handle, "p");
+    assert_eq!(problem(cx).as_deref(), Some(why));
+    write(cx, "UPDATE sync_state SET error = NULL, failed_at = NULL", Scope::SYNC);
+    assert_eq!(problem(cx), None);
 }
 
 #[gpui_kit::test]

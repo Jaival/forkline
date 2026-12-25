@@ -24,7 +24,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window, actions,
+    MouseButton, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
     div, px,
 };
 use rusqlite::Connection;
@@ -181,6 +181,9 @@ pub(super) struct Shown {
     opened: bool,
     fetched_at: Option<Timestamp>,
     ask: fresh::Ask,
+    /// GitHub was asked for the item and did not answer yet. Only the last
+    /// request counts.
+    asking: Option<Task<()>>,
     pub(super) tab: PaneTab,
     conversation: Conversation,
     /// The Files tab of the PR on show; built when the tab first opens.
@@ -214,6 +217,7 @@ impl Shown {
             opened: true,
             fetched_at: None,
             ask: fresh::Ask::default(),
+            asking: None,
             tab: PaneTab::Conversation,
             conversation: Conversation::new(),
             files: None,
@@ -605,7 +609,7 @@ impl ReadingPane {
             };
         }
         let pane = cx.weak_entity();
-        self.shown.conversation.render(move |group, cx| {
+        self.shown.conversation.render(self.shown.asking.is_some(), move |group, cx| {
             let _ = pane.update(cx, |this, cx| {
                 this.shown.conversation.toggle(group);
                 cx.notify();
@@ -617,6 +621,7 @@ impl ReadingPane {
 impl Render for ReadingPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ask_if_due(window, cx);
+        self.show_cancelled(window, cx);
         let key_ctx = match (self.queue.is_none(), self.files_on_show().is_some()) {
             (true, true) => "Reading StandaloneReading DiffView",
             (true, false) => "Reading StandaloneReading",

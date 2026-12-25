@@ -4,8 +4,8 @@
 
 mod languages;
 
-use fl_db::queries::repo;
-use fl_types::{CheckState, CommitRow, RepoOverview, Scope, StarPoint};
+use fl_db::queries::{repo, sync};
+use fl_types::{CheckState, CommitRow, RepoOverview, Scope, StarPoint, SyncError, SyncSource};
 use fl_ui::avatar;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, canvas, div, fill, point, px, relative, rgb, size,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, canvas, div, fill, point, px, relative, rgb, size,
 };
 
 use super::repos::{set_pinned, set_sync_mine};
@@ -29,6 +29,7 @@ use crate::motion::{DropdownMenu as _, hover_bg};
 use crate::parts::{DOT, branch_end, dot, stem, stem_gap};
 use crate::repo_color;
 use crate::store::{self, Store};
+use crate::sync_text;
 use crate::text::{ago, grouped};
 use crate::theme::{ActivePalette as _, RADIUS_LG, TextScale as _, scaled};
 use crate::view_ref::ViewRef;
@@ -57,11 +58,15 @@ pub struct RepoView {
     repo_id: i64,
     /// `Ready(None)`: the repository is not in the local cache.
     load: Load<Option<Box<RepoOverview>>>,
+    /// Why its last sync failed, if it did.
+    problem: Option<SyncError>,
+    /// Reads `problem`; a newer read drops the one before.
+    problem_read: Task<()>,
     /// Bumped per read; a stale read is dropped.
     generation: u32,
     scroll: ScrollHandle,
     focus: FocusHandle,
-    _store: Subscription,
+    _store: [Subscription; 2],
 }
 
 /// `YYYY-MM-DD` (UTC) of unix seconds.
@@ -82,17 +87,23 @@ fn date(secs: i64) -> String {
 impl RepoView {
     pub fn build(store: Entity<Store>, repo_id: i64, _: &mut Window, cx: &mut App) -> Built {
         let view = cx.new(|cx| {
-            let _store = store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES, Self::read);
+            let _store = [
+                store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES, Self::read),
+                store::on_change(cx, &store, Scope::SYNC, Self::read_problem),
+            ];
             let mut this = Self {
                 store,
                 repo_id,
                 load: Load::Loading,
+                problem: None,
+                problem_read: Task::ready(()),
                 generation: 0,
                 scroll: ScrollHandle::new(),
                 focus: cx.focus_handle(),
                 _store,
             };
             this.read(cx);
+            this.read_problem(cx);
             this
         });
         let focus = view.read(cx).focus.clone();
@@ -120,6 +131,22 @@ impl RepoView {
         .detach();
     }
 
+    /// Read what sync says about it: much less than the overview, and much
+    /// more often.
+    fn read_problem(&mut self, cx: &mut Context<Self>) {
+        let id = self.repo_id;
+        let task = self.store.read(cx).read(cx, move |c| sync::repo_error(c, id));
+        self.problem_read = cx.spawn(async move |this, cx| {
+            let Ok(problem) = task.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.problem != problem {
+                    this.problem = problem;
+                    cx.notify();
+                }
+            });
+        });
+    }
+
     fn toggle_pin(&mut self, _: &TogglePin, _: &mut Window, cx: &mut Context<Self>) {
         if let Load::Ready(Some(o)) = &self.load {
             set_pinned(&self.store, o.id, !o.pinned, cx);
@@ -140,9 +167,25 @@ impl RepoView {
     }
 }
 
+/// Why the page may be old, and what to do.
+fn problem(o: &RepoOverview, error: &SyncError, cx: &App) -> impl IntoElement + use<> {
+    let p = *cx.palette();
+    let source = SyncSource::Repo { id: o.id, name: format!("{}/{}", o.owner, o.name) };
+    let why = sync_text::source_problem(&source, error);
+    h_flex()
+        .id("repo-problem")
+        .test_support()
+        .aria_label(why.clone())
+        .gap(px(9.))
+        .text_secondary()
+        .text_color(p.text_body)
+        .child(Icon::new(IconName::Close).with_size(px(16.)).flex_none().text_color(p.pending.fg))
+        .child(div().min_w_0().child(why))
+}
+
 /// Everything under the top row. The second column goes under the first when
 /// both do not fit.
-fn page(o: &RepoOverview, cx: &App) -> Div {
+fn page(o: &RepoOverview, error: Option<&SyncError>, cx: &App) -> Div {
     let main = v_flex()
         // Beside the second column it takes all the free width.
         .flex_grow(1000.)
@@ -175,6 +218,7 @@ fn page(o: &RepoOverview, cx: &App) -> Div {
         .pt(px(11.))
         .pb(px(30.))
         .gap(px(31.))
+        .children(error.map(|error| problem(o, error, cx)))
         .child(head(o, cx))
         .child(h_flex().flex_wrap().items_start().gap_x(px(COLUMN_GAP)).gap_y(px(31.)).child(main).child(aside))
 }
@@ -496,6 +540,8 @@ impl Render for RepoView {
             Load::Failed(_) => super::empty::empty_state(&["Could not read the local repository cache."], cx).into_any_element(),
             Load::Ready(Some(o)) => {
                 bench::ready("repo", window, cx);
+                // Only a pinned repository syncs.
+                let error = self.problem.as_ref().filter(|_| o.pinned);
                 v_flex()
                     .size_full()
                     .child(self.top(o, cx))
@@ -504,7 +550,7 @@ impl Render for RepoView {
                             .relative()
                             .flex_1()
                             .min_h_0()
-                            .child(div().id("repo-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(page(o, cx)))
+                            .child(div().id("repo-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(page(o, error, cx)))
                             .vertical_scrollbar(&self.scroll),
                     )
                     .into_any_element()

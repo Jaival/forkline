@@ -27,7 +27,7 @@ use crate::views::{
 };
 use crate::workspace::{
     DecreaseFontSize, GoBack, GoForward, GoTo, IncreaseFontSize, OpenAppearance, OpenRecents, OpenSignIn, OpenView,
-    RemoveAccount, ResetFontSize, SignOut, SyncNow, ToggleOpenHome, ToggleSidebar, ToggleTheme,
+    RemoveAccount, ResetFontSize, SignOut, SyncNow, ToggleActivity, ToggleOpenHome, ToggleSidebar, ToggleTheme,
 };
 
 #[cfg(test)]
@@ -179,6 +179,7 @@ impl Palette {
             action("Forward", Some("Alt+Right"), GoForward),
             action("Recent items", Some("Ctrl+Tab"), OpenRecents),
             action("Sync now", Some("F5"), SyncNow),
+            action("Activity", Some("Ctrl+J"), ToggleActivity),
             action("Toggle sidebar", Some("Ctrl+B"), ToggleSidebar),
             action("Toggle theme", None, ToggleTheme),
             action("Appearance…", None, OpenAppearance),

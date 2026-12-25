@@ -3,11 +3,12 @@
 
 use fl_types::{Action, DraftReviewComment, ReviewThread};
 use gpui_kit::component::diff::{DiffAnnotation, DiffDecoration, DiffLinePosition, DiffLineRange, DiffSide};
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::{App, Context, SharedString, Window};
+use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::{App, Context, Entity, SharedString, Window};
 
 use super::super::action_bar::CancelReply;
 use super::FilesTab;
+use crate::drafts::{self, Field};
 use crate::theme::ActivePalette as _;
 
 /// The names of the diff's annotation ids; the number is the index in
@@ -18,23 +19,50 @@ pub(super) const DRAFT: &str = "draft";
 impl FilesTab {
     /// Open the reply box of thread `id` and focus it.
     pub(super) fn open_reply(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let state = match &self.reply {
-            Some((open, state)) if *open == id => state.clone(),
-            _ => {
-                let state = super::super::text_box("Reply", 2, 8, window, cx);
-                let subscription = cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::PressEnter { secondary: true, .. } => this.send_reply(window, cx),
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                });
-                self.reply = Some((id, state.clone()));
-                self._reply_subscription = Some(subscription);
-                state
-            }
-        };
+        let state = self.reply_box(id, window, cx);
         self.return_focus.save(window, cx);
         state.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
+    }
+
+    /// The reply box of thread `id`, opened if it is not.
+    fn reply_box(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        if let Some((_, state)) = self.reply.as_ref().filter(|(open, _)| *open == id) {
+            return state.clone();
+        }
+        let state = super::super::text_box("Reply", 2, 8, window, cx);
+        let subscription = cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { secondary: true, .. } => this.send_reply(window, cx),
+            InputEvent::Change => {
+                this.forget_cancelled(cx);
+                cx.notify();
+            }
+            _ => {}
+        });
+        self.reply = Some((id, state.clone()));
+        self._reply_subscription = Some(subscription);
+        state
+    }
+
+    /// The text of a cancelled reply opens the box of its thread, without the
+    /// focus. While another box is open it waits.
+    pub(super) fn show_cancelled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let drafts = self.store.read(cx).drafts().clone();
+        let waits = |id: &i64| drafts.read(cx).has_text(Field::Thread(*id));
+        let id = match &self.reply {
+            Some((id, _)) => Some(*id).filter(waits),
+            None => self.threads.iter().map(|t| t.id).find(waits),
+        };
+        if let Some(id) = id {
+            let state = self.reply_box(id, window, cx);
+            drafts::fill(&drafts, Field::Thread(id), &state, window, cx);
+        }
+    }
+
+    fn forget_cancelled(&self, cx: &mut Context<Self>) {
+        if let Some((id, _)) = self.reply {
+            self.store.read(cx).drafts().clone().update(cx, |d, _| d.forget_text(Field::Thread(id)));
+        }
     }
 
     pub(super) fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -53,6 +81,7 @@ impl FilesTab {
     }
 
     pub(super) fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_cancelled(cx);
         self.reply = None;
         self._reply_subscription = None;
         self.return_focus.restore(None, window, cx);

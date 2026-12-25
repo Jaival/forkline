@@ -17,6 +17,7 @@ pub mod repo;
 pub mod scope;
 pub mod search;
 pub mod sync;
+pub mod task;
 
 pub use action::*;
 pub use diff::*;
@@ -27,6 +28,7 @@ pub use repo::*;
 pub use scope::*;
 pub use search::*;
 pub use sync::*;
+pub use task::*;
 
 pub type RepoId = i64;
 pub type IssueId = i64;

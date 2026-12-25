@@ -276,6 +276,7 @@ impl Engine {
             rt.token = None;
             rt.blocked = None;
             rt.device = None;
+            rt.asked.clear();
         }
         self.emit(Scope::SYNC);
         self.tokens(move |t| {

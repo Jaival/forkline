@@ -1,5 +1,8 @@
 //! Short text for numbers shown in the UI.
 
+use chrono::TimeZone as _;
+use fl_types::Timestamp;
+
 /// A duration in seconds as "12 s", "2 min", "3 h", "4 d", "3 wk" or "2 y".
 /// Negative durations (clock skew) read as "0 s".
 pub fn ago(secs: i64) -> String {
@@ -11,6 +14,11 @@ pub fn ago(secs: i64) -> String {
         s @ ..31_536_000 => format!("{} wk", s / 604_800),
         s => format!("{} y", s / 31_536_000),
     }
+}
+
+/// The time of day at `at`, as "14:20".
+pub fn clock(at: Timestamp) -> String {
+    chrono::Local.timestamp_opt(at, 0).single().map_or_else(|| "later".to_owned(), |t| t.format("%H:%M").to_string())
 }
 
 /// A badge count, capped at "99+".

@@ -4,7 +4,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
 use super::*;
-use crate::test_support::{open_seeded, shown_workspace, wait_for};
+use crate::test_support::{label, open_seeded, shown_workspace, wait_for};
 use crate::workspace::Workspace;
 
 const ME: &str = "INSERT INTO settings(key, value_json) VALUES ('viewer', '{\"id\":10,\"login\":\"me\"}');";
@@ -260,6 +260,7 @@ fn the_footer_names_an_inactive_account(cx: &mut TestAppContext) {
     // No token: signed out.
     let both = "bob: Signed out. Sign in as bob again. 1 change did not reach GitHub.";
     wait_for(cx, "the footer names bob", |cx| errors(cx).iter().any(|e| e.as_ref() == both));
+    assert_eq!(cx.read(|cx| ws.read(cx).sync_watch().read(cx).state(cx).line()), "bob needs you");
     cx.update(|cx| {
         bob.read(cx).sync().set_test_token(Some("bob-token"));
         Store::emit_changed(&bob, fl_types::Scope::SYNC, cx);
@@ -682,7 +683,12 @@ fn remove_account_asks_then_switches_and_deletes(cx: &mut TestAppContext) {
 
     remove_from_menu(cx);
     window.simulate_prompt_answer("Remove");
-    wait_for(cx, "bob's folder is gone", |_| !dir.path().join("accounts/20").exists());
+    let task = |cx: &mut TestAppContext| label(cx, handle, ("tray-task", 0usize));
+    wait_for(cx, "the tray says so", |cx| task(cx).as_deref() == Some("Account removed, bob"));
+    cx.executor().advance_clock(crate::sync_watch::FRESH);
+    cx.run_until_parked();
+    assert_eq!(task(cx), None);
+    assert!(!dir.path().join("accounts/20").exists(), "bob's folder is gone");
     assert_eq!(shown_store(cx, handle), me);
     let file = File::load(dir.path()).unwrap().unwrap();
     assert_eq!((file.active, file.accounts.len()), (10, 1));
