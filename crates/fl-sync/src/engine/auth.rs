@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::{Blocked, Engine};
 use crate::auth::{self, Source, Tokens};
+use crate::github::Api;
 use crate::sync::Viewer;
 use crate::{Error, Result, read, sync, write};
 
@@ -83,6 +84,7 @@ impl Engine {
                 return Ok(rt.token.clone());
             }
         }
+        self.may_ask(&[Api::Rest])?;
         let (owner, sources) = self.sources().await?;
         let mut blocked = None;
         for source in sources {
@@ -239,6 +241,7 @@ impl Engine {
             rt.blocked = None;
             rt.device = None;
             rt.error = None;
+            rt.inbox_error = None;
         }
         self.emit(Scope::SYNC);
         Ok(())

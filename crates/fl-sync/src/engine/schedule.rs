@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use fl_db::sync_state::{SourceKey, make_due, save_failure, state, synced_repos};
 use fl_types::{Scope, SyncError};
+use tokio::sync::Notify;
 
 use super::Engine;
-use crate::github::LOW_REMAINING;
+use crate::github::Api;
 use crate::{Error, Result, now, read, sync, write};
 
 /// Loop tick: picks up newly pinned repos and due work.
@@ -19,7 +20,13 @@ const NOTIFICATIONS_MIN: i64 = 60;
 impl Engine {
     /// Run sync soon (e.g. after pinning a repo).
     pub fn wake(&self) {
+        self.wake_inbox.notify_one();
         self.wake_sync.notify_one();
+    }
+
+    /// The repo on screen: when it is due, it syncs before older ones.
+    pub fn show_repo(&self, id: Option<i64>) {
+        self.rt().on_screen = id;
     }
 
     /// Ask every source again, however fresh it is. Not the inbox: it is asked
@@ -51,10 +58,7 @@ impl Engine {
         if ids.is_empty() {
             return Ok(());
         }
-        if let Some(until) = self.rt().paused_until.filter(|t| *t > now()) {
-            return Err(Error::RateLimited { until });
-        }
-        self.check_budget()?;
+        self.may_ask(&[Api::Graphql])?;
         let token = self.verified_token().await?.ok_or(Error::Unauthorized)?;
         let result = sync::refresh(&self.gh, &token, &self.db, &ids).await;
         if result.is_ok() {
@@ -68,127 +72,111 @@ impl Engine {
         result
     }
 
+    /// Two loops: the inbox does not wait for a long sync of the others.
     pub async fn run_sync(self: Arc<Self>) {
-        loop {
-            self.sync_once().await;
-            tokio::select! {
-                () = self.wake_sync.notified() => {}
-                () = tokio::time::sleep(TICK) => {}
+        let inbox = async {
+            loop {
+                self.inbox_pass().await;
+                next_tick(&self.wake_inbox).await;
             }
-        }
+        };
+        let others = async {
+            loop {
+                self.others_pass().await;
+                next_tick(&self.wake_sync).await;
+            }
+        };
+        tokio::join!(inbox, others);
     }
 
-    /// One pass over whatever is due. Errors end up in `SyncStatus`.
+    /// One pass over whatever is due, for tests. Errors end up in `SyncStatus`.
     pub async fn sync_once(&self) {
-        let was_paused = self.paused();
-        let result = self.try_sync().await;
-        if let Err(e) = &result {
-            // `try_sync` has noted a 401 with the token it used.
-            self.note_github_error(None, e);
-        }
-        let mut rt = self.rt();
-        rt.error = match result {
-            Err(e @ (Error::Db(_) | Error::Invalid(_) | Error::Api { .. })) => Some(e.to_string()),
-            _ => None,
-        };
-        if was_paused && !rt.paused_until.is_some_and(|t| t > now()) {
-            rt.paused_until = None;
-        }
-        drop(rt);
+        self.others_pass().await;
+        self.inbox_pass().await;
+    }
+
+    async fn inbox_pass(&self) {
+        let error = self.pass(async |token| self.sync_inbox(token).await).await;
+        self.rt().inbox_error = error;
         self.emit(Scope::SYNC);
     }
 
-    /// Pause before the budget runs out.
-    fn check_budget(&self) -> Result<()> {
-        match self.gh.rate() {
-            Some((remaining, reset)) if remaining < LOW_REMAINING && reset > now() => Err(Error::RateLimited { until: reset }),
-            _ => Ok(()),
-        }
+    async fn others_pass(&self) {
+        let error = self.pass(async |token| self.sync_others(token).await).await;
+        self.rt().error = error;
+        self.emit(Scope::SYNC);
     }
 
-    async fn try_sync(&self) -> Result<()> {
-        if self.paused() {
-            return Ok(());
-        }
-        self.check_budget()?;
-        let Some(token) = self.verified_token().await? else { return Ok(()) };
-        let result = self.sync_due(&token).await;
-        if let Err(e) = &result {
-            self.note_github_error(Some(&token), e);
-        }
-        result
-    }
-
-    /// Sync whatever is due with `token`. Stops between sources when the user
-    /// signs out or in again; that sign-in wakes a new pass.
-    async fn sync_due(&self, token: &str) -> Result<()> {
-        let replaced = || self.rt().token.as_deref() != Some(token);
-        let now = now();
-        let emit = |s: Scope| self.emit(s);
-        let (repos_due, inbox_due, searches_due, explore_due, due) = read(&self.db, move |c| {
-            let due = |key, every| Ok::<_, Error>(state(c, key)?.is_due(now, every));
-            let inbox = state(c, SourceKey::Inbox)?;
-            let inbox_due = inbox.is_due(now, inbox.poll_interval.unwrap_or(0).max(NOTIFICATIONS_MIN));
-            let mut repos = Vec::new();
-            for id in synced_repos(c)? {
-                if due(SourceKey::Repo(id), DEEP_EVERY)? {
-                    repos.push(id);
-                }
+    /// Run `sync` with the token. The result is what stopped it, if
+    /// `SyncStatus` does not show that in another way.
+    async fn pass(&self, sync: impl AsyncFnOnce(&str) -> Result<()>) -> Option<String> {
+        let result = async {
+            let Some(token) = self.verified_token().await? else { return Ok(()) };
+            let result = sync(&token).await;
+            if let Err(e) = &result {
+                self.note_github_error(Some(&token), e);
             }
-            Ok((
-                due(SourceKey::Repos, REPOS_EVERY)?,
-                inbox_due,
-                due(SourceKey::Searches, DEEP_EVERY)?,
-                due(SourceKey::Explore, REPOS_EVERY)?,
-                repos,
-            ))
-        })
-        .await?;
+            result
+        };
+        match result.await {
+            Err(e @ (Error::Db(_) | Error::Invalid(_) | Error::Api { .. })) => Some(e.to_string()),
+            _ => None,
+        }
+    }
 
-        if repos_due {
+    async fn sync_inbox(&self, token: &str) -> Result<()> {
+        let now = now();
+        let due = read(&self.db, move |c| {
+            let inbox = state(c, SourceKey::Inbox)?;
+            Ok(inbox.is_due(now, inbox.poll_interval.unwrap_or(0).max(NOTIFICATIONS_MIN)))
+        });
+        if due.await? {
+            let emit = |s: Scope| self.emit(s);
+            let run = async {
+                sync::notifications(&self.gh, token, &self.db, now, &emit).await?;
+                // While GraphQL rests, the unknown items wait for the next poll.
+                if self.may_ask(&[Api::Graphql]).is_err() {
+                    return Ok(());
+                }
+                sync::inbox_items(&self.gh, token, &self.db, &emit).await
+            };
+            self.run_source(token, SourceKey::Inbox, &[Api::Rest], run).await?;
+        }
+        Ok(())
+    }
+
+    /// Sync whatever is due, except the inbox.
+    async fn sync_others(&self, token: &str) -> Result<()> {
+        let emit = |s: Scope| self.emit(s);
+        if self.is_due(SourceKey::Repos, REPOS_EVERY).await? {
+            let now = now();
             let run = async {
                 sync::repos(&self.gh, token, &self.db, now, &emit).await?;
                 if write(&self.db, move |c| Ok(sync::auto_pin(c, now)?)).await? > 0 {
                     emit(Scope::REPOS);
-                    // The new pins are due on the next pass.
-                    self.wake();
                 }
                 Ok(())
             };
-            self.run_source(SourceKey::Repos, now, run).await?;
+            self.run_source(token, SourceKey::Repos, &[Api::Rest], run).await?;
         }
-        if replaced() {
-            return Ok(());
+        // Before the repositories: these are few requests, and a first sync of
+        // the repositories is long.
+        if self.is_due(SourceKey::Searches, DEEP_EVERY).await? {
+            let run = sync::searches(&self.gh, token, &self.db, now(), &emit);
+            self.run_source(token, SourceKey::Searches, &[Api::Graphql], run).await?;
         }
-        if inbox_due {
-            let run = async {
-                sync::notifications(&self.gh, token, &self.db, now, &emit).await?;
-                self.check_budget()?;
-                sync::inbox_items(&self.gh, token, &self.db, &emit).await
-            };
-            self.run_source(SourceKey::Inbox, now, run).await?;
-        }
-        for id in due {
-            if replaced() {
-                return Ok(());
-            }
-            self.check_budget()?;
-            self.run_source(SourceKey::Repo(id), now, sync::deep(&self.gh, token, &self.db, id, now, &emit)).await?;
-        }
-        if replaced() {
-            return Ok(());
-        }
-        if searches_due {
-            self.check_budget()?;
-            self.run_source(SourceKey::Searches, now, sync::searches(&self.gh, token, &self.db, now, &emit)).await?;
-        }
-        if replaced() {
-            return Ok(());
+        let mut tried = Vec::new();
+        while let Some(id) = self.next_repo(&tried).await? {
+            tried.push(id);
+            // Its labels must be there before its issues, so it needs both.
+            let run = sync::deep(&self.gh, token, &self.db, id, now(), &emit);
+            self.run_source(token, SourceKey::Repo(id), &Api::ALL, run).await?;
         }
         // Explore goes last: it is the first thing to skip when the budget is
         // low.
-        if explore_due && !self.gh.rate().is_some_and(|(remaining, _)| remaining < LOW_REMAINING) {
-            let failed = self.run_source(SourceKey::Explore, now, sync::explore(&self.gh, token, &self.db, now, &emit)).await?;
+        if self.is_due(SourceKey::Explore, REPOS_EVERY).await? {
+            let run = sync::explore(&self.gh, token, &self.db, now(), &emit);
+            let failed = self.run_source(token, SourceKey::Explore, &[Api::Rest], run).await?;
             // Explore is optional (an org may block OAuth Apps): a muted
             // note, once per launch, not an alert.
             let mut rt = self.rt();
@@ -197,22 +185,63 @@ impl Engine {
         Ok(())
     }
 
-    /// Run one source and keep how it went. An error that would stop the
-    /// other sources too is not the source's: it comes back as `Err`, and the
-    /// source stays due. Any other error is `Ok(Some(error))`.
-    async fn run_source(&self, key: SourceKey, now: i64, run: impl Future<Output = Result<()>>) -> Result<Option<Error>> {
-        self.rt().running = Some(key);
+    async fn is_due(&self, key: SourceKey, every: i64) -> Result<bool> {
+        read(&self.db, move |c| Ok(state(c, key)?.is_due(now(), every))).await
+    }
+
+    /// The due repo to sync next: a new one, else the one on screen, else the
+    /// one synced longest ago. `tried`: those this pass had already.
+    async fn next_repo(&self, tried: &[i64]) -> Result<Option<i64>> {
+        let (tried, on_screen, now) = (tried.to_vec(), self.rt().on_screen, now());
+        read(&self.db, move |c| {
+            let mut first = None;
+            for id in synced_repos(c)?.into_iter().filter(|id| !tried.contains(id)) {
+                let state = state(c, SourceKey::Repo(id))?;
+                if state.is_due(now, DEEP_EVERY) {
+                    let rank = (state.last_synced_at.is_some(), Some(id) != on_screen, state.last_synced_at, id);
+                    first = Some(first.map_or(rank, |f| rank.min(f)));
+                }
+            }
+            Ok(first.map(|(.., id)| id))
+        })
+        .await
+    }
+
+    /// Run one source and keep how it went, unless one of the APIs it needs
+    /// rests, or the user signed out or in again (that sign-in wakes a new
+    /// pass). An error that would stop the other sources too is not the
+    /// source's: it comes back as `Err`, and the source stays due. It stays
+    /// due after a rate limit too. Any other error is `Ok(Some(error))`.
+    async fn run_source(
+        &self,
+        token: &str,
+        key: SourceKey,
+        needs: &[Api],
+        run: impl Future<Output = Result<()>>,
+    ) -> Result<Option<Error>> {
+        if self.rt().token.as_deref() != Some(token) || self.may_ask(needs).is_err() {
+            return Ok(None);
+        }
+        self.rt().running.push(key);
         let result = run.await;
-        self.rt().running = None;
+        self.rt().running.retain(|k| *k != key);
         match result {
-            Ok(()) => Ok(None),
+            Ok(()) | Err(Error::RateLimited { .. }) => Ok(None),
             Err(e) if e.stops_the_pass() => Err(e),
             Err(e) => {
                 let error = SyncError::from(&e);
-                write(&self.db, move |c| Ok(save_failure(c, key, now, &error)?)).await?;
+                write(&self.db, move |c| Ok(save_failure(c, key, now(), &error)?)).await?;
                 self.emit(Scope::SYNC);
                 Ok(Some(e))
             }
         }
+    }
+}
+
+/// Until something wakes the loop, at most [`TICK`].
+async fn next_tick(wake: &Notify) {
+    tokio::select! {
+        () = wake.notified() => {}
+        () = tokio::time::sleep(TICK) => {}
     }
 }

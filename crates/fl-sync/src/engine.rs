@@ -22,8 +22,8 @@ use fl_types::Scope;
 use tokio::sync::Notify;
 
 use crate::auth::{CLIENT_ID, Device, Memory, System, Tokens};
-use crate::github::Github;
-use crate::{Error, now};
+use crate::github::{Api, Github};
+use crate::{Error, Result};
 
 pub use auth::{Identity, Polled, SIGNED_OUT};
 
@@ -62,12 +62,15 @@ enum Blocked {
 
 #[derive(Default)]
 struct Runtime {
-    paused_until: Option<i64>,
     /// Why the last pass stopped, if that was neither the connection, nor the
-    /// limit, nor the token.
+    /// token.
     error: Option<String>,
-    /// The source that is syncing now.
-    running: Option<SourceKey>,
+    /// The same for the inbox, which has its own passes.
+    inbox_error: Option<String>,
+    /// The sources that are syncing now.
+    running: Vec<SourceKey>,
+    /// The repo on screen; see [`Engine::show_repo`].
+    on_screen: Option<i64>,
     /// Shown muted in the account block until the next Explore pass.
     note: Option<String>,
     /// Notes already shown this launch: each shows once.
@@ -85,6 +88,7 @@ pub struct Engine {
     gh: Github,
     cfg: Config,
     wake_sync: Notify,
+    wake_inbox: Notify,
     wake_actions: Notify,
     rt: Mutex<Runtime>,
     /// Held while the token is checked or replaced.
@@ -102,6 +106,7 @@ impl Engine {
             db,
             cfg,
             wake_sync: Notify::new(),
+            wake_inbox: Notify::new(),
             wake_actions: Notify::new(),
             rt: Mutex::new(Runtime::default()),
             identity: tokio::sync::Mutex::new(()),
@@ -125,24 +130,31 @@ impl Engine {
         self.rt.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn paused(&self) -> bool {
-        self.rt().paused_until.is_some_and(|t| t > now())
+    /// Until when a request to one of `apis` has to wait.
+    fn limit(&self, apis: &[Api]) -> Option<i64> {
+        apis.iter().filter_map(|api| self.gh.rests_until(*api)).max()
     }
 
-    /// Pause on rate limits; forget a rejected token. `used` is the token the
-    /// request was sent with: a late 401 must not undo a newer sign-in.
+    /// `Err` while one of `apis` rests.
+    fn may_ask(&self, apis: &[Api]) -> Result<()> {
+        self.limit(apis).map_or(Ok(()), |until| Err(Error::RateLimited { until }))
+    }
+
+    /// The user's changes wait while any API rests.
+    fn paused(&self) -> bool {
+        self.limit(&Api::ALL).is_some()
+    }
+
+    /// Forget a rejected token. `used` is the token the request was sent with:
+    /// a late 401 must not undo a newer sign-in.
     fn note_github_error(&self, used: Option<&str>, e: &Error) {
         let mut rt = self.rt();
-        match e {
-            Error::RateLimited { until } => rt.paused_until = Some(*until),
-            Error::Unauthorized if used.is_some() && rt.token.as_deref() == used => {
-                rt.token = None;
-                rt.blocked = Some(Blocked::Rejected);
-                drop(rt);
-                // The app re-reads auth state and asks the user to sign in.
-                self.emit(Scope::SYNC);
-            }
-            _ => {}
+        if matches!(e, Error::Unauthorized) && used.is_some() && rt.token.as_deref() == used {
+            rt.token = None;
+            rt.blocked = Some(Blocked::Rejected);
+            drop(rt);
+            // The app re-reads auth state and asks the user to sign in.
+            self.emit(Scope::SYNC);
         }
     }
 }
