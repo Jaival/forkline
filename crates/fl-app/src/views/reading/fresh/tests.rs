@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fl_types::{CheckState, Scope};
@@ -8,7 +9,7 @@ use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use super::*;
-use crate::test_support::{active, open_online, press, query_i64, wait_for, write};
+use crate::test_support::{active, label, open_online, press, query_i64, wait_for, write};
 use crate::view_ref::ViewRef;
 use crate::views::reading::tests::{panes, select};
 use crate::workspace::{AWAY, Workspace};
@@ -70,12 +71,14 @@ impl Hub {
 
 fn node(id: &str, checks: &str) -> Value {
     let number: i64 = id[1..].parse().unwrap();
+    let runs = json!({ "__typename": "CheckRun", "databaseId": 1, "name": "ci", "status": "IN_PROGRESS" });
+    let contexts = if checks == "PENDING" { vec![runs] } else { Vec::new() };
     json!({
         "id": id, "databaseId": number, "number": number, "title": format!("fetched {id}"), "state": "OPEN",
         "__typename": if id.starts_with('P') { "PullRequest" } else { "Issue" },
         "createdAt": "1970-01-01T00:00:00Z", "updatedAt": "1970-01-01T00:00:00Z",
         "repository": { "databaseId": 1 }, "headRefOid": "h1",
-        "head": { "nodes": [{ "commit": { "oid": "h1", "statusCheckRollup": { "state": checks, "contexts": { "nodes": [] } } } }] },
+        "head": { "nodes": [{ "commit": { "oid": "h1", "statusCheckRollup": { "state": checks, "contexts": { "nodes": contexts } } } }] },
     })
 }
 
@@ -172,6 +175,70 @@ fn running_checks_are_asked_for_until_they_end(cx: &mut TestAppContext) {
     shows(cx, &pane, "fetched P1", None);
     pass(cx, handle, CHECKS_EVERY);
     assert_eq!(hub.asked().len(), 3);
+}
+
+/// The page stays as it is: only the checks say that newer ones may come.
+#[gpui_kit::test]
+fn the_checks_show_that_they_are_fetched(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new("PENDING");
+    let seed = format!("{SEED} INSERT INTO checks(id, repo_id, commit_oid, name, status) VALUES (1, 1, 'h1', 'ci', 'IN_PROGRESS');");
+    let (handle, ws) = open_online(cx, dir.path(), &seed, &hub.server.uri());
+    let pane = open_pr(cx, handle, &ws);
+    let fetched = |cx: &mut TestAppContext| label(cx, handle, "pr-checks-fetched");
+    shows(cx, &pane, "a pull request", Some(SETTLE));
+    assert_eq!(label(cx, handle, "pr-checks-strip").as_deref(), Some(""));
+    assert_eq!(fetched(cx), None);
+
+    // GitHub does not answer while this is held.
+    let answer = hub.checks.lock().unwrap();
+    pass(cx, handle, SETTLE);
+    assert_eq!(fetched(cx).as_deref(), Some("Asking GitHub for newer checks"));
+    drop(answer);
+    shows(cx, &pane, "fetched P1", Some(CHECKS_EVERY));
+    assert_eq!(label(cx, handle, "pr-checks-strip").as_deref(), Some(""));
+    assert_eq!(fetched(cx), None);
+
+    // No answer ends it too.
+    hub.rt.block_on(hub.server.reset());
+    pass(cx, handle, CHECKS_EVERY);
+    shows(cx, &pane, "fetched P1", Some(CHECKS_EVERY));
+    assert_eq!(fetched(cx), None);
+}
+
+/// Pressing F5 while the pane asks already: the older answer is not the end.
+#[gpui_kit::test]
+fn the_checks_wait_for_the_last_answer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new("PENDING");
+    // GitHub fails each request, but only when its gate opens.
+    let gates = Arc::new([Mutex::new(()), Mutex::new(())]);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let (held, count) = (gates.clone(), requests.clone());
+    let fail = move |_: &Request| {
+        drop(held[count.fetch_add(1, Ordering::SeqCst)].lock().unwrap());
+        ResponseTemplate::new(500)
+    };
+    hub.rt.block_on(async {
+        hub.server.reset().await;
+        let mock = Mock::given(method("POST")).and(path("/graphql")).and(body_string_contains("nodes(ids:$ids)"));
+        mock.respond_with(fail).mount(&hub.server).await;
+    });
+    let seed = format!("{SEED} INSERT INTO checks(id, repo_id, commit_oid, name, status) VALUES (1, 1, 'h1', 'ci', 'IN_PROGRESS');");
+    let (handle, ws) = open_online(cx, dir.path(), &seed, &hub.server.uri());
+    let pane = open_pr(cx, handle, &ws);
+    let fetched = |cx: &mut TestAppContext| label(cx, handle, "pr-checks-fetched").is_some();
+    shows(cx, &pane, "a pull request", Some(SETTLE));
+    let [first, second] = gates.each_ref().map(|gate| gate.lock().unwrap());
+    pass(cx, handle, SETTLE);
+    press(cx, handle, "f5");
+    pass(cx, handle, Duration::ZERO);
+    drop(first);
+    wait_for(cx, "the second request", |_| requests.load(Ordering::SeqCst) == 2);
+    pass(cx, handle, Duration::ZERO);
+    assert!(fetched(cx));
+    drop(second);
+    wait_for(cx, "the end of the ring", |cx| !fetched(cx));
 }
 
 #[gpui_kit::test]

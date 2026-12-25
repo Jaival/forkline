@@ -1,6 +1,6 @@
 //! Sync status for the account block.
 
-use fl_types::{SourceStatus, SyncError, SyncSource, SyncStatus};
+use fl_types::{RepoId, SourceStatus, SyncError, SyncSource, SyncStatus};
 use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::sync_state::{REPO_KEY_SQL, SourceKey};
@@ -53,10 +53,7 @@ pub fn repo_sources_sql() -> String {
 
 fn sources(conn: &Connection) -> rusqlite::Result<Vec<SourceStatus>> {
     let status = |source: SyncSource, r: &Row<'_>| {
-        let error: Option<String> = r.get(1)?;
-        // Text this version cannot read is still the reason.
-        let error = error.map(|e| serde_json::from_str(&e).unwrap_or(SyncError::Other(e)));
-        Ok(SourceStatus { source, last_synced_at: r.get(0)?, error, running: false })
+        Ok(SourceStatus { source, last_synced_at: r.get(0)?, error: r.get::<_, Option<String>>(1)?.map(error), running: false })
     };
     let mut out = Vec::new();
     for source in FIXED {
@@ -72,6 +69,20 @@ fn sources(conn: &Connection) -> rusqlite::Result<Vec<SourceStatus>> {
         out.push(repo?);
     }
     Ok(out)
+}
+
+/// Text this version cannot read is still the reason.
+fn error(text: String) -> SyncError {
+    serde_json::from_str(&text).unwrap_or(SyncError::Other(text))
+}
+
+/// Why the last sync of the pinned repo `id` failed, if it did.
+pub fn repo_error(conn: &Connection, id: RepoId) -> rusqlite::Result<Option<SyncError>> {
+    let text: Option<Option<String>> = conn
+        .prepare_cached("SELECT error FROM sync_state WHERE key = ?1")?
+        .query_row([SourceKey::Repo(id).to_string()], |r| r.get(0))
+        .optional()?;
+    Ok(text.flatten().map(error))
 }
 
 /// `(done, pinned)`: pinned repos whose first deep sync ended, well or not,

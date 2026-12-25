@@ -13,6 +13,7 @@ use gpui_kit::{
 use crate::motion::hover_bg;
 use crate::parts::{BRANCH_ARM, DOT, branch_end, dot};
 use crate::theme::{ActivePalette as _, Palette, RADIUS_MD, STEM_LINE, TextScale as _, scaled};
+use crate::tray::turning;
 
 /// The line's centre from the left edge of the column.
 const STEM: f32 = 13.;
@@ -26,6 +27,8 @@ pub(super) const AVATAR: f32 = 2. * STEM;
 const EVENT_ROW: f32 = 31.;
 /// Where the line starts when a branch is the first entry.
 pub(super) const BRANCH_TOP: f32 = EVENT_ROW / 2. + BRANCH_ARM;
+/// In the place of the dot of the checks while newer ones are asked for.
+const RING: f32 = 13.;
 /// The failed checks that a closed row names.
 const NAMED: usize = 2;
 
@@ -68,8 +71,8 @@ fn link(check: &PrCheck) -> Option<String> {
 type Toggle = Box<dyn Fn(&mut App)>;
 
 /// The checks of a pull request: the result, the failed ones by name, and
-/// all of them when `open`.
-pub(super) fn checks(all: &[PrCheck], open: bool, new: bool, toggle: Toggle, cx: &App) -> Div {
+/// all of them when `open`. `asking`: the dot is a ring that turns.
+pub(super) fn checks(all: &[PrCheck], open: bool, new: bool, asking: bool, toggle: Toggle, cx: &App) -> Div {
     let p = cx.palette();
     let count = |class| all.iter().filter(|c| classify(c) == class).count();
     let (total, failed, pending) = (all.len(), count(CheckClass::Failed), count(CheckClass::Pending));
@@ -88,7 +91,20 @@ pub(super) fn checks(all: &[PrCheck], open: bool, new: bool, toggle: Toggle, cx:
         .when(failed > NAMED, |d| d.child(div().flex_none().child(format!("+{}", failed - NAMED))))
         .when(pending > 0, |d| d.child(div().flex_none().child(format!("{pending} running"))))
         .child(row_end(open, new.then_some("new-Checks"), p));
-    branch(row, color, p).when(open, |d| {
+    let ring = asking.then(|| {
+        div()
+            .absolute()
+            .left(px(DOT_CENTER - RING / 2.))
+            .top(scaled(EVENT_ROW / 2.))
+            .mt(px(-RING / 2.))
+            .rounded_full()
+            .bg(p.bg)
+            .id("pr-checks-fetched")
+            .test_support()
+            .aria_label("Asking GitHub for newer checks")
+            .child(turning("checks-ring".into(), RING, p))
+    });
+    branch(row, color, p).children(ring).when(open, |d| {
         d.child(
             v_flex()
                 .id("pr-checks-list")
