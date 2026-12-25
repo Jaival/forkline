@@ -113,6 +113,12 @@ fn inbox_row_without_issue() {
     assert!(rel.state.is_none() && rel.author.is_none() && rel.checks.is_none());
     assert!(!rel.is_pr);
     assert_eq!(rel.title, "t");
+
+    // An item that is not in the cache still has its number, and its page.
+    db.write(|c| c.execute_batch("UPDATE notifications SET issue_id = NULL, subject_number = 77 WHERE id = 'aut'")).unwrap();
+    let r = rows(&db, q(QueueKind::Inbox, None));
+    let aut = r.iter().find(|x| x.key == "aut").unwrap();
+    assert_eq!((aut.issue_id, aut.number, aut.is_pr), (None, Some(77), true));
 }
 
 #[test]

@@ -161,7 +161,12 @@ impl Engine {
             return Ok(());
         }
         if inbox_due {
-            self.run_source(SourceKey::Inbox, now, sync::notifications(&self.gh, token, &self.db, now, &emit)).await?;
+            let run = async {
+                sync::notifications(&self.gh, token, &self.db, now, &emit).await?;
+                self.check_budget()?;
+                sync::inbox_items(&self.gh, token, &self.db, &emit).await
+            };
+            self.run_source(SourceKey::Inbox, now, run).await?;
         }
         for id in due {
             if replaced() {
