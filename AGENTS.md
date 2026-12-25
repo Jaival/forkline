@@ -17,6 +17,7 @@ Use the single-context layout: root `CONTEXT.md` and `docs/adr/`. See `docs/agen
 - All: `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`
 - Narrow: `cargo test -p fl-app` (or `-p <crate>`)
 - Build: `cargo build --release -p fl-app` (binary `target/release/forkline.exe`)
+- Installer: see "Installer" in `README.md` (output `target/installer/`)
 - Bench: `cargo build --release -p fl-app -p fl-bench`, then `target/release/fl-bench gpui`
 
 ## Rules

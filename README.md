@@ -37,5 +37,25 @@ cargo build --release -p fl-app -p fl-bench
 target/release/fl-bench gpui
 ```
 
+## Installer
+
+Requirement: [Inno Setup](https://jrsoftware.org/isinfo.php) 6.6 or later. The
+client ID of the GitHub OAuth app goes into the build; without it, sign-in
+works only with a token.
+
+```powershell
+$env:FORKLINE_GITHUB_CLIENT_ID = "<client id>"
+cargo build --release -p fl-app
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\forkline.iss
+```
+
+The result is `target\installer\forkline-<version>-setup.exe`, with the version
+from `Cargo.toml`. It installs for the current user, without administrator
+rights, and updates an older version. The data in `%LOCALAPPDATA%\Forkline`
+stays, also when Forkline is uninstalled. The installer is not signed, so
+Windows SmartScreen warns when it was downloaded.
+
+## Sign-in
+
 Sign in from the bottom of the sidebar, or set `FORKLINE_GITHUB_TOKEN` in dev.
 See `docs/HANDOFF.md` for the current state.
