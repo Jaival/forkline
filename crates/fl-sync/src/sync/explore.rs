@@ -9,7 +9,7 @@ use reqwest::Method;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Emit, ids_json, list_cached, repo, user};
-use crate::github::Github;
+use crate::github::{Api, Github};
 use crate::{Result, parse_ts, read, write};
 
 /// Followed users read per run.
@@ -44,7 +44,7 @@ pub async fn explore(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emi
     })
     .await?;
     for (user_id, login) in followed {
-        if gh.rate().is_some_and(|(remaining, _)| remaining < crate::github::LOW_REMAINING) {
+        if gh.rests_until(Api::Rest).is_some() {
             break;
         }
         let key = SourceKey::StarsOf(user_id);

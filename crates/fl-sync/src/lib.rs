@@ -48,9 +48,10 @@ impl Error {
         }
     }
 
-    /// The next source of a sync pass would fail in the same way.
+    /// The next source of a sync pass would fail in the same way. Not a rate
+    /// limit: the next source may use another API.
     pub fn stops_the_pass(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::RateLimited { .. } | Self::Unauthorized | Self::Db(_))
+        matches!(self, Self::Network(_) | Self::Unauthorized | Self::Db(_))
     }
 }
 
