@@ -221,13 +221,15 @@ impl Github {
         }
         let retry_after = num("retry-after");
         let text = resp.text().await.map_err(net)?;
-        let body: Value = if text.trim().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&text).unwrap_or(Value::String(text))
+        let good = status.is_success() || status == StatusCode::NOT_MODIFIED;
+        let body: Value = match serde_json::from_str(&text) {
+            Ok(body) => body,
+            // A proxy or the sign-in page of a network answered, not GitHub.
+            Err(_) if good && !text.trim().is_empty() => return Err(Error::Network("the answer is not JSON".into())),
+            Err(_) => Value::Null,
         };
         let code = status.as_u16();
-        if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        if good {
             return Ok(Resp { status: code, headers, body });
         }
         let message = body["message"].as_str().unwrap_or("request failed").to_owned();
