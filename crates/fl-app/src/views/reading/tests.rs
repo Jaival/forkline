@@ -1266,7 +1266,7 @@ fn escape_closes_the_picker_and_another_item_drops_it(cx: &mut TestAppContext) {
 
 // ---- merge method per repo, check state (parity G1 part 3) -----------------
 
-fn open_pr_in(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>, id: i64) -> Entity<ReadingPane> {
+pub(crate) fn open_pr_in(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>, id: i64) -> Entity<ReadingPane> {
     cx.update_window(handle, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open(ViewRef::Pr { id }, window, cx));
         window.render_frame(cx);

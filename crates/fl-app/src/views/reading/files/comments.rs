@@ -56,15 +56,21 @@ impl FilesTab {
         state
     }
 
-    /// A text that waits for a thread opens the reply box of the thread,
-    /// without the focus. While another box is open it waits.
+    /// A text that waits for a thread opens the reply box of the thread, and
+    /// one for a new comment the comment box; without the focus. While another
+    /// reply box is open the text for a thread waits.
     pub(super) fn show_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reply.is_some() {
-            return;
+        let drafts = self.store.read(cx).drafts().clone();
+        if self.reply.is_none() {
+            let texts = drafts.read(cx);
+            if let Some(id) = self.threads.iter().map(|t| t.id).find(|id| texts.has_text(Field::Thread(*id))) {
+                self.reply_box(id, window, cx);
+            }
         }
-        let drafts = self.store.read(cx).drafts().read(cx);
-        if let Some(id) = self.threads.iter().map(|t| t.id).find(|id| drafts.has_text(Field::Thread(*id))) {
-            self.reply_box(id, window, cx);
+        if self.composer.is_none()
+            && let Some(lines) = drafts.read(cx).inline_lines(self.pr_id).cloned()
+        {
+            self.composer = Some((lines, self.comment_box(window, cx)));
         }
     }
 
@@ -95,23 +101,49 @@ impl FilesTab {
     /// Open the inline comment box for `range` and focus it. A box already
     /// open moves to the new range and keeps its text.
     pub(super) fn open_composer(&mut self, range: DiffLineRange, window: &mut Window, cx: &mut Context<Self>) {
-        let state = match self.composer.take() {
-            Some((_, state)) => state,
-            None => {
-                let state = super::super::text_box("Leave a comment", 2, 10, window, cx);
-                self._composer_subscription =
-                    Some(cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| match ev {
-                        InputEvent::PressEnter { secondary: true, .. } => this.add_draft(window, cx),
-                        InputEvent::Change => cx.notify(),
-                        _ => {}
-                    }));
-                state
-            }
-        };
+        let state = self.comment_box(window, cx);
         self.composer = Some((range, state.clone()));
+        self.keep_comment(cx);
         self.return_focus.save(window, cx);
         state.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
+    }
+
+    /// The inline comment box, new with the text that waits if none is open.
+    fn comment_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        if let Some((_, state)) = &self.composer {
+            return state.clone();
+        }
+        let state = super::super::text_box("Leave a comment", 2, 10, window, cx);
+        let (pr, drafts) = (self.pr_id, self.store.read(cx).drafts().clone());
+        drafts::fill(&drafts, Field::Inline(pr), &state, window, cx);
+        let events = cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { secondary: true, .. } => this.add_draft(window, cx),
+            InputEvent::Change => {
+                this.keep_comment(cx);
+                cx.notify();
+            }
+            _ => {}
+        });
+        let input = state.clone();
+        let text = cx.observe_in(&drafts, window, move |this, drafts, window, cx| {
+            if !drafts::fill(&drafts, Field::Inline(pr), &input, window, cx) {
+                this.composer = None;
+                this._composer_subscription = None;
+            } else if let Some(lines) = drafts.read(cx).inline_lines(pr) {
+                // Another view of the pull request can move the box.
+                this.composer = Some((lines.clone(), input.clone()));
+            }
+        });
+        self._composer_subscription = Some(Subscription::join(events, text));
+        state
+    }
+
+    /// Another item can come on show before the comment is a draft.
+    fn keep_comment(&self, cx: &mut Context<Self>) {
+        let Some((lines, state)) = &self.composer else { return };
+        let (lines, text) = (lines.clone(), state.read(cx).value());
+        self.store.read(cx).drafts().clone().update(cx, |d, cx| d.keep_inline(self.pr_id, lines, &text, cx));
     }
 
     /// The Comment button: open the box for the selected lines.
@@ -133,6 +165,7 @@ impl FilesTab {
     }
 
     pub(super) fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.read(cx).drafts().clone().update(cx, |d, cx| d.keep_text(Field::Inline(self.pr_id), "", cx));
         self.composer = None;
         self._composer_subscription = None;
         self.return_focus.restore(None, window, cx);
