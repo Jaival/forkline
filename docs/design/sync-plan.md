@@ -202,6 +202,23 @@ repositories alone take half of the limit.
 **Verify:** tests: notification first and issue later; an unpinned repository;
 a deleted item is asked for once.
 
+**As built (2026-12-25):**
+
+- Migration `0017`. The number of an existing thread without an item was never
+  stored, so the migration can only fill it in for threads that have their
+  item. It drops the inbox's `Last-Modified`: the next poll reads the inbox
+  again (150 threads) and links or fetches what is missing.
+- `fetch_nodes` needs node ids, and a thread has only a repository and a
+  number. One query before it asks for the ids of all 50 (1 point). An item
+  that is gone fails alone there; in `fetch_nodes` it would fail its batch.
+- Only "not found" and "no access" mark an item. After any other error the
+  inbox shows the error, and the next poll asks again.
+- A mark stays, also if you get access later. The row then opens when the item
+  syncs some other way.
+- Only threads in the inbox count, not done or snoozed ones.
+- A row without its item shows the number, and "Open on GitHub" opens that
+  issue or pull request, not the repository.
+
 ### 5. The inbox does not wait (problems 7, 8)
 
 - Notifications get their own loop, so at most two requests run at a time.
