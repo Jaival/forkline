@@ -154,6 +154,24 @@ async fn labels_and_assignees_roll_back_to_old_sets() {
     assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue WHERE state = 'failed'"), 2);
 }
 
+/// Issue 1 has label 100. The user adds 101; then 100 is deleted on GitHub.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_label_change_goes_out_without_a_deleted_label() {
+    let env = common::env().await;
+    Mock::given(method("PUT"))
+        .and(path("/repos/o/r/issues/1/labels"))
+        .and(wiremock::matchers::body_json(json!({ "labels": ["docs"] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    env.engine.enqueue(Action::SetLabels { issue_id: 1, label_ids: vec![100, 101] }).await.unwrap();
+    env.db.write(|c| c.execute("DELETE FROM labels WHERE id = 100", [])).unwrap();
+    env.engine.process_actions().await.unwrap();
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue"), 0);
+    assert_eq!(env.q::<String>("SELECT json_group_array(label_id) FROM issue_labels"), "[101]");
+}
+
 /// Issue 1 has label 100. It is deleted on GitHub while a change waits that
 /// replaces it, or that adds another one to it.
 #[tokio::test(flavor = "multi_thread")]
