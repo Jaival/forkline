@@ -3,7 +3,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use fl_sync::Error;
-use fl_types::{Action, DiffSide, DraftReviewComment, IssueState, ReviewEvent, Scope};
+use fl_types::{Action, DiffSide, DraftReviewComment, IssueState, ReviewEvent, Scope, SyncError, Task, TaskOf, TaskState};
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -380,4 +380,195 @@ async fn a_rejected_merge_in_a_batch_rolls_back_and_the_rest_still_merge() {
     let progress = env.engine.progress(batch.ids).await.unwrap();
     assert_eq!((progress.pending, progress.failed), (0, 1));
     assert!(progress.first_error.unwrap().contains("not mergeable"));
+}
+
+/// Every row an action can touch, as text.
+fn rows(env: &common::Env) -> Vec<String> {
+    let tables = [
+        "issues", "issue_labels", "issue_assignees", "comments", "reviews", "review_threads", "review_comments",
+        "notifications", "pending_fields", "action_queue", "search_docs",
+    ];
+    env.db
+        .read(|c| {
+            let mut out = Vec::new();
+            for table in tables {
+                let mut stmt = c.prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))?;
+                let columns = stmt.column_count();
+                let mut rows = stmt.query([])?;
+                while let Some(r) = rows.next()? {
+                    let row: Vec<_> = (0..columns).map(|i| r.get_ref(i).map(|v| format!("{v:?}"))).collect::<Result<_, _>>()?;
+                    out.push(format!("{table}: {}", row.join(", ")));
+                }
+            }
+            Ok(out)
+        })
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_takes_back_a_waiting_change_of_each_kind() {
+    let env = common::env().await;
+    let inline = DraftReviewComment { path: "src/a.rs".into(), side: DiffSide::Right, line: 3, start_line: None, body_md: "nit".into() };
+    let review = Action::SubmitReview { pr_id: 2, event: ReviewEvent::Comment, body_md: "so".into(), comments: vec![inline] };
+    let kinds = [
+        (Action::Comment { issue_id: 1, body_md: "hi".into() }, vec![1]),
+        (close(1), vec![1]),
+        (Action::SetLabels { issue_id: 1, label_ids: vec![101] }, vec![1]),
+        (Action::SetAssignees { issue_id: 1, user_ids: vec![11] }, vec![1]),
+        (review, vec![2]),
+        (Action::ReplyThread { thread_id: 50, body_md: "ok".into() }, vec![2]),
+        (Action::ResolveThread { thread_id: 50, resolved: true }, vec![2]),
+        (Action::Merge { pr_id: 2, method: fl_types::MergeMethod::Squash }, vec![2]),
+        (Action::NotificationRead { id: "9000".into() }, vec![]),
+        (done("9000"), vec![]),
+    ];
+    env.db.write(|c| fl_search::index_issue(c, 1)).unwrap();
+    let before = rows(&env);
+    for (action, items) in kinds {
+        let id = env.engine.enqueue(action.clone()).await.unwrap();
+        assert_ne!(rows(&env), before, "{action:?}");
+        let cancelled = env.engine.cancel(vec![id]).await.unwrap().expect("it waited");
+        assert_eq!(format!("{:?}", cancelled.actions), format!("{:?}", [&action]));
+        assert_eq!(cancelled.items, items, "{action:?}");
+        assert_eq!(rows(&env), before, "{action:?}");
+        assert_eq!(env.engine.process_actions().await.unwrap(), 0);
+    }
+    assert!(env.server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_does_not_touch_a_change_that_is_being_sent() {
+    let env = common::env().await;
+    let id = env.engine.enqueue(close(1)).await.unwrap();
+    env.db.write(|c| c.execute("UPDATE action_queue SET in_flight = 1", [])).unwrap();
+    let before = rows(&env);
+    assert!(env.engine.cancel(vec![id]).await.unwrap().is_none());
+    assert_eq!(rows(&env), before);
+    // Nor one GitHub refused (`Discard` is for that), nor one it has.
+    env.db.write(|c| c.execute("UPDATE action_queue SET in_flight = 0, state = 'failed'", [])).unwrap();
+    assert!(env.engine.cancel(vec![id]).await.unwrap().is_none());
+    env.engine.discard(id).await.unwrap();
+    assert!(env.engine.cancel(vec![id]).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_of_a_newer_change_goes_back_to_what_github_has() {
+    let env = common::env().await;
+    let labels = |label_ids| Action::SetLabels { issue_id: 1, label_ids };
+    env.engine.enqueue(labels(vec![100, 101])).await.unwrap();
+    let newer = env.engine.enqueue(labels(vec![101])).await.unwrap();
+    assert!(env.engine.cancel(vec![newer]).await.unwrap().is_some());
+    assert_eq!(env.q::<String>("SELECT json_group_array(label_id) FROM issue_labels"), "[100]");
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue"), 0);
+}
+
+/// Two waiting changes of one item: taking back the first leaves the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_leaves_the_other_changes_of_the_item() {
+    let env = common::env().await;
+    let comment = env.engine.enqueue(Action::Comment { issue_id: 1, body_md: "hi".into() }).await.unwrap();
+    env.engine.enqueue(close(1)).await.unwrap();
+    assert!(env.engine.cancel(vec![comment]).await.unwrap().is_some());
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM comments"), 0);
+    assert_eq!(env.q::<String>("SELECT state FROM issues WHERE id = 1"), "closed");
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue"), 1);
+}
+
+/// `n` more notifications, 9001 and up.
+fn more_notifications(env: &common::Env, n: i64) {
+    let insert = "INSERT INTO notifications (id, repo_id, subject_type, issue_id, title, reason, unread, updated_at)
+                  VALUES (?1, 1, 'Issue', 1, 'Another', 'mention', 1, 100)";
+    env.db.write(|c| (1..=n).try_for_each(|i| c.execute(insert, [(9000 + i).to_string()]).map(drop))).unwrap();
+}
+
+/// `(title of its first action, place, sent, total, state)` of each task.
+fn brief(tasks: &[Task]) -> Vec<(String, &str, u32, u32, String)> {
+    let name = |t: &Task| match &t.what {
+        TaskOf::Change { action, .. } => serde_json::to_value(action).unwrap()["kind"].as_str().unwrap().to_owned(),
+        TaskOf::Source(source) => format!("{source:?}"),
+    };
+    let state = |t: &Task| match &t.state {
+        TaskState::Over { .. } => "over".to_owned(),
+        TaskState::Refused(SyncError::Other(why)) => why.clone(),
+        other => format!("{other:?}").to_lowercase(),
+    };
+    tasks.iter().map(|t| (name(t), t.place.as_str(), t.sent, t.total, state(t))).collect()
+}
+
+fn ids(task: &Task) -> Vec<i64> {
+    let TaskOf::Change { ids, .. } = &task.what else { panic!("{task:?}") };
+    ids.clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_a_task_until_it_was_sent() {
+    let env = common::env().await;
+    Mock::given(method("POST"))
+        .and(path("/repos/o/r/issues/1/comments"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 555 })).set_delay(Duration::from_millis(400)))
+        .mount(&env.server)
+        .await;
+    env.engine.enqueue(Action::Comment { issue_id: 1, body_md: "hi".into() }).await.unwrap();
+    let task = |state: &str, sent| vec![("comment".to_owned(), "r #1", sent, 1, state.to_owned())];
+    assert_eq!(brief(&env.engine.tasks().await.unwrap()), task("waits", 0));
+
+    env.take_emitted();
+    let engine = env.engine.clone();
+    let worker = tokio::spawn(async move { engine.process_actions().await });
+    // The worker reports that it began, so the tray can show it.
+    while env.emits(Scope::SYNC) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(brief(&env.engine.tasks().await.unwrap()), task("runs", 0));
+    worker.await.unwrap().unwrap();
+    assert_eq!(brief(&env.engine.tasks().await.unwrap()), task("over", 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_made_in_one_go_are_one_task() {
+    let env = common::env().await;
+    more_notifications(&env, 3);
+    let answers = [("9000", 204), ("9001", 204), ("9002", 422), ("9003", 204)];
+    for (id, status) in answers {
+        Mock::given(method("DELETE"))
+            .and(path(format!("/notifications/threads/{id}")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "message": "no" })))
+            .mount(&env.server)
+            .await;
+    }
+    let batch = env.engine.enqueue_all(answers.map(|(id, _)| done(id)).to_vec()).await.unwrap();
+    let tasks = env.engine.tasks().await.unwrap();
+    assert_eq!(brief(&tasks), [("notification_done".into(), "An issue", 0, 4, "waits".into())]);
+    assert_eq!(ids(&tasks[0]), batch.ids);
+    let key = tasks[0].key.clone();
+
+    // Two are sent, then the connection goes.
+    env.db.write(|c| c.execute("UPDATE action_queue SET next_attempt_at = next_attempt_at + 900 WHERE id > ?1", [batch.ids[1]])).unwrap();
+    env.engine.process_actions().await.unwrap();
+    let tasks = env.engine.tasks().await.unwrap();
+    assert_eq!(brief(&tasks), [("notification_done".into(), "Another", 2, 4, "waits".into())]);
+    assert_eq!(tasks[0].key, key, "still the same task");
+    // Only what nothing was sent of can be taken back.
+    assert!(env.engine.cancel(batch.ids.clone()).await.unwrap().is_none());
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue"), 2);
+
+    env.db.write(|c| c.execute("UPDATE action_queue SET next_attempt_at = 0", [])).unwrap();
+    env.engine.process_actions().await.unwrap();
+    let tasks = env.engine.tasks().await.unwrap();
+    let why = env.q::<String>("SELECT last_error FROM action_queue");
+    assert_eq!(
+        brief(&tasks),
+        [("notification_done".into(), "Another", 0, 1, why), ("notification_done".into(), "An issue", 3, 3, "over".into())]
+    );
+    assert_eq!(ids(&tasks[0]), [batch.ids[2]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_takes_back_all_changes_made_in_one_go() {
+    let env = common::env().await;
+    more_notifications(&env, 2);
+    let before = rows(&env);
+    let batch = env.engine.enqueue_all(vec![done("9000"), done("9001"), done("9002")]).await.unwrap();
+    assert_eq!(env.engine.cancel(batch.ids).await.unwrap().unwrap().actions.len(), 3);
+    assert_eq!(rows(&env), before);
 }

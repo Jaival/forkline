@@ -38,6 +38,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Take back the actions `ids`, made in one go, unless one of them was sent
+    /// or is being sent. `None`: nothing changed.
+    pub async fn cancel(&self, ids: Vec<ActionId>) -> Result<Option<queue::Cancelled>> {
+        let done = write(&self.db, move |c| queue::cancel(c, &ids)).await?;
+        if let Some(done) = &done {
+            self.emit(done.scopes);
+        }
+        Ok(done)
+    }
+
     /// Queue many actions in one write (one `emit`). An action that fails
     /// validation is counted in the result; the others still go in.
     pub async fn enqueue_all(&self, actions: Vec<Action>) -> Result<queue::Batch> {
@@ -137,9 +147,17 @@ impl Engine {
     }
 
     async fn send(&self, token: &str, req: Request) -> Result<Value> {
-        match req {
-            Request::Rest { method, path, body } => Ok(self.gh.rest(token, method, &path, body.as_ref(), &[]).await?.body),
-            Request::Graphql { query, vars } => self.gh.graphql(token, query, vars).await,
+        // For the tray. Read before the request: once GitHub has the change,
+        // nothing may come between that and its end in the queue.
+        let task = self.sending().await;
+        self.emit(Scope::SYNC);
+        let answer = match req {
+            Request::Rest { method, path, body } => self.gh.rest(token, method, &path, body.as_ref(), &[]).await?.body,
+            Request::Graphql { query, vars } => self.gh.graphql(token, query, vars).await?,
+        };
+        if let Some(task) = task {
+            self.rt().sent(task);
         }
+        Ok(answer)
     }
 }

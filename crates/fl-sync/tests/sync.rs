@@ -1,9 +1,9 @@
 mod common;
 
 use fl_sync::sync::{FIRST_SYNC_PAGES, MAX_EXTRA_PAGES, SEARCH_MAX_HITS};
-use fl_db::sync_state::SourceKey;
+use fl_db::sync_state::{SourceKey, State, save_failure, save_state};
 use fl_sync::{Config, Engine, Polled};
-use fl_types::{Action, AuthPoll, Scope, SourceStatus, SyncError, SyncSource};
+use fl_types::{Action, AuthPoll, Scope, SourceStatus, SyncError, SyncSource, Task, TaskOf, TaskState};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1800,4 +1800,71 @@ async fn a_snooze_that_ends_is_reported_once() {
     assert_eq!(env.take_emitted(), [Scope::INBOX]);
     env.engine.sync_once().await;
     assert_eq!(env.take_emitted(), []);
+}
+
+/// The sources the user waits for: `(name, state)`.
+async fn source_tasks(env: &common::Env) -> Vec<(String, String)> {
+    let name = |s: &SyncSource| match s {
+        SyncSource::Repo { name, .. } => name.clone(),
+        other => format!("{other:?}"),
+    };
+    let tasks = env.engine.tasks().await.unwrap();
+    let task = |t: Task| match (&t.what, &t.state) {
+        (TaskOf::Source(s), TaskState::Over { .. }) => (name(s), "over".to_owned()),
+        (TaskOf::Source(s), state) => (name(s), format!("{state:?}")),
+        (what, _) => panic!("{what:?}"),
+    };
+    tasks.into_iter().map(task).collect()
+}
+
+fn named(tasks: &[(&str, &str)]) -> Vec<(String, String)> {
+    tasks.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
+}
+
+/// The routine sync is no task. The first one of a repo, "Sync now" and a
+/// failure are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_is_a_task_while_the_user_waits_for_it() {
+    let env = common::env().await;
+    env.db.write(|c| c.execute("UPDATE repos SET pinned = 1 WHERE id = 1", [])).unwrap();
+    mount_empty_graphql(&env).await;
+    mount_empty_repo(&env, "r").await;
+    for list in ["/user/repos", "/user/starred", "/notifications"] {
+        Mock::given(method("GET")).and(path(list)).respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).mount(&env.server).await;
+    }
+    assert_eq!(source_tasks(&env).await, named(&[("o/r", "Waits")]));
+    env.engine.sync_once().await;
+    env.assert_all_synced().await;
+    assert_eq!(source_tasks(&env).await, named(&[("o/r", "over")]));
+
+    // Due again, as every five minutes.
+    env.make_due(&[SourceKey::Repo(1), SourceKey::Searches]);
+    assert_eq!(source_tasks(&env).await, named(&[("o/r", "over")]));
+
+    env.take_emitted();
+    env.engine.sync_now().await.unwrap();
+    assert_eq!(env.take_emitted(), [Scope::SYNC], "the tray shows it at once");
+    let waits = [("Searches", "Waits"), ("RepoList", "Waits"), ("Explore", "Waits"), ("o/r", "Waits")];
+    assert_eq!(source_tasks(&env).await, named(&waits));
+    env.engine.sync_once().await;
+    // As they ended.
+    let over = [("RepoList", "over"), ("Searches", "over"), ("o/r", "over"), ("Explore", "over")];
+    assert_eq!(source_tasks(&env).await, named(&over));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_failed_is_a_task_until_it_syncs() {
+    let env = common::env().await;
+    env.db
+        .write(|c| {
+            save_state(c, SourceKey::Repo(1), &State::synced(1))?;
+            save_failure(c, SourceKey::Repo(1), 2, &SyncError::NoAccess)?;
+            // Explore is optional.
+            save_failure(c, SourceKey::Explore, 2, &SyncError::NoAccess)?;
+            c.execute("UPDATE repos SET pinned = 1 WHERE id = 1", [])
+        })
+        .unwrap();
+    assert_eq!(source_tasks(&env).await, named(&[("o/r", "Refused(NoAccess)")]));
+    env.db.write(|c| save_state(c, SourceKey::Repo(1), &State::synced(3))).unwrap();
+    assert_eq!(source_tasks(&env).await, []);
 }

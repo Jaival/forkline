@@ -11,7 +11,7 @@
 //!   final failure. Once the action succeeds the row stays (comments get
 //!   their GitHub id) until deep sync replaces it.
 
-use fl_types::{Action, ActionId, FailedAction, IssueState, MergeMethod, ReviewEvent, Scope};
+use fl_types::{Action, ActionId, FailedAction, IssueId, IssueState, MergeMethod, ReviewEvent, Scope};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -178,6 +178,57 @@ pub fn discard(conn: &Connection, id: ActionId) -> Result<()> {
 /// Drop every failed action. Returns how many.
 pub fn discard_all(conn: &Connection) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM action_queue WHERE state = 'failed'", [])
+}
+
+/// What `cancel` took back.
+#[derive(Debug, Default)]
+pub struct Cancelled {
+    /// The dropped actions: the text in them is the user's.
+    pub actions: Vec<Action>,
+    /// The issues and pull requests they changed.
+    pub items: Vec<IssueId>,
+    pub scopes: Scope,
+}
+
+/// Take back the actions `ids`, made in one go: roll them back and drop them.
+/// `None`, and nothing changed, unless all of them still wait: one that is
+/// gone may have reached GitHub.
+pub fn cancel(conn: &mut Connection, ids: &[ActionId]) -> Result<Option<Cancelled>> {
+    let tx = conn.transaction()?;
+    let mut out = Cancelled::default();
+    for &id in ids {
+        let waits = tx
+            .prepare_cached("SELECT 1 FROM action_queue WHERE id = ?1 AND state = 'pending' AND in_flight = 0")?
+            .exists([id])?;
+        if !waits {
+            return Ok(None);
+        }
+        let action = load(&tx, id, "pending")?;
+        rollback(&tx, id)?;
+        tx.execute("DELETE FROM action_queue WHERE id = ?1", [id])?;
+        let item = match &action {
+            Action::Comment { issue_id, .. } => {
+                // Sync may have indexed the local comment.
+                fl_search::index_issue(&tx, *issue_id)?;
+                Some(*issue_id)
+            }
+            Action::SetState { issue_id, .. } | Action::SetLabels { issue_id, .. } | Action::SetAssignees { issue_id, .. } => {
+                Some(*issue_id)
+            }
+            Action::SubmitReview { pr_id, .. } | Action::Merge { pr_id, .. } => Some(*pr_id),
+            Action::ReplyThread { thread_id, .. } | Action::ResolveThread { thread_id, .. } => {
+                tx.query_row("SELECT pr_id FROM review_threads WHERE id = ?1", [thread_id], |r| r.get(0)).optional()?
+            }
+            Action::NotificationRead { .. } | Action::NotificationDone { .. } => None,
+        };
+        if let Some(item) = item.filter(|item| !out.items.contains(item)) {
+            out.items.push(item);
+        }
+        out.scopes = out.scopes | scopes(&action);
+        out.actions.push(action);
+    }
+    tx.commit()?;
+    Ok(Some(out))
 }
 
 pub fn failed(conn: &Connection) -> rusqlite::Result<Vec<FailedAction>> {

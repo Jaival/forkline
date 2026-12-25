@@ -33,17 +33,19 @@ impl Engine {
     /// Ask every source again, however fresh it is. Not the inbox: it is asked
     /// every minute, and GitHub says how often it may be (`X-Poll-Interval`).
     pub async fn sync_now(&self) -> Result<()> {
-        write(&self.db, |c| {
+        let asked = write(&self.db, |c| {
             let tx = c.transaction()?;
-            for key in [SourceKey::Repos, SourceKey::Searches, SourceKey::Explore] {
-                make_due(&tx, key)?;
+            let repos = synced_repos(&tx)?.into_iter().map(SourceKey::Repo);
+            let asked: Vec<_> = [SourceKey::Repos, SourceKey::Searches, SourceKey::Explore].into_iter().chain(repos).collect();
+            for key in &asked {
+                make_due(&tx, *key)?;
             }
-            for id in synced_repos(&tx)? {
-                make_due(&tx, SourceKey::Repo(id))?;
-            }
-            Ok(tx.commit()?)
+            tx.commit()?;
+            Ok(asked)
         })
         .await?;
+        self.rt().asked = asked;
+        self.emit(Scope::SYNC);
         self.wake();
         Ok(())
     }
@@ -227,19 +229,39 @@ impl Engine {
         if self.rt().token.as_deref() != Some(token) || self.may_ask(needs).is_err() {
             return Ok(None);
         }
-        self.rt().running.push(key);
+        let first = matches!(key, SourceKey::Repo(_))
+            && read(&self.db, move |c| Ok(state(c, key)?)).await?.last_synced_at.is_none();
+        let asked = {
+            let mut rt = self.rt();
+            rt.running.push(key);
+            first || rt.asked.contains(&key)
+        };
+        if asked {
+            self.emit(Scope::SYNC);
+        }
         let result = run.await;
         self.rt().running.retain(|k| *k != key);
         let failed = match result {
             Ok(()) => None,
-            Err(Error::RateLimited { .. }) => return Ok(None),
-            Err(e) if e.stops_the_pass() => return Err(e),
+            Err(e) if e.stops_the_pass() || matches!(e, Error::RateLimited { .. }) => {
+                if asked {
+                    self.emit(Scope::SYNC);
+                }
+                return if e.stops_the_pass() { Err(e) } else { Ok(None) };
+            }
             Err(e) => {
                 let error = SyncError::from(&e);
                 write(&self.db, move |c| Ok(save_failure(c, key, now(), &error)?)).await?;
                 Some(e)
             }
         };
+        {
+            let mut rt = self.rt();
+            rt.asked.retain(|k| *k != key);
+            if asked && failed.is_none() {
+                rt.synced(key);
+            }
+        }
         self.emit(Scope::SYNC);
         Ok(failed)
     }
