@@ -377,6 +377,39 @@ cancel: a waiting change of each kind is rolled back and never sent; one that
 is being sent is not touched; two changes of one field; the text comes back
 with the item on show, with another one on show, and not over newer text.
 
+As built:
+
+- The engine watches its own requests, in the one place that sends them, so
+  `run_actions` did not change. "In one go" means the same kind of change in
+  the same second; that needs no new column.
+- What the app holds back itself (the 6 seconds of "Done all" and Approve) is
+  in `Undos`, one for each account. The panel's Undo does the same as the one
+  beside the list and the button. The removal of an account is a task of
+  `Accounts`; if it fails, that is still a notice.
+- A click on the name or the avatar opens the account menu, as before. The
+  line under the name, the tray, `Ctrl+J` and "Activity" in the menu open the
+  panel.
+- The ring round the avatar is only in the rail, where there is no line. It
+  also turns while changes are sent, because the rail has no branches.
+- A source that failed is amber in the tray too, not red. Red is for the
+  user's own changes and for signing in.
+- One more state: "bob needs you" (amber), when another account of the user
+  has a problem. The panel says what it is.
+- The first sync of a repository has no count, unlike in the mockup, because
+  the engine does not know the total. "Retry all" and "Discard all" are gone,
+  as in the mockup.
+- `queue::cancel` goes back as the plan says. After it, "Done" is also no
+  longer marked as done here, and a cancelled merge of several pull requests
+  gives no "Merged".
+- The text of a cancelled comment returns without taking the focus. A reply in
+  a review thread waits until the diff is on show and no other reply box is
+  open. A second cancelled text for the same field is dropped.
+- At the checks, the ring takes the place of their dot. A pull request without
+  checks shows none. The page of a repository says why it did not sync only
+  while the repository is pinned.
+- The Explore note of the old account block (`SyncStatus.note`) is gone: the
+  panel says at the source why it failed.
+
 ### 8. Close
 
 `DESIGN.md` (states and words), a bench run, `docs/HANDOFF.md`, new thread for
