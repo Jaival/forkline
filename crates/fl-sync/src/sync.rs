@@ -50,8 +50,9 @@ pub const MAX_PAGES: usize = 30;
 
 /// GET every page of a REST list and `save` it, unless GitHub answers 304 for
 /// the stored ETag. The new ETag goes into the same transaction: once it is
-/// stored, GitHub does not send the list again until it changes. Returns
-/// whether `save` ran.
+/// stored, GitHub does not send the list again until it changes. `save` can
+/// answer `false` to leave the list for the next run; then the old ETag stays.
+/// Returns whether `save` took the list.
 async fn list_cached(
     gh: &Github,
     token: &str,
@@ -59,7 +60,7 @@ async fn list_cached(
     key: SourceKey,
     path: &str,
     now: i64,
-    save: impl FnOnce(&Transaction<'_>, &[Value]) -> Result<()> + Send + 'static,
+    save: impl FnOnce(&Transaction<'_>, &[Value]) -> Result<bool> + Send + 'static,
 ) -> Result<bool> {
     let old = read(db, move |c| Ok(state(c, key)?)).await?;
     let headers: Vec<(&str, &str)> = old.etag.as_deref().map(|e| ("If-None-Match", e)).into_iter().collect();
@@ -69,14 +70,13 @@ async fn list_cached(
     let items = gh.rest_all(token, resp, MAX_PAGES).await?;
     write(db, move |c| {
         let tx = c.transaction()?;
-        if changed {
-            save(&tx, &items)?;
-        }
+        let taken = changed && save(&tx, &items)?;
+        let etag = if changed && !taken { old.etag } else { etag };
         save_state(&tx, key, &State { etag, ..State::synced(now) })?;
-        Ok(tx.commit()?)
+        tx.commit()?;
+        Ok(taken)
     })
-    .await?;
-    Ok(changed)
+    .await
 }
 
 // ---- shared upserts ---------------------------------------------------------

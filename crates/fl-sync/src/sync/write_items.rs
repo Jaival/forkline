@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use super::{ids_json, nodes, user};
-use crate::queue::is_pending;
+use crate::queue::{is_pending, local_id};
 use crate::{Result, now, parse_ts};
 
 fn set_links(tx: &Transaction<'_>, table: &str, col: &str, issue: i64, ids: &[i64]) -> rusqlite::Result<()> {
@@ -122,12 +122,21 @@ pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &V
         .execute([id, repo_id, number])?;
 
     if !is_pending(tx, "issues", id, "labels")? {
-        let mut find = tx.prepare_cached("SELECT id FROM labels WHERE repo_id = ?1 AND name = ?2")?;
+        let mut find = tx.prepare_cached("SELECT id FROM labels WHERE repo_id = ?1 AND name = ?2 ORDER BY id DESC")?;
         let mut ids = Vec::new();
         for l in nodes(&n["labels"]) {
-            if let Some(lid) = find.query_row(params![repo_id, l["name"].as_str()], |r| r.get(0)).optional()? {
-                ids.push(lid);
-            }
+            let Some(name) = l["name"].as_str() else { continue };
+            ids.push(match find.query_row(params![repo_id, name], |r| r.get(0)).optional()? {
+                Some(lid) => lid,
+                // GraphQL does not tell the label's id. The label list of the
+                // repo does, if it is synced (`write_labels`).
+                None => {
+                    let lid = local_id(tx, "labels")?;
+                    tx.prepare_cached("INSERT INTO labels (id, repo_id, name, color) VALUES (?1, ?2, ?3, ?4)")?
+                        .execute(params![lid, repo_id, name, l["color"].as_str().unwrap_or("888888")])?;
+                    lid
+                }
+            });
         }
         set_links(tx, "issue_labels", "label_id", id, &ids)?;
     }

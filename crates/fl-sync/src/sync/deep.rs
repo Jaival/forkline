@@ -43,7 +43,11 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
     }
     let path = format!("/repos/{owner}/{name}/contributors?per_page=100");
     let key = SourceKey::RepoList(repo_id, RepoList::Contributors);
-    if list_cached(gh, token, db, key, &path, now, move |tx, items| Ok(write_contributors(tx, repo_id, items)?)).await? {
+    let save = move |tx: &Transaction<'_>, items: &[Value]| {
+        write_contributors(tx, repo_id, items)?;
+        Ok(true)
+    };
+    if list_cached(gh, token, db, key, &path, now, save).await? {
         emit(Scope::REPOS);
     }
     let ov = gh.graphql(token, OVERVIEW_QUERY, json!({ "owner": owner, "name": name })).await?;
@@ -127,22 +131,41 @@ async fn deep_mine(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, full_na
     Ok(())
 }
 
-fn write_labels(tx: &Transaction<'_>, repo_id: i64, labels: &[Value]) -> rusqlite::Result<()> {
+/// Replace the repo's labels. An item can bring a label before this list does
+/// (`write_issue` gives it a local id); the real label takes its place here.
+/// A queued change of labels knows them by id, so the list waits for it:
+/// returns whether it was written.
+fn write_labels(tx: &Transaction<'_>, repo_id: i64, labels: &[Value]) -> rusqlite::Result<bool> {
+    let waits: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM labels WHERE repo_id = ?1 AND id < 0)
+            AND EXISTS (SELECT 1 FROM action_queue q JOIN issues i ON i.id = q.target_id
+                        WHERE q.kind = 'set_labels' AND i.repo_id = ?1)",
+        [repo_id],
+        |r| r.get(0),
+    )?;
+    if waits {
+        return Ok(false);
+    }
     let mut ids = Vec::with_capacity(labels.len());
     let mut stmt = tx.prepare_cached(
         "INSERT INTO labels (id, repo_id, name, color, description) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color, description = excluded.description",
     )?;
+    let mut take_over = tx.prepare_cached(
+        "UPDATE OR IGNORE issue_labels SET label_id = ?1
+         WHERE label_id IN (SELECT id FROM labels WHERE repo_id = ?2 AND name = ?3 AND id < 0)",
+    )?;
     for l in labels {
         let (Some(id), Some(name)) = (l["id"].as_i64(), l["name"].as_str()) else { continue };
         stmt.execute(params![id, repo_id, name, l["color"].as_str().unwrap_or("888888"), l["description"].as_str()])?;
+        take_over.execute(params![id, repo_id, name])?;
         ids.push(id);
     }
     tx.execute(
         "DELETE FROM labels WHERE repo_id = ?1 AND id NOT IN (SELECT value FROM json_each(?2))",
         params![repo_id, ids_json(&ids)],
     )?;
-    Ok(())
+    Ok(true)
 }
 
 /// Replace the repo's contributors. GitHub answers 204 (no items) for an

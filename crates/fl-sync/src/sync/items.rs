@@ -91,7 +91,7 @@ macro_rules! common {
     ($k:ident) => {
         concat!(
             "id databaseId number title body bodyHTML state createdAt updatedAt closedAt author{...A} milestone{title}
-             labels(first:50){nodes{name}} assignees(first:20){nodes{databaseId login avatarUrl name}}
+             labels(first:50){nodes{name color}} assignees(first:20){nodes{databaseId login avatarUrl name}}
              comments(last:100){totalCount ",
             back!(),
             " nodes{",
