@@ -102,9 +102,15 @@ impl ReadingPane {
         let engine = store.sync().clone();
         let answer = store.run(cx, async move { engine.refresh(vec![id]).await });
         cx.spawn(async move |this, cx| {
-            let _ = answer.await;
-            // Without an answer no change comes, and the checks may still run.
-            let _ = this.update(cx, |this, cx| this.plan_ask(cx));
+            let answered = matches!(answer.await, Ok(Ok(())));
+            // No change comes without an answer, nor with one that has no
+            // news, and the checks may still run.
+            let _ = this.update(cx, |this, cx| {
+                if answered && this.target.is_some_and(|(shown, _)| shown == id) {
+                    this.shown.fetched_at = Some(fl_sync::now());
+                }
+                this.plan_ask(cx);
+            });
         })
         .detach();
     }

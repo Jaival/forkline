@@ -1658,3 +1658,146 @@ async fn repositories_sync_new_ones_first_then_the_one_on_screen_then_the_oldest
     let order: Vec<&str> = requests.iter().filter_map(|r| r.url.path().strip_suffix("/labels")).collect();
     assert_eq!(order, ["/repos/o/new", "/repos/o/shown", "/repos/o/other", "/repos/o/r"]);
 }
+
+// ---- quiet when idle (sync plan, step 6) -----------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_pass_reports_nothing() {
+    let env = common::env().await;
+    env.db
+        .write(|c| {
+            c.execute_batch(
+                "INSERT INTO sync_state (key, last_synced_at) VALUES
+                   ('repos', 4102444800), ('explore', 4102444800), ('notifications', 4102444800), ('search', 4102444800);",
+            )
+        })
+        .unwrap();
+    env.engine.sync_once().await;
+    env.engine.sync_once().await;
+    assert_eq!(env.take_emitted(), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_without_news_reports_only_that_it_synced() {
+    let env = deep_env(ResponseTemplate::new(204)).await;
+    env.make_due(&[SourceKey::Inbox]);
+    env.db.write(|c| c.execute_batch("INSERT INTO sync_state (key, last_synced_at) VALUES ('explore', 4102444800)")).unwrap();
+    mount_list_once(&env, "/repos/o/r/labels", "\"l1\"", json!([{ "id": 101, "name": "docs", "color": "0f0" }])).await;
+    mount_list_once(&env, "/repos/o/r/contributors", "\"c1\"", json!([{ "id": 11, "login": "alice", "contributions": 40 }])).await;
+    let commit = json!({ "oid": "c1", "messageHeadline": "One", "authoredDate": "2024-01-01T00:00:00Z", "statusCheckRollup": { "state": "SUCCESS" } });
+    Mock::given(method("POST"))
+        .and(body_string_contains("languages(first"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "repository": {
+            "languages": { "edges": [{ "size": 9, "node": { "name": "Rust" } }] },
+            "releases": { "nodes": [{ "databaseId": 5, "tagName": "v1", "name": "One", "publishedAt": "2024-01-01T00:00:00Z" }] },
+            "defaultBranchRef": { "target": { "history": { "nodes": [commit] } } }
+        }}})))
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    // `since` counts the newest issue in, so GitHub sends it every time.
+    let mut node = issue_node(3, 3, "2024-02-01T00:00:00Z");
+    node["timelineItems"] = json!({ "nodes": [{ "__typename": "ClosedEvent", "createdAt": "2024-01-01T00:00:00Z", "actor": actor(11, "alice") }] });
+    mount_issues(&env, node.clone()).await;
+    node["__typename"] = json!("Issue");
+    node["repository"] = json!({ "databaseId": 1 });
+    mount_nodes(&env, ResponseTemplate::new(200).set_body_json(json!({ "data": { "nodes": [node] } }))).await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("search(query"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(search_page(&[("I_3", 3, "2024-02-01T00:00:00Z")])))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET")).and(path("/notifications")).respond_with(ResponseTemplate::new(304)).mount(&env.server).await;
+
+    env.engine.sync_once().await;
+    env.assert_all_synced().await;
+    assert!(env.emits(Scope::REPOS) > 0 && env.emits(Scope::ISSUES) > 0);
+    env.take_emitted();
+    env.make_due(&[SourceKey::Repo(1), SourceKey::Searches, SourceKey::Inbox]);
+    env.engine.sync_once().await;
+    env.assert_all_synced().await;
+    assert_eq!(env.take_emitted(), [Scope::SYNC; 3]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_reports_only_news() {
+    let env = common::env().await;
+    for check in ["PENDING", "SUCCESS"] {
+        Mock::given(method("POST"))
+            .and(body_string_contains("nodes(ids:$ids)"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(pr_answer(check)))
+            .up_to_n_times(2)
+            .mount(&env.server)
+            .await;
+    }
+    for news in [true, false, true, false] {
+        env.engine.refresh(vec![2]).await.unwrap();
+        assert_eq!(env.take_emitted().iter().any(|s| s.intersects(Scope::PR)), news);
+    }
+}
+
+/// A search that ends with an error half way has written the items before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn items_before_an_error_are_reported() {
+    let env = inbox_and_searches().await;
+    env.db.write(|c| c.execute_batch("UPDATE sync_state SET last_synced_at = 4102444800 WHERE key = 'notifications'")).unwrap();
+    let ids: Vec<String> = (300..311).map(|id| format!("I_{id}")).collect();
+    let hits: Vec<(&str, i64, &str)> = ids.iter().zip(300..).map(|(node, id)| (node.as_str(), id, "2024-02-01T00:00:00Z")).collect();
+    Mock::given(method("POST")).and(body_string_contains("search(query")).respond_with(ResponseTemplate::new(200).set_body_json(search_page(&hits))).mount(&env.server).await;
+    let mut node = issue_node(300, 300, "2024-02-01T00:00:00Z");
+    node["repository"] = json!({ "databaseId": 1 });
+    Mock::given(method("POST"))
+        .and(body_string_contains("nodes(ids:$ids)"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "nodes": [node] } })))
+        .up_to_n_times(1)
+        .mount(&env.server)
+        .await;
+    mount_nodes(&env, ResponseTemplate::new(502)).await;
+    env.engine.sync_once().await;
+    assert!(source(&env, SyncSource::Searches).await.error.is_some());
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM issues WHERE id = 300"), 1);
+    assert!(env.emits(Scope::ISSUES) > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_is_reported_when_it_starts_and_when_it_ends() {
+    let env = inbox_and_searches().await;
+    env.db.write(|c| c.execute_batch("UPDATE sync_state SET last_synced_at = 4102444800 WHERE key = 'search'")).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "2"))
+        .up_to_n_times(1)
+        .mount(&env.server)
+        .await;
+    env.engine.sync_once().await;
+    assert_eq!(env.take_emitted(), [Scope::SYNC]);
+    // The inbox is due all the time, and waits.
+    env.engine.sync_once().await;
+    assert_eq!(env.take_emitted(), []);
+    env.db.write(|c| c.execute_batch("UPDATE sync_state SET last_synced_at = 4102444800 WHERE key = 'notifications'")).unwrap();
+    until("the limit ends", async || {
+        env.engine.sync_once().await;
+        env.engine.status().await.unwrap().problem.is_none()
+    })
+    .await;
+    env.engine.sync_once().await;
+    assert_eq!(env.take_emitted(), [Scope::SYNC]);
+}
+
+/// Nobody writes a row when its time comes, so the pass has to look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snooze_that_ends_is_reported_once() {
+    let env = quiet_inbox().await;
+    env.db
+        .write(|c| {
+            c.execute_batch(
+                "INSERT INTO sync_state (key, last_synced_at) VALUES ('notifications', 4102444800);
+                 UPDATE notifications SET snoozed_until = 5;",
+            )
+        })
+        .unwrap();
+    env.engine.sync_once().await;
+    assert_eq!(env.take_emitted(), [Scope::INBOX]);
+    env.engine.sync_once().await;
+    assert_eq!(env.take_emitted(), []);
+}
