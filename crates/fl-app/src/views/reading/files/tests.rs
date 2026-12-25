@@ -745,6 +745,34 @@ fn quit_with_drafts_asks_first(cx: &mut TestAppContext) {
     assert!(cx.update(|cx| cx.windows().is_empty()));
 }
 
+/// With the icon in the system tray, closing the window keeps the drafts.
+/// "Quit" in the tray asks.
+#[gpui_kit::test]
+fn a_window_in_the_tray_closes_without_a_question(cx: &mut TestAppContext) {
+    use crate::workspace::{InTray, may_quit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    add_draft(cx, handle, &tab, "unsent");
+    cx.update(|cx| cx.set_global(InTray));
+    let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+
+    assert!(!window.simulate_close());
+    assert!(!window.has_pending_prompt());
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+
+    // A second "Quit" does not ask a second time.
+    for _ in 0..2 {
+        assert!(!cx.update_window(handle, |_, window, cx| may_quit(window, cx)).unwrap());
+        cx.run_until_parked();
+    }
+    window.simulate_prompt_answer("Quit");
+    assert!(!window.has_pending_prompt());
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+}
+
 #[gpui_kit::test]
 fn quit_with_a_written_comment_asks_first(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

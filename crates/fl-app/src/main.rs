@@ -40,6 +40,7 @@ mod workspace;
 use std::path::PathBuf;
 
 use fl_db::queries::layout;
+use fl_win::TrayEvent;
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
 use crate::workspace::Workspace;
@@ -228,15 +229,37 @@ fn main() {
         .expect("cannot open the main window");
         bench::mark("window_open", cx);
         if let Some(listener) = listener {
-            // A later launch on this data directory: bring this window up
-            // (GPUI's activate also restores a minimized window).
-            let (tx, rx) = async_channel::unbounded::<()>();
+            let (tx, rx) = async_channel::unbounded();
+            // A later launch on this data directory brings this window up.
+            let later = tx.clone();
             listener.listen(move || {
-                let _ = tx.send_blocking(());
+                let _ = later.send_blocking(TrayEvent::Show);
             });
+            match fl_win::tray("Forkline", move |event| {
+                let _ = tx.send_blocking(event);
+            }) {
+                Ok(tray) => {
+                    cx.set_global(workspace::InTray);
+                    // Windows keeps the icon of a process that ends with it.
+                    let mut tray = Some(tray);
+                    cx.on_app_quit(move |_| {
+                        drop(tray.take());
+                        async {}
+                    })
+                    .detach();
+                }
+                Err(e) => eprintln!("forkline: no icon in the system tray: {e}"),
+            }
             cx.spawn(async move |cx| {
-                while rx.recv().await.is_ok() {
-                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                while let Ok(event) = rx.recv().await {
+                    let _ = handle.update(cx, |_, window, cx| match event {
+                        TrayEvent::Show => workspace::show(window),
+                        TrayEvent::Quit => {
+                            if workspace::may_quit(window, cx) {
+                                window.remove_window();
+                            }
+                        }
+                    });
                 }
             })
             .detach();
