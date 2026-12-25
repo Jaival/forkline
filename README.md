@@ -4,6 +4,9 @@ Forkline is a local-first GitHub client for Windows 11. It syncs GitHub data
 into SQLite and reads from that local cache. The UI is GPUI (Zed's UI
 framework) with gpui-component, in the same Rust process as the backend.
 
+Closing the window hides it: Forkline stays in the system tray and goes on
+syncing. Click its icon there to show the window; right-click it to quit.
+
 ## Development
 
 Requirements: Rust and Git for Windows on PATH (used for diffs).

@@ -52,6 +52,11 @@ pub fn single_instance(key: &str) -> Instance {
         created.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS
     };
     if !exists {
+        // Setup waits while this one exists (`AppMutex` in
+        // installer/forkline.iss).
+        #[cfg(not(debug_assertions))]
+        // SAFETY: as above; this handle is never closed either.
+        let _ = unsafe { CreateMutexW(None, false, PCWSTR(wide("ForklineRunning").as_ptr())) };
         return Instance::First(Listener { pipe });
     }
     // Let the first process take the foreground when it shows its window.
