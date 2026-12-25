@@ -111,7 +111,7 @@ impl Engine {
                 _ if rt.asked.contains(&key) || first => {
                     if rt.running.contains(&key) { TaskState::Runs } else { TaskState::Waits }
                 }
-                // Explore is optional: its failure is the status's `note`.
+                // Explore is optional: only its source says that it failed.
                 Some(why) if key != SourceKey::Explore => TaskState::Refused(why.clone()),
                 _ => continue,
             };

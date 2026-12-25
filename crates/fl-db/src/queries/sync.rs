@@ -24,7 +24,6 @@ pub fn status(conn: &Connection) -> rusqlite::Result<SyncStatus> {
         problem: None,
         repos_synced,
         repos_pinned,
-        note: None,
         sources: sources(conn)?,
     })
 }

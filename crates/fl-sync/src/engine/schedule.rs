@@ -183,11 +183,7 @@ impl Engine {
         // low.
         if self.is_due(SourceKey::Explore, REPOS_EVERY).await? {
             let run = sync::explore(&self.gh, token, &self.db, now(), &emit);
-            let failed = self.run_source(token, SourceKey::Explore, &[Api::Rest], run).await?;
-            // Explore is optional (an org may block OAuth Apps): a muted
-            // note, once per launch, not an alert.
-            let mut rt = self.rt();
-            rt.note = failed.map(|e| format!("Explore: {e}")).filter(|note| rt.noted.insert(note.clone()));
+            self.run_source(token, SourceKey::Explore, &[Api::Rest], run).await?;
         }
         Ok(())
     }
@@ -217,17 +213,17 @@ impl Engine {
     /// Run one source and keep how it went, unless one of the APIs it needs
     /// rests, or the user signed out or in again (that sign-in wakes a new
     /// pass). An error that would stop the other sources too is not the
-    /// source's: it comes back as `Err`, and the source stays due. It stays
-    /// due after a rate limit too. Any other error is `Ok(Some(error))`.
+    /// source's: it comes back, and the source stays due. It stays due after a
+    /// rate limit too.
     async fn run_source(
         &self,
         token: &str,
         key: SourceKey,
         needs: &[Api],
         run: impl Future<Output = Result<()>>,
-    ) -> Result<Option<Error>> {
+    ) -> Result<()> {
         if self.rt().token.as_deref() != Some(token) || self.may_ask(needs).is_err() {
-            return Ok(None);
+            return Ok(());
         }
         let first = matches!(key, SourceKey::Repo(_))
             && read(&self.db, move |c| Ok(state(c, key)?)).await?.last_synced_at.is_none();
@@ -241,29 +237,29 @@ impl Engine {
         }
         let result = run.await;
         self.rt().running.retain(|k| *k != key);
-        let failed = match result {
-            Ok(()) => None,
+        let synced = match result {
+            Ok(()) => true,
             Err(e) if e.stops_the_pass() || matches!(e, Error::RateLimited { .. }) => {
                 if asked {
                     self.emit(Scope::SYNC);
                 }
-                return if e.stops_the_pass() { Err(e) } else { Ok(None) };
+                return if e.stops_the_pass() { Err(e) } else { Ok(()) };
             }
             Err(e) => {
                 let error = SyncError::from(&e);
                 write(&self.db, move |c| Ok(save_failure(c, key, now(), &error)?)).await?;
-                Some(e)
+                false
             }
         };
         {
             let mut rt = self.rt();
             rt.asked.retain(|k| *k != key);
-            if asked && failed.is_none() {
+            if asked && synced {
                 rt.synced(key);
             }
         }
         self.emit(Scope::SYNC);
-        Ok(failed)
+        Ok(())
     }
 }
 

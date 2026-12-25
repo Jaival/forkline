@@ -901,7 +901,7 @@ async fn explore_sends_the_star_etag_and_a_listed_repo_clears_explore_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_explore_error_is_a_muted_note_shown_once_per_launch() {
+async fn an_explore_error_stays_at_its_source() {
     let env = common::env().await;
     only_repos(&env).await;
     mount_repo_lists(&env).await;
@@ -911,39 +911,30 @@ async fn an_explore_error_is_a_muted_note_shown_once_per_launch() {
         .with_priority(1)
         .mount(&env.server)
         .await;
-    // Passes 1-2: the org blocks OAuth Apps. Pass 3: another error. Then 200.
-    let forbidden = |message: &str| ResponseTemplate::new(403).set_body_json(json!({ "message": message }));
+    // Pass 1: the org blocks OAuth Apps. Then 200.
     let blocked = "Although you appear to have the correct authorization credentials, the `buttercup` organization has enabled OAuth App access restrictions";
-    for (response, times) in [(forbidden(blocked), 2), (forbidden("Resource not accessible"), 1)] {
-        Mock::given(method("GET"))
-            .and(path("/users/alice/starred"))
-            .respond_with(response)
-            .up_to_n_times(times)
-            .mount(&env.server)
-            .await;
-    }
+    Mock::given(method("GET"))
+        .and(path("/users/alice/starred"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "message": blocked })))
+        .up_to_n_times(1)
+        .mount(&env.server)
+        .await;
     Mock::given(method("GET"))
         .and(path("/users/alice/starred"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
         .mount(&env.server)
         .await;
 
-    let mut notes = Vec::new();
-    for _ in 0..4 {
+    for failed in [true, false] {
         env.make_due(&[SourceKey::Explore]);
         env.engine.sync_once().await;
         let s = env.engine.status().await.unwrap();
-        // Explore is optional: it never stops sync.
+        // Explore is optional: it never stops sync, and it is no task.
         assert_eq!((s.error, s.problem), (None, None));
-        notes.push(s.note);
+        assert!(env.engine.tasks().await.unwrap().iter().all(|t| !matches!(t.state, TaskState::Refused(_))));
+        let explore = s.sources.into_iter().find(|s| s.source == SyncSource::Explore).unwrap();
+        assert_eq!(explore.error.is_some(), failed, "{:?}", explore.error);
     }
-    let [first, second, third, fourth] = notes.try_into().unwrap();
-    let first = first.expect("the first Explore error shows");
-    assert!(first.starts_with("Explore: ") && first.contains("buttercup"), "{first}");
-    assert_eq!(second, None, "the same error shows once per launch");
-    let third = third.expect("a new error text shows");
-    assert!(third.contains("Resource not accessible"), "{third}");
-    assert_eq!(fourth, None, "a good Explore pass clears the note");
 }
 
 /// RFC 3339 for a unix time (UTC), as GitHub sends it.

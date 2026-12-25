@@ -63,9 +63,6 @@ pub struct SyncStatus {
     /// account block shows the progress.
     pub repos_synced: u32,
     pub repos_pinned: u32,
-    /// A minor problem, shown once and muted (e.g. Explore has no access to
-    /// one org).
-    pub note: Option<String>,
     /// At most 100.
     pub sources: Vec<SourceStatus>,
 }

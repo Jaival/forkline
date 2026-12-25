@@ -77,12 +77,8 @@ struct Runtime {
     over: Vec<tasks::Over>,
     /// The repo on screen; see [`Engine::show_repo`].
     on_screen: Option<i64>,
-    /// Shown muted in the account block until the next Explore pass.
-    note: Option<String>,
-    /// Notes already shown this launch: each shows once.
-    noted: std::collections::HashSet<String>,
-    /// The problem and the note as last reported; see [`Engine::tell`].
-    told: (Option<SyncError>, Option<String>),
+    /// The problem as last reported; see [`Engine::tell`].
+    told: Option<SyncError>,
     /// The token GitHub said belongs to the database's user.
     token: Option<String>,
     blocked: Option<Blocked>,

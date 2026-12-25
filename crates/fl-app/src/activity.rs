@@ -411,7 +411,6 @@ mod tests {
             problem: None,
             repos_synced: 5,
             repos_pinned: 5,
-            note: None,
             sources: [SyncSource::Inbox, SyncSource::Searches, SyncSource::RepoList, SyncSource::Explore]
                 .into_iter()
                 .chain(repos)
