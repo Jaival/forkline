@@ -159,6 +159,8 @@ pub struct Queue {
     /// The same in [`crate::undo::Undos`].
     undo: Option<u64>,
     _done_timer: Option<Task<()>>,
+    /// A closed list and quit send a waiting "Done all" at once.
+    _close: [Subscription; 2],
     _store: [Subscription; 4],
     _input: Subscription,
     /// Rows mark PRs with unsent inline drafts.
@@ -256,6 +258,13 @@ impl Queue {
             pending_done: Vec::new(),
             undo: None,
             _done_timer: None,
+            _close: [
+                cx.on_release(|this, cx| this.flush_done_now(cx)),
+                cx.on_app_quit(|this, cx| {
+                    this.flush_done_now(cx);
+                    std::future::ready(())
+                }),
+            ],
             _store: subscriptions,
             _input: input_subscription,
             _drafts: cx.observe(&store.read(cx).drafts().clone(), |_, _, cx| cx.notify()),
@@ -385,23 +394,13 @@ impl Queue {
     /// dropped the notification meanwhile), a notice says so and the rows
     /// come back.
     pub(super) fn flush_done(&mut self, cx: &mut Context<Self>) {
-        self._done_timer = None;
-        let ids = std::mem::take(&mut self.pending_done);
-        if ids.is_empty() {
-            return;
-        }
+        let Some((actions, undo)) = self.take_done(cx) else { return };
         let owner = self.store.clone();
         let store = self.store.read(cx);
         let undos = store.undos().clone();
-        let undo = self.undo.take();
-        if store.read_only() {
-            return undos.update(cx, |u, cx| undo.into_iter().for_each(|id| u.remove(id, cx)));
-        }
         let engine = store.sync().clone();
-        let total = ids.len();
-        let actions = ids.into_iter().map(|id| Action::NotificationDone { id }).collect();
+        let total = actions.len();
         let task = store.try_run(cx, async move { engine.enqueue_all(actions).await });
-        undos.update(cx, |u, cx| undo.into_iter().for_each(|id| u.sending(id, cx)));
         cx.spawn(async move |this, cx| {
             let text = match task.await {
                 Ok(done) if done.failed == 0 => return,
@@ -416,6 +415,34 @@ impl Queue {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The same, in the action queue before this returns: the app may exit.
+    /// What does not go in stays in the inbox; no list is left to say so.
+    fn flush_done_now(&mut self, cx: &mut App) {
+        let Some((actions, _)) = self.take_done(cx) else { return };
+        let store = self.store.read(cx);
+        if let Err(e) = store.run_now(store.sync().enqueue_all(actions)) {
+            eprintln!("forkline: cannot mark as done: {e:#}");
+        }
+    }
+
+    /// Take the pending "Done all" to send it: from now on it cannot be
+    /// undone. `None` if there is none, or nothing may be sent.
+    fn take_done(&mut self, cx: &mut App) -> Option<(Vec<Action>, Option<u64>)> {
+        self._done_timer = None;
+        let ids = std::mem::take(&mut self.pending_done);
+        if ids.is_empty() {
+            return None;
+        }
+        let undo = self.undo.take();
+        let store = self.store.read(cx);
+        let read_only = store.read_only();
+        store.undos().clone().update(cx, |u, cx| {
+            undo.into_iter().for_each(|id| if read_only { u.remove(id, cx) } else { u.sending(id, cx) });
+        });
+        let actions = ids.into_iter().map(|id| Action::NotificationDone { id }).collect();
+        (!read_only).then_some((actions, undo))
     }
 
     /// Undo a pending "Done all": nothing was sent; read the rows again.

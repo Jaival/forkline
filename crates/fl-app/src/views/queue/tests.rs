@@ -154,6 +154,30 @@ fn done_all_hides_rows_and_undo_brings_them_back(cx: &mut TestAppContext) {
     assert_eq!(crate::test_support::query_i64(cx, "SELECT count(*) FROM action_queue"), 0);
 }
 
+/// Without a wait for the undo time: closing the window, or only quitting.
+#[gpui_kit::test]
+fn quitting_sends_a_waiting_done_all(cx: &mut TestAppContext) {
+    let seed = format!(
+        "{SEED} UPDATE notifications SET id = '601' WHERE id = 'men1'; UPDATE notifications SET id = '602' WHERE id = 'men2';"
+    );
+    let queued = |cx: &mut TestAppContext| crate::test_support::query_i64(cx, "SELECT count(*) FROM action_queue");
+    let ix = QueueGroup::ALL.iter().position(|g| *g == QueueGroup::Mentioned).unwrap();
+    for close in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, ws) = start(cx, dir.path(), &seed);
+        drop(ws);
+        click(cx, handle, ("queue-group-done", ix));
+        assert_eq!(queued(cx), 0);
+        if close {
+            cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+            cx.run_until_parked();
+        } else {
+            cx.quit();
+        }
+        assert_eq!(queued(cx), 2, "window closed: {close}");
+    }
+}
+
 /// The tray says how long, and can take it back too.
 #[gpui_kit::test]
 fn the_tray_counts_down_a_done_all(cx: &mut TestAppContext) {
