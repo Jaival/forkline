@@ -465,7 +465,14 @@ fn rollback(tx: &Connection, id: ActionId) -> Result<()> {
             (t @ ("reviews" | "review_threads" | "review_comments"), "row") => {
                 tx.execute(&format!("DELETE FROM {t} WHERE id = ?1"), [row])?;
             }
-            ("issues", "labels") => set_links(tx, "issue_labels", "label_id", row, &ids_of(&old))?,
+            ("issues", "labels") => {
+                // One of them can be deleted on GitHub since.
+                let ids: Vec<i64> = tx
+                    .prepare("SELECT id FROM labels WHERE id IN (SELECT value FROM json_each(?1))")?
+                    .query_map([old.to_string()], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                set_links(tx, "issue_labels", "label_id", row, &ids)?;
+            }
             ("issues", "assignees") => set_links(tx, "issue_assignees", "user_id", row, &ids_of(&old))?,
             (t @ ("issues" | "review_threads" | "notifications"), f @ ("state" | "is_resolved" | "unread" | "done")) => {
                 let v = match old {
