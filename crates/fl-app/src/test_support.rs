@@ -188,6 +188,23 @@ pub fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
 }
 
+/// Cancel the most urgent change that waits, in the opened tray.
+pub fn cancel_change(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    let waiting = |cx: &mut TestAppContext| query_i64(cx, "SELECT count(*) FROM action_queue WHERE state = 'pending'");
+    let before = waiting(cx);
+    press(cx, handle, "ctrl-j");
+    wait_for(cx, "Cancel in the tray", |cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(("task-cancel", 0usize)).is_some()
+        })
+        .unwrap()
+    });
+    click(cx, handle, ("task-cancel", 0usize));
+    wait_for(cx, "the change is gone", |cx| waiting(cx) == before - 1);
+    press(cx, handle, "ctrl-j");
+}
+
 /// Tab titles of the first tab group; the active one starts with `*`.
 pub fn tabs(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     cx.read(|cx| ws.read(cx).tab_groups(cx).into_iter().next().unwrap())

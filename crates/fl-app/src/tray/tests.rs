@@ -219,6 +219,29 @@ fn the_closed_tray_shows_three_and_counts_the_rest(cx: &mut TestAppContext) {
     assert!(tops.is_sorted(), "{tops:?}");
 }
 
+/// Only a change of which nothing was sent can be taken back.
+#[gpui_kit::test]
+fn a_change_that_waits_has_cancel(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = Ui::new(cx, dir.path(), "");
+    let status = ui.status();
+    ui.press("ctrl-j");
+    let source = Task { what: TaskOf::Source(fl_types::SyncSource::Inbox), ..task(1, TaskState::Waits) };
+    let table = [
+        (task(1, TaskState::Waits), true),
+        (Task { total: 3, ..task(1, TaskState::Waits) }, true),
+        (Task { total: 3, sent: 1, ..task(1, TaskState::Waits) }, false),
+        (task(1, TaskState::Runs), false),
+        (task(1, refused()), false),
+        (task(1, TaskState::Over { at: fl_sync::now() }), false),
+        (source, false),
+    ];
+    for (task, cancels) in table {
+        ui.show(status.clone(), vec![task.clone()]);
+        assert_eq!(ui.label(("task-cancel", 0usize)).is_some(), cancels, "{task:?}");
+    }
+}
+
 #[gpui_kit::test]
 fn the_pinned_rows_keep_their_height_beside_the_tray(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

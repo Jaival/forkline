@@ -436,6 +436,17 @@ async fn cancel_takes_back_a_waiting_change_of_each_kind() {
     assert!(env.server.received_requests().await.unwrap().is_empty());
 }
 
+/// The app also hides a row that is marked done until its thread moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_of_done_shows_the_notification_again() {
+    let env = common::env().await;
+    let before = rows(&env);
+    env.db.write(|c| fl_db::queries::inbox::set_done(c, "9000", 200)).unwrap();
+    let id = env.engine.enqueue(done("9000")).await.unwrap();
+    assert!(env.engine.cancel(vec![id]).await.unwrap().is_some());
+    assert_eq!(rows(&env), before);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_does_not_touch_a_change_that_is_being_sent() {
     let env = common::env().await;

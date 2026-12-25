@@ -617,6 +617,7 @@ impl ReadingPane {
 impl Render for ReadingPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ask_if_due(window, cx);
+        self.show_cancelled(window, cx);
         let key_ctx = match (self.queue.is_none(), self.files_on_show().is_some()) {
             (true, true) => "Reading StandaloneReading DiffView",
             (true, false) => "Reading StandaloneReading",

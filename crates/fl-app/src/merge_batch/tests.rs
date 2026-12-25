@@ -129,6 +129,28 @@ fn result_text_names_the_failures() {
     assert_eq!(result_text(7, 2, Some("not mergeable")), "Merged 5 of 7. 2 failed: not mergeable");
 }
 
+/// A merge taken back in the tray is not one that went through.
+#[gpui_kit::test]
+fn a_cancelled_batch_is_not_reported_as_merged(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws, dialog, _gh) = open_dialog(cx, dir.path(), SEED);
+    wait_for(cx, "the check on GitHub", |cx| cx.read(|cx| !dialog.read(cx).refreshing));
+    click(cx, handle, "merge-batch-confirm");
+    let queued = |cx: &mut TestAppContext| query_i64(cx, "SELECT count(*) FROM action_queue");
+    wait_for(cx, "both queued", |cx| queued(cx) == 2);
+    let watch = cx.read(|cx| ws.read(cx).sync_watch().clone());
+    let ids = vec![query_i64(cx, "SELECT min(id) FROM action_queue"), query_i64(cx, "SELECT max(id) FROM action_queue")];
+    cx.update(|cx| watch.update(cx, |watch, cx| watch.cancel(ids, cx)));
+    wait_for(cx, "both cancelled", |cx| queued(cx) == 0);
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < until {
+        cx.executor().advance_clock(PROGRESS_EVERY);
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(cx.read(|cx| watch.read(cx).notice().cloned()), None);
+}
+
 /// The merges go out also when the method cannot be saved for next time.
 #[gpui_kit::test]
 fn a_method_that_is_not_saved_says_so(cx: &mut TestAppContext) {

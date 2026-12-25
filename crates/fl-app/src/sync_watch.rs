@@ -350,6 +350,32 @@ impl SyncWatch {
         cx.notify();
     }
 
+    /// Take back changes that wait. Their text goes back to where it was
+    /// written, and their items are read from GitHub: a change that waits after
+    /// a network error may have reached it all the same.
+    pub(crate) fn cancel(&mut self, ids: Vec<ActionId>, cx: &mut Context<Self>) {
+        let owner = self.store.clone();
+        let store = self.store.read(cx);
+        let engine = store.sync().clone();
+        let task = store.try_run(cx, {
+            let engine = engine.clone();
+            async move { engine.cancel(ids).await }
+        });
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(Some(cancelled)) => cx.update(|cx| {
+                let store = owner.read(cx);
+                store.run(cx, async move { engine.refresh(cancelled.items).await }).detach();
+                store.drafts().clone().update(cx, |d, cx| d.take_back(cancelled.actions, cx));
+            }),
+            // It is being sent: the tray shows it.
+            Ok(None) => {}
+            Err(error) => {
+                let _ = this.update(cx, |this, cx| this.show_notice(error.into(), cx));
+            }
+        })
+        .detach();
+    }
+
     /// What the toast says: the other accounts' problems and the last notice.
     pub(crate) fn errors(&self) -> Vec<SharedString> {
         let others = self.other_problems().into_iter().map(|(login, problem)| format!("{login}: {problem}").into());

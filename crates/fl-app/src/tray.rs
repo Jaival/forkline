@@ -225,6 +225,12 @@ impl Activity {
                         .on_click(cx.listener(move |this, _, _, cx| this.run(Op::Discard(discard.clone()), cx))),
                 )
         });
+        // Nothing of it was sent.
+        let cancel = (row.sign == Sign::Waits && !row.ids.is_empty()).then(|| {
+            let ids = row.ids.clone();
+            text_button(("task-cancel", ix), "Cancel", p.text_muted, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.watch.update(cx, |watch, cx| watch.cancel(ids.clone(), cx))))
+        });
         v_flex()
             .id(("task", ix))
             .test_support()
@@ -233,11 +239,12 @@ impl Activity {
                 h_flex()
                     .min_h(scaled(44.))
                     .pl(px(12.))
-                    .pr(px(12.))
+                    .pr(px(if cancel.is_some() { 4. } else { 12. }))
                     .gap(px(11.))
                     .items_center()
                     .child(sign(row, &p))
                     .child(words(row, &p))
+                    .children(cancel)
                     .when(row.ended_at.is_some(), |d| d.child(div().text_small().text_color(p.text_muted).child("now"))),
             )
             .children(row.reason.clone().map(|why| reason(("task-reason", ix), why, &p).pl(px(39.))))

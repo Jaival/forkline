@@ -4,7 +4,7 @@ use fl_types::{CheckState, IssueState, ReviewEvent};
 use rusqlite::Connection;
 
 use super::*;
-use crate::test_support::{active, click_now, drop_table, open_seeded, press_now};
+use crate::test_support::{active, cancel_change, click_now, drop_table, open_seeded, press_now};
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
 use crate::views::queue::{Queue, UNDO_DONE};
@@ -599,6 +599,103 @@ fn escape_closes_the_reply_without_sending(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!reply_open(cx, &reading));
     assert!(!kinds(cx).contains(&"comment".to_owned()), "{:?}", kinds(cx));
+}
+
+// ---- a cancelled change (T3, T4 of the sync plan) --------------------------
+
+fn reply_text(cx: &mut TestAppContext, handle: AnyWindowHandle, reading: &Entity<ReadingPane>) -> Option<String> {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.read(|cx| reading.read(cx).shown.reply.as_ref().map(|reply| reply.read(cx).value().to_string()))
+}
+
+/// Comment `text` on the item on show; it waits, because the app is offline.
+fn comment(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
+    press_now(cx, handle, "r");
+    cx.update_window(handle, |_, window, cx| window.input(text, cx)).unwrap();
+    press_now(cx, handle, "ctrl-enter");
+    wait_for(cx, "comment queued", |cx| payloads(cx, "comment").iter().any(|p| p.contains(text)));
+}
+
+#[gpui_kit::test]
+fn the_text_of_a_cancelled_comment_goes_back_into_the_field(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "102", 1);
+    comment(cx, handle, "hello");
+    wait_for(cx, "the comment on the page", |cx| comment_count(cx, &reading) == Some(2));
+    cancel_change(cx, handle);
+    assert_eq!(reply_text(cx, handle, &reading).as_deref(), Some("hello"));
+    wait_for(cx, "the comment is off the page", |cx| comment_count(cx, &reading) == Some(1));
+    // Sent again, it is a comment like any other.
+    press_now(cx, handle, "r");
+    press_now(cx, handle, "ctrl-enter");
+    wait_for(cx, "comment queued", |cx| !payloads(cx, "comment").is_empty());
+    assert_eq!(reply_text(cx, handle, &reading), None);
+}
+
+/// Another item is on show: the field opens with the text when the item is
+/// opened, each time, until the user changes or closes it.
+#[gpui_kit::test]
+fn the_text_of_a_cancelled_comment_waits_for_its_item(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, reading) = show(cx, handle, &ws, "101", 3);
+    comment(cx, handle, "hello");
+    let go = |cx: &mut TestAppContext, key: &str, row: &str, id| {
+        press_now(cx, handle, key);
+        assert_eq!(cx.read(|cx| queue.read(cx).selected_key().map(str::to_owned)).as_deref(), Some(row));
+        wait_for(cx, "detail", |cx| detail_id(cx, &reading) == Some(id));
+    };
+    go(cx, "j", "102", 1);
+    cancel_change(cx, handle);
+    assert_eq!(reply_text(cx, handle, &reading), None, "it is the text of the other one");
+    for _ in 0..2 {
+        go(cx, "k", "101", 3);
+        assert_eq!(reply_text(cx, handle, &reading).as_deref(), Some("hello"));
+        go(cx, "j", "102", 1);
+        assert_eq!(reply_text(cx, handle, &reading), None);
+    }
+    go(cx, "k", "101", 3);
+    assert_eq!(reply_text(cx, handle, &reading).as_deref(), Some("hello"));
+    press_now(cx, handle, "r");
+    press_now(cx, handle, "escape");
+    assert_eq!(reply_text(cx, handle, &reading), None);
+    go(cx, "j", "102", 1);
+    go(cx, "k", "101", 3);
+    assert_eq!(reply_text(cx, handle, &reading), None, "the user closed it");
+}
+
+#[gpui_kit::test]
+fn the_text_of_a_cancelled_comment_does_not_replace_a_newer_one(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "102", 1);
+    comment(cx, handle, "hello");
+    press_now(cx, handle, "r");
+    cx.update_window(handle, |_, window, cx| window.input("newer", cx)).unwrap();
+    cancel_change(cx, handle);
+    assert_eq!(reply_text(cx, handle, &reading).as_deref(), Some("newer"));
+    // It is dropped, also when the field is empty later.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+    })
+    .unwrap();
+    assert_eq!(reply_text(cx, handle, &reading).as_deref(), Some(""));
+}
+
+/// `E` hides the row at once, also before GitHub has it.
+#[gpui_kit::test]
+fn a_cancelled_done_shows_the_row_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (queue, _) = show(cx, handle, &ws, "102", 1);
+    press_now(cx, handle, "e");
+    let has_row = |cx: &mut TestAppContext| cx.read(|cx| queue.read(cx).keys().contains(&"102"));
+    wait_for(cx, "done queued", |cx| kinds(cx).contains(&"notification_done".to_owned()));
+    wait_for(cx, "row gone", |cx| !has_row(cx));
+    cancel_change(cx, handle);
+    wait_for(cx, "the row is back", has_row);
 }
 
 #[gpui_kit::test]

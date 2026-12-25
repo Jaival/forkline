@@ -219,7 +219,12 @@ pub fn cancel(conn: &mut Connection, ids: &[ActionId]) -> Result<Option<Cancelle
             Action::ReplyThread { thread_id, .. } | Action::ResolveThread { thread_id, .. } => {
                 tx.query_row("SELECT pr_id FROM review_threads WHERE id = ?1", [thread_id], |r| r.get(0)).optional()?
             }
-            Action::NotificationRead { .. } | Action::NotificationDone { .. } => None,
+            Action::NotificationDone { id } => {
+                // The app hid the row as well, until its thread moves.
+                tx.execute("UPDATE notifications SET done_at = NULL WHERE id = ?1", [id])?;
+                None
+            }
+            Action::NotificationRead { .. } => None,
         };
         if let Some(item) = item.filter(|item| !out.items.contains(item)) {
             out.items.push(item);
