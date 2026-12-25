@@ -15,6 +15,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fl_db::Db;
 use fl_db::queries::{layout, pr, repo};
@@ -25,6 +26,10 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription
 use rusqlite::Connection;
 
 use crate::drafts::Drafts;
+
+/// Changes the engine reports within this time of the last event arrive as one
+/// event.
+const JOIN: Duration = Duration::from_millis(200);
 
 pub struct Store {
     db: Arc<Db>,
@@ -119,10 +124,14 @@ impl Store {
         });
         let weak = store.downgrade();
         cx.spawn(async move |cx| {
-            while let Ok(scopes) = rx.recv().await {
+            while let Ok(mut scopes) = rx.recv().await {
+                while let Ok(more) = rx.try_recv() {
+                    scopes = scopes | more;
+                }
                 if weak.update(cx, |_, cx| cx.emit(DataChanged { scopes })).is_err() {
                     break;
                 }
+                cx.background_executor().timer(JOIN).await;
             }
         })
         .detach();
@@ -298,5 +307,46 @@ impl Store {
     /// must be in the database before the next step (or before the app exits).
     pub fn run_now<T>(&self, fut: impl Future<Output = T>) -> T {
         self.runtime.block_on(fut)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::test_support::open;
+
+    #[gpui_kit::test]
+    fn changes_that_come_together_arrive_as_one(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ws) = open(cx, dir.path());
+        let store = cx.read(|cx| ws.read(cx).store().clone());
+        cx.run_until_parked();
+        let seen = Rc::new(RefCell::new(0));
+        let count = seen.clone();
+        let _changes = cx.update(|cx| cx.subscribe(&store, move |_, _: &DataChanged, _| *count.borrow_mut() += 1));
+        // Each call reports a change.
+        let report = |cx: &mut TestAppContext, times: usize| {
+            cx.read(|cx| {
+                let store = store.read(cx);
+                (0..times).for_each(|_| store.run_now(store.sync().discard_all()).unwrap());
+            });
+            cx.run_until_parked();
+        };
+        // The first one comes at once: it may be the user's own.
+        report(cx, 1);
+        assert_eq!(*seen.borrow(), 1);
+        report(cx, 3);
+        assert_eq!(*seen.borrow(), 1);
+        cx.executor().advance_clock(JOIN);
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), 2);
+        cx.executor().advance_clock(JOIN);
+        report(cx, 1);
+        assert_eq!(*seen.borrow(), 3);
     }
 }

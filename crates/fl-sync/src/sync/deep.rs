@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::items::{ISSUES_QUERY, PULLS_QUERY, complete};
 use super::searches::{fetch_hits, search_ids};
 use super::write_items::{write_commit, write_issue};
-use super::{Emit, MAX_PAGES, ids_json, list_cached, nodes, user};
+use super::{Emit, ITEMS, MAX_PAGES, ids_json, list_cached, nodes, user};
 use crate::github::Github;
 use crate::{Result, parse_ts, read, write};
 
@@ -36,25 +36,29 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
 
     // Labels first: issues reference them by name.
     let path = format!("/repos/{owner}/{name}/labels?per_page=100");
-    list_cached(gh, token, db, SourceKey::RepoList(repo_id, RepoList::Labels), &path, now, move |tx, items| Ok(write_labels(tx, repo_id, items)?)).await?;
+    let key = SourceKey::RepoList(repo_id, RepoList::Labels);
+    if list_cached(gh, token, db, key, &path, now, move |tx, items| Ok(write_labels(tx, repo_id, items)?)).await? {
+        // Every item shows its labels' names and colors.
+        emit(ITEMS | Scope::REPOS);
+    }
     let path = format!("/repos/{owner}/{name}/contributors?per_page=100");
-    list_cached(gh, token, db, SourceKey::RepoList(repo_id, RepoList::Contributors), &path, now, move |tx, items| {
-        Ok(write_contributors(tx, repo_id, items)?)
-    })
-    .await?;
+    let key = SourceKey::RepoList(repo_id, RepoList::Contributors);
+    if list_cached(gh, token, db, key, &path, now, move |tx, items| Ok(write_contributors(tx, repo_id, items)?)).await? {
+        emit(Scope::REPOS);
+    }
     let ov = gh.graphql(token, OVERVIEW_QUERY, json!({ "owner": owner, "name": name })).await?;
-    write(db, move |c| {
+    let changed = write(db, move |c| {
         let tx = c.transaction()?;
-        write_overview(&tx, repo_id, &ov["repository"])?;
+        let changed = write_overview(&tx, repo_id, &ov["repository"])?;
         tx.commit()?;
-        Ok(())
-    })
-    .await?;
-    emit(Scope::REPOS);
+        Ok(changed)
+    });
+    if changed.await? {
+        emit(Scope::REPOS);
+    }
 
     if mine {
-        deep_mine(gh, token, db, repo_id, &format!("{owner}/{name}"), now).await?;
-        emit(Scope::ISSUES | Scope::PR | Scope::SEARCH);
+        deep_mine(gh, token, db, repo_id, &format!("{owner}/{name}"), now, emit).await?;
     }
     for is_pr in [false, true].into_iter().filter(|_| !mine) {
         let key = SourceKey::RepoList(repo_id, if is_pr { RepoList::Pulls } else { RepoList::Issues });
@@ -83,16 +87,19 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
                     newest = Some(u.to_owned());
                 }
             }
-            write(db, move |c| {
+            let changed = write(db, move |c| {
                 let tx = c.transaction()?;
+                let mut changed = false;
                 for n in &items {
-                    write_issue(&tx, repo_id, is_pr, n)?;
+                    changed |= write_issue(&tx, repo_id, is_pr, n)?;
                 }
                 tx.commit()?;
-                Ok(())
-            })
-            .await?;
-            emit(Scope::ISSUES | Scope::PR | Scope::SEARCH);
+                Ok(changed)
+            });
+            // `since` counts the newest issue in, so a page is rarely empty.
+            if changed.await? {
+                emit(ITEMS);
+            }
             if reached_old {
                 break;
             }
@@ -100,14 +107,12 @@ pub async fn deep(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, now: i64
         let s = State { cursor: newest, ..State::synced(now) };
         write(db, move |c| Ok(save_state(c, key, &s)?)).await?;
     }
-    write(db, move |c| Ok(save_state(c, SourceKey::Repo(repo_id), &State::synced(now))?)).await?;
-    emit(Scope::SYNC);
-    Ok(())
+    write(db, move |c| Ok(save_state(c, SourceKey::Repo(repo_id), &State::synced(now))?)).await
 }
 
 /// Scope 'mine': items of the repo that involve the viewer, through search,
 /// incremental by the newest `updatedAt` seen.
-async fn deep_mine(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, full_name: &str, now: i64) -> Result<()> {
+async fn deep_mine(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, full_name: &str, now: i64, emit: Emit<'_>) -> Result<()> {
     let key = SourceKey::RepoList(repo_id, RepoList::Mine);
     let since = read(db, move |c| Ok(state(c, key)?.cursor)).await?;
     let mut q = format!("repo:{full_name} involves:@me sort:updated-desc");
@@ -115,7 +120,7 @@ async fn deep_mine(gh: &Github, token: &str, db: &Arc<Db>, repo_id: i64, full_na
         q.push_str(&format!(" updated:>={s}"));
     }
     let hits = search_ids(gh, token, &q).await?;
-    fetch_hits(gh, token, db, &hits).await?;
+    fetch_hits(gh, token, db, &hits, emit).await?;
     let newest = hits.iter().map(|h| h.updated_at.clone()).max().or(since);
     let s = State { cursor: newest, ..State::synced(now) };
     write(db, move |c| Ok(save_state(c, key, &s)?)).await?;
@@ -154,24 +159,28 @@ fn write_contributors(tx: &Transaction<'_>, repo_id: i64, contributors: &[Value]
     Ok(())
 }
 
-fn write_overview(tx: &Transaction<'_>, repo_id: i64, r: &Value) -> rusqlite::Result<()> {
+/// Returns whether that changed anything: a row that is already right is not
+/// written.
+fn write_overview(tx: &Transaction<'_>, repo_id: i64, r: &Value) -> rusqlite::Result<bool> {
+    let before = tx.total_changes();
     let langs: Vec<Value> = r["languages"]["edges"]
         .as_array()
         .map_or(&[][..], Vec::as_slice)
         .iter()
         .map(|e| json!({ "name": e["node"]["name"], "bytes": e["size"] }))
         .collect();
-    tx.execute("UPDATE repos SET languages_json = ?1 WHERE id = ?2", params![json!(langs).to_string(), repo_id])?;
+    tx.execute("UPDATE repos SET languages_json = ?1 WHERE id = ?2 AND languages_json IS NOT ?1", params![json!(langs).to_string(), repo_id])?;
     for rel in nodes(&r["releases"]) {
         let (Some(id), Some(tag)) = (rel["databaseId"].as_i64(), rel["tagName"].as_str()) else { continue };
         tx.prepare_cached(
             "INSERT INTO releases (id, repo_id, tag, name, published_at) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET tag = excluded.tag, name = excluded.name, published_at = excluded.published_at",
+             ON CONFLICT(id) DO UPDATE SET tag = excluded.tag, name = excluded.name, published_at = excluded.published_at
+               WHERE (tag, name, published_at) IS NOT (excluded.tag, excluded.name, excluded.published_at)",
         )?
         .execute(params![id, repo_id, tag, rel["name"].as_str(), rel["publishedAt"].as_str().map(parse_ts)])?;
     }
     for c in nodes(&r["defaultBranchRef"]["target"]["history"]) {
         write_commit(tx, repo_id, c, true)?;
     }
-    Ok(())
+    Ok(tx.total_changes() > before)
 }

@@ -69,6 +69,11 @@ impl Env {
         self.emitted.lock().unwrap().iter().filter(|s| s.intersects(scope)).count()
     }
 
+    /// The change events since the last call.
+    pub fn take_emitted(&self) -> Vec<Scope> {
+        std::mem::take(&mut *self.emitted.lock().unwrap())
+    }
+
     /// Nothing stops sync, and no source has failed.
     pub async fn assert_all_synced(&self) {
         let s = self.engine.status().await.unwrap();

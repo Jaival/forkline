@@ -89,6 +89,8 @@ pub fn wait_for(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppC
         }
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "timed out waiting for: {what}");
         std::thread::sleep(std::time::Duration::from_millis(5));
+        // The app's timers run on the test clock (the store joins changes).
+        cx.executor().advance_clock(std::time::Duration::from_millis(5));
     }
 }
 

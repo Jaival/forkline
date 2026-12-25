@@ -261,6 +261,27 @@ As built:
 **Verify:** a test that an idle pass emits nothing; frames drawn in one idle
 minute, before and after.
 
+As built:
+
+- The write of an issue or pull request compares its stored rows before and
+  after, without `fetched_at`. A new name or avatar of a user counts only with
+  the next real change.
+- A source that synced reports the state of sync, because its time changed.
+  With the inbox due every minute, that is one report a minute, and it reads
+  only the status, not the lists. What is in memory (offline, a limit, the
+  Explore note) is reported when it differs from the last report.
+- `Store` sends the first change at once and joins those of the next 200 ms.
+  A change the user makes does not wait when nothing else is going on.
+- Snoozed threads came back only because the lists were read again all the
+  time. The inbox pass now ends the snoozes whose time has come and reports
+  that.
+- The status is read when something changed, no longer every 10 s, also that
+  of the other accounts.
+- Each minute the window redraws, not only the status line. GPUI draws a view
+  on its own only if its parents are cached, which no view here is. The ages in
+  the lists ("5 min") need that redraw anyway.
+- Frames in an idle minute: not measured (needs the bench).
+
 ### 7. The sync interface
 
 The user asked on 2026-12-24 for a tray that shows everything while it

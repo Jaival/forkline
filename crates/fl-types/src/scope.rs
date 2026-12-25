@@ -24,6 +24,11 @@ impl Scope {
     /// User settings.
     pub const SETTINGS: Self = Self(1 << 7);
 
+    /// Both sets, for constants (else use `|`).
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     /// Whether the two sets share a scope.
     pub const fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -34,7 +39,7 @@ impl BitOr for Scope {
     type Output = Self;
 
     fn bitor(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+        self.with(other)
     }
 }
 

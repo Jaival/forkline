@@ -222,7 +222,7 @@ fn an_empty_list_says_when_the_first_sync_runs(cx: &mut TestAppContext) {
     let (handle, ws) = start(cx, dir.path(), "INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1);");
     let queue = queue_of(cx, handle, &ws);
     assert_eq!(cx.read(|cx| queue.read(cx).empty_text()), "Still syncing\u{2026}");
-    crate::test_support::write(cx, "INSERT INTO sync_state(key, last_synced_at) VALUES ('repo:1', 1)", Scope::INBOX);
+    crate::test_support::write(cx, "INSERT INTO sync_state(key, last_synced_at) VALUES ('repo:1', 1)", Scope::SYNC);
     assert_eq!(cx.read(|cx| queue.read(cx).empty_text()), "Inbox is empty");
 }
 
