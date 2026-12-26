@@ -939,16 +939,19 @@ fn on_close(window: &mut Window, cx: &App) {
             return may_quit(window, cx);
         }
         if let Some(hwnd) = theme::hwnd(window) {
-            fl_win::set_shown(hwnd, false);
+            fl_win::hide(hwnd);
         }
         false
     });
 }
 
-/// Bring the window up, also a hidden or a minimized one.
-pub fn show(window: &Window) {
+/// Bring the window up, also a hidden or a minimized one. Windows does not
+/// always bring a window to the front that is still hidden, so it is shown
+/// first, in a task: outside of this update. GPUI activates it in a task too,
+/// and opens a prompt in one, and they run in this order.
+pub fn show(window: &Window, cx: &App) {
     if let Some(hwnd) = theme::hwnd(window) {
-        fl_win::set_shown(hwnd, true);
+        cx.spawn(async move |_| fl_win::show(hwnd)).detach();
     }
     window.activate_window();
 }
@@ -963,7 +966,7 @@ impl Global for QuitWarning {}
 /// them this asks first, and "Quit" closes the window.
 pub fn may_quit(window: &mut Window, cx: &mut App) -> bool {
     let Some(unsent) = Accounts::unsent(cx).warning() else { return true };
-    show(window);
+    show(window, cx);
     if !cx.has_global::<QuitWarning>() {
         cx.set_global(QuitWarning);
         let detail = format!("{unsent}. Quitting drops them.");

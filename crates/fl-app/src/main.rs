@@ -253,7 +253,7 @@ fn main() {
             cx.spawn(async move |cx| {
                 while let Ok(event) = rx.recv().await {
                     let _ = handle.update(cx, |_, window, cx| match event {
-                        TrayEvent::Show => workspace::show(window),
+                        TrayEvent::Show => workspace::show(window, cx),
                         TrayEvent::Quit => {
                             if workspace::may_quit(window, cx) {
                                 window.remove_window();
