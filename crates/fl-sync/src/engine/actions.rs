@@ -1,6 +1,7 @@
 //! The user's changes: queue them, and the worker that sends them.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use fl_types::{Action, ActionId, FailedAction, Scope};
@@ -137,6 +138,10 @@ impl Engine {
             handled += 1;
             let stop = match sent {
                 Ok(resp) => {
+                    // Before `complete`: until then sync keeps the local value.
+                    if queue::scopes(&action).intersects(Scope::ISSUES) {
+                        self.taken.fetch_add(1, Ordering::Relaxed);
+                    }
                     let a = action.clone();
                     write(&self.db, move |c| queue::complete(c, id, &a, &resp)).await?;
                     false
