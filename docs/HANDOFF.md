@@ -62,9 +62,9 @@ Forkline", SmartScreen, a PC without the Visual C++ runtime.
 
 ## Known faults, not fixed
 
-- **A comment or review can be sent twice.** If GitHub took it but the answer
-  was lost (network, timeout, a crash in between), the queue sends it again.
-  This is older than the stack. A fix changes the queue, so ask first.
+- A comment, review or reply whose answer was lost is looked up on GitHub
+  before it goes out again (`queue::lookup`, `queue::find`). Undo in that wait
+  still gives the text back although GitHub may have it.
 - The sync of a repository or a search can also write an answer that is older
   than a change the user just sent. From reading the code; the next pass (up to
   5 minutes) repairs it. For the item on show it is fixed.
@@ -92,10 +92,6 @@ From the refresh:
 Only the tests cover adding, switching and removing accounts. The user has no
 second GitHub account, so this is not a task for them. The steps, if one
 becomes available, are in the 2026-12-24 archive.
-
-## Open decisions
-
-- Whether the queue may change to keep a comment from being sent twice.
 
 ## Gotchas
 

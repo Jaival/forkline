@@ -2,13 +2,14 @@
 //!
 //! `enqueue` validates an `Action`, applies it to SQLite at once, records the
 //! old values in `pending_fields` and queues it. The worker (`engine`) then
-//! calls `claim` → `plan` → GitHub → `complete` or `fail`.
+//! calls `claim` → `plan` → GitHub → `complete` or `fail`. A text that may
+//! have reached GitHub before goes through `lookup` and `find` first.
 //!
 //! `pending_fields` rows:
 //! - scalar / set fields (`issues.state`, `issues.labels`, ...): restore
 //!   `old_value_json` on final failure;
 //! - field `row`: an optimistic local row with a negative id; deleted on
-//!   final failure. Once the action succeeds the row stays (comments get
+//!   final failure. Once the action succeeds the row stays (texts get
 //!   their GitHub id) until deep sync replaces it.
 
 use fl_types::{Action, ActionId, FailedAction, IssueId, IssueState, MergeMethod, ReviewEvent, Scope};
@@ -379,28 +380,105 @@ pub fn plan(conn: &Connection, action: &Action) -> Result<Request> {
     })
 }
 
-/// GitHub accepted the action. Swap a local comment id for the real one,
-/// re-index search, and drop the queue row (cascades `pending_fields`).
+/// Where to look for a text that may have reached GitHub in an earlier try.
+pub struct Lookup {
+    pub query: &'static str,
+    pub node: String,
+    /// It has a higher id than this.
+    pub after: i64,
+}
+
+/// Call before each try to send. `None`: it is the first one, or sending the
+/// action twice does no harm.
+pub fn lookup(conn: &Connection, id: ActionId, action: &Action) -> Result<Option<Lookup>> {
+    let issue_node = |id: i64| conn.query_row("SELECT node_id FROM issues WHERE id = ?1", [id], |r| r.get(0));
+    let (table, query, node) = match action {
+        Action::Comment { issue_id, .. } => (
+            "comments",
+            "query($id:ID!){node(id:$id){
+               ... on Issue{texts:comments(last:100){nodes{databaseId viewerDidAuthor body bodyHTML}}}
+               ... on PullRequest{texts:comments(last:100){nodes{databaseId viewerDidAuthor body bodyHTML}}}}}",
+            issue_node(*issue_id)?,
+        ),
+        Action::SubmitReview { pr_id, .. } => (
+            "reviews",
+            "query($id:ID!){node(id:$id){... on PullRequest{texts:reviews(last:100){nodes{
+               databaseId viewerDidAuthor body state comments(first:100){nodes{path body}}}}}}}",
+            issue_node(*pr_id)?,
+        ),
+        Action::ReplyThread { thread_id, .. } => (
+            "review_comments",
+            "query($id:ID!){node(id:$id){... on PullRequestReviewThread{texts:comments(last:100){nodes{
+               databaseId viewerDidAuthor body}}}}}",
+            thread_node(conn, *thread_id)?,
+        ),
+        _ => return Ok(None),
+    };
+    let after: Option<i64> = conn.query_row("SELECT sent_after FROM action_queue WHERE id = ?1", [id], |r| r.get(0))?;
+    if after.is_none() {
+        let known = format!("UPDATE action_queue SET sent_after = (SELECT max(COALESCE(max(id), 0), 0) FROM {table}) WHERE id = ?1");
+        conn.execute(&known, [id])?;
+    }
+    Ok(after.map(|after| Lookup { query, node, after }))
+}
+
+/// The text of `action` in the answer to its `Lookup`, as `complete` takes it.
+pub fn find(action: &Action, after: i64, data: &Value) -> Option<Value> {
+    // GitHub may change the line ends and the space around a text.
+    let text = |s: &str| s.replace("\r\n", "\n").trim().to_owned();
+    let same = |n: &Value, body: &str| n["body"].as_str().is_some_and(|b| text(b) == text(body));
+    let found = data["node"]["texts"]["nodes"].as_array()?.iter().find(|n| {
+        n["viewerDidAuthor"] == true
+            && n["databaseId"].as_i64().is_some_and(|id| id > after)
+            && match action {
+                Action::Comment { body_md, .. } | Action::ReplyThread { body_md, .. } => same(n, body_md),
+                Action::SubmitReview { event, body_md, comments, .. } => {
+                    let theirs = n["comments"]["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+                    n["state"] == review_state(*event)
+                        && same(n, body_md)
+                        && theirs.len() == comments.len()
+                        && comments.iter().all(|c| theirs.iter().any(|t| t["path"] == c.path && same(t, &c.body_md)))
+                }
+                _ => false,
+            }
+    })?;
+    Some(json!({ "id": found["databaseId"], "body_html": found["bodyHTML"] }))
+}
+
+/// GitHub accepted the action. Swap the local id of a comment, review or reply
+/// for the real one, re-index search, and drop the queue row (cascades
+/// `pending_fields`).
 pub fn complete(conn: &mut Connection, id: ActionId, action: &Action, response: &Value) -> Result<()> {
     let tx = conn.transaction()?;
-    if let Action::Comment { issue_id, .. } = action
-        && let Some(server_id) = response["id"].as_i64()
-    {
-        let local: Option<i64> = tx
-            .query_row(
-                "SELECT row_id FROM pending_fields WHERE action_id = ?1 AND table_name = 'comments' AND field = 'row'",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(local) = local {
-            tx.execute("DELETE FROM pending_fields WHERE action_id = ?1", [id])?;
-            // Sync may already have stored the real comment.
-            tx.execute("DELETE FROM comments WHERE id = ?1 AND ?1 <> ?2", params![server_id, local])?;
-            tx.execute(
-                "UPDATE comments SET id = ?1, body_html = COALESCE(?2, body_html) WHERE id = ?3",
-                params![server_id, response["body_html"].as_str(), local],
-            )?;
+    let (table, server_id) = match action {
+        Action::Comment { .. } => ("comments", response["id"].as_i64()),
+        Action::SubmitReview { .. } => ("reviews", response["id"].as_i64()),
+        Action::ReplyThread { .. } => {
+            let sent = &response["addPullRequestReviewThreadReply"]["comment"]["databaseId"];
+            ("review_comments", sent.as_i64().or(response["id"].as_i64()))
+        }
+        _ => ("", None),
+    };
+    let local: Option<i64> = tx
+        .query_row(
+            "SELECT row_id FROM pending_fields WHERE action_id = ?1 AND table_name = ?2 AND field = 'row'",
+            params![id, table],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let (Some(server_id), Some(local)) = (server_id, local) {
+        // The comments of a review name it: they follow below.
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        // Sync may already have stored the real one: then the local one goes.
+        tx.execute(
+            &format!("UPDATE OR IGNORE {table} SET id = ?1, body_html = COALESCE(?2, body_html) WHERE id = ?3"),
+            params![server_id, response["body_html"].as_str(), local],
+        )?;
+        if table == "reviews" {
+            tx.execute("UPDATE review_comments SET review_id = ?1 WHERE review_id = ?2", [server_id, local])?;
+        }
+        tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [local])?;
+        if let Action::Comment { issue_id, .. } = action {
             fl_search::index_issue(&tx, *issue_id)?;
         }
     }
@@ -764,15 +842,10 @@ fn apply(tx: &Connection, id: ActionId, action: &Action, now: i64) -> Result<()>
         Action::SubmitReview { pr_id, event, body_md, comments } => {
             let me = viewer_id(tx)?;
             let review = local_id(tx, "reviews")?;
-            let state = match event {
-                ReviewEvent::Approve => "APPROVED",
-                ReviewEvent::RequestChanges => "CHANGES_REQUESTED",
-                ReviewEvent::Comment => "COMMENTED",
-            };
             let md = (!body_md.trim().is_empty()).then_some(body_md);
             tx.execute(
                 "INSERT INTO reviews (id, pr_id, author_id, state, body_md, submitted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![review, pr_id, me, state, md, now],
+                params![review, pr_id, me, review_state(*event), md, now],
             )?;
             own(tx, id, "reviews", review, "row", None)?;
             let head: Option<String> = tx
@@ -822,6 +895,14 @@ fn set_state(tx: &Connection, id: ActionId, issue: i64, state: &str) -> Result<(
     let old: String = tx.query_row("SELECT state FROM issues WHERE id = ?1", [issue], |r| r.get(0))?;
     tx.execute("UPDATE issues SET state = ?1 WHERE id = ?2", params![state, issue])?;
     own(tx, id, "issues", issue, "state", Some(json!(old)))
+}
+
+fn review_state(event: ReviewEvent) -> &'static str {
+    match event {
+        ReviewEvent::Approve => "APPROVED",
+        ReviewEvent::RequestChanges => "CHANGES_REQUESTED",
+        ReviewEvent::Comment => "COMMENTED",
+    }
 }
 
 fn side_str(side: fl_types::DiffSide) -> &'static str {
