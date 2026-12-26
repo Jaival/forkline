@@ -1,7 +1,7 @@
 # Plan 1 of 3: visual refresh
 
-Date: 2026-12-24. Status: steps 1-8 are built, each with an "As built"
-note. Open: the full bench run of step 8.
+Date: 2026-12-24. Status: steps 1-8 are built and benched, each with an "As
+built" note.
 Followed by `sync-plan.md` (2) and `motion-plan.md` (3), in that order.
 
 Mockups (generated files, do not edit by hand):
@@ -548,9 +548,27 @@ needs a reason).
 - `DESIGN.md` has "Layout and colour", and its navigation rules say what the
   app does now. The README named the footer; it names the sidebar.
 - The measured table is in "Code quality".
-- **The full bench run is open.** The user put it off, while another project was
-  building on the computer. The bench runs of steps 3, 4 and 5 are in their
-  notes.
+- The full bench run is from 2026-12-26: no budget was missed. `main` at
+  `93e9983` (the refresh and the sync decisions) ran against the top of the
+  sync stack (`daed220`), in 6 alternated rounds on AC power, with a fresh copy
+  of the seed for each run and no other build running. Medians:
+
+  | | Budget | `main` | Top of the stack |
+  |---|---|---|---|
+  | `launch_ms` | 600 | 234.6 | 238.1 |
+  | `app_startup_ms` | 70 | 42.0 | 42.7 |
+  | `open_cached_item_ms` | 30 | 5.9 | 6.0 |
+  | `switch_tab_ms` | 8 | 4.1 | 4.1 |
+  | `search_p95_ms` | 30 | 11.4 | 11.2 |
+  | `diff_scroll_fps` | 120 | 240.0 | 240.0 |
+  | `animation_fps` | 120 | 238.1 | 232.9 |
+
+  - The differences are smaller than the spread between rounds.
+  - `app_startup_ms` was 40.3 to 47.1 in every round. The 75-81 ms seen after
+    step 5 did not come back; why it was higher then is not known.
+  - Not counted: a warm-up run of each new program (only `launch_ms` was over,
+    695 and 785, as at each first start of a new file), and one round that
+    another process disturbed (26 % CPU at its start). It was repeated.
 
 ## Risks
 
