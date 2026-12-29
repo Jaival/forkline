@@ -1,0 +1,15 @@
+Forkline contains the software below. The crates that a licence covers are
+listed above its text. The licences of the fonts are in the app: Appearance,
+Fonts.
+
+{{#each licenses}}
+================================================================================
+{{{name}}}
+
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

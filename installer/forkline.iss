@@ -39,6 +39,9 @@ UninstallAppRunningError=Forkline is running.%n%nRight-click its icon in the sys
 [Files]
 ; Also replaces a build with the same version.
 Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
+; Made by cargo-about.
+Source: "..\target\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"
 
 [Icons]
 Name: "{autoprograms}\Forkline"; Filename: "{app}\forkline.exe"
