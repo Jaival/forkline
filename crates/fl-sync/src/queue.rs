@@ -321,12 +321,18 @@ pub fn plan(conn: &Connection, action: &Action) -> Result<Request> {
         }
         Action::SetLabels { issue_id, label_ids } => {
             let (repo, n, _) = issue(*issue_id)?;
-            let names = names(conn, "labels", "name", label_ids)?;
+            // One that was deleted on GitHub since is left out.
+            let names: Vec<String> = conn
+                .prepare("SELECT l.name FROM json_each(?1) j JOIN labels l ON l.id = j.value ORDER BY j.key")?
+                .query_map([json!(label_ids).to_string()], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
             rest(Method::PUT, format!("/repos/{repo}/issues/{n}/labels"), Some(json!({ "labels": names })))
         }
         Action::SetAssignees { issue_id, user_ids } => {
             let (repo, n, _) = issue(*issue_id)?;
-            let logins = names(conn, "users", "login", user_ids)?;
+            let mut login = conn.prepare("SELECT login FROM users WHERE id = ?1")?;
+            let logins: Vec<String> =
+                user_ids.iter().map(|id| login.query_row([id], |r| r.get(0))).collect::<rusqlite::Result<_>>()?;
             rest(Method::PATCH, format!("/repos/{repo}/issues/{n}"), Some(json!({ "assignees": logins })))
         }
         Action::SubmitReview { pr_id, event, body_md, comments } => {
@@ -575,11 +581,6 @@ fn thread_node(conn: &Connection, id: i64) -> Result<String> {
 
 fn notification_id(id: &str) -> Result<i64> {
     id.parse().map_err(|_| Error::Invalid("bad notification id".into()))
-}
-
-fn names(conn: &Connection, table: &str, col: &str, ids: &[i64]) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare(&format!("SELECT {col} FROM {table} WHERE id = ?1"))?;
-    ids.iter().map(|id| Ok(stmt.query_row([id], |r| r.get(0))?)).collect()
 }
 
 /// Validate and return `(target_table, target_id, summary)`.
