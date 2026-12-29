@@ -8,6 +8,8 @@ publish.workspace = true
 # the GPUI stack does not expose. Everything else keeps `unsafe_code = "forbid"`.
 
 [target.'cfg(windows)'.dependencies]
+# Its default features are for Linux only.
+tray-icon = { version = "=0.26.1", default-features = false }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

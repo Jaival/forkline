@@ -23,10 +23,18 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; Setup and the uninstaller do not touch it.
 DefaultDirName={autopf}\Forkline
 DisableProgramGroupPage=yes
+; A running release build holds it (instance.rs of fl-win). Closing its window
+; only hides it, so Setup cannot close the app itself.
+AppMutex=ForklineRunning
+CloseApplications=no
 Compression=lzma2
 SolidCompression=yes
 OutputDir=..\target\installer
 OutputBaseFilename=forkline-{#AppVersion}-setup
+
+[Messages]
+SetupAppRunningError=Forkline is running.%n%nRight-click its icon in the system tray and choose Quit. Then click OK to continue, or Cancel to exit.
+UninstallAppRunningError=Forkline is running.%n%nRight-click its icon in the system tray and choose Quit. Then click OK to continue, or Cancel to exit.
 
 [Files]
 ; Also replaces a build with the same version.

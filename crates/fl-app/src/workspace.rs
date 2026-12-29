@@ -1,7 +1,5 @@
 //! The main window: title bar, sidebar or rail, active view.
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fl_db::queries::{inbox, layout, repo, views};
@@ -9,7 +7,7 @@ use fl_types::{QueueKind, RepoSummary, Scope};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Global, InteractiveElement as _, IntoElement,
     KeyBinding, MouseButton, NavigationDirection, ParentElement as _, Pixels, PromptLevel, Render, SharedString,
     Stateful, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
 };
@@ -22,7 +20,7 @@ use crate::palette::{Palette, PaletteEvent, Run};
 use crate::parts::{Overlay, sheet};
 use crate::recents::{Recents, RecentsEvent};
 use crate::sidebar::Nav;
-use crate::{motion, rail, sidebar};
+use crate::{motion, rail, sidebar, theme};
 use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
 use crate::store::{self, Store};
@@ -244,7 +242,7 @@ impl Workspace {
         };
         this.load_pinned(cx);
         this.load_inbox_unread(cx);
-        warn_on_quit(window, cx);
+        on_close(window, cx);
         crate::bench::mark("workspace_built", cx);
         // Keys need a focused element; start on the active view.
         cx.defer_in(window, move |this, window, cx| {
@@ -927,32 +925,62 @@ fn show_active(save_layout: bool, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Closing the window with unsent inline comments or replies asks first: they
-/// live in memory only. "Quit" closes the window (the app quits with its last
-/// one).
-fn warn_on_quit(window: &mut Window, cx: &App) {
-    let prompting = Rc::new(Cell::new(false));
-    let confirmed = Rc::new(Cell::new(false));
-    window.on_window_should_close(cx, move |window, cx| {
-        let Some(unsent) = Accounts::unsent(cx).warning().filter(|_| !confirmed.get()) else { return true };
-        if !prompting.get() {
-            prompting.set(true);
-            let detail = format!("{unsent}. Quitting drops them.");
-            let answer =
-                window.prompt(PromptLevel::Warning, "Quit Forkline?", Some(&detail), &["Quit", "Cancel"], cx);
-            let (prompting, confirmed) = (prompting.clone(), confirmed.clone());
-            window
-                .spawn(cx, async move |cx| {
-                    prompting.set(false);
-                    if answer.await == Ok(0) {
-                        confirmed.set(true);
-                        let _ = cx.update(|window, _| window.remove_window());
-                    }
-                })
-                .detach();
+/// Set while Forkline has its icon in the system tray.
+pub struct InTray;
+
+impl Global for InTray {}
+
+/// With the icon in the tray, closing the window only hides it: sync goes on
+/// and what is written stays. Without it, nothing could show the window again
+/// but a second launch, so closing quits.
+fn on_close(window: &mut Window, cx: &App) {
+    window.on_window_should_close(cx, |window, cx| {
+        if !cx.has_global::<InTray>() {
+            return may_quit(window, cx);
+        }
+        if let Some(hwnd) = theme::hwnd(window) {
+            fl_win::set_shown(hwnd, false);
         }
         false
     });
+}
+
+/// Bring the window up, also a hidden or a minimized one.
+pub fn show(window: &Window) {
+    if let Some(hwnd) = theme::hwnd(window) {
+        fl_win::set_shown(hwnd, true);
+    }
+    window.activate_window();
+}
+
+/// Set while the quit warning is open.
+struct QuitWarning;
+
+impl Global for QuitWarning {}
+
+/// Whether the window may close for good now (the app quits with its last
+/// one). Unsent inline comments and replies live in memory only: with some of
+/// them this asks first, and "Quit" closes the window.
+pub fn may_quit(window: &mut Window, cx: &mut App) -> bool {
+    let Some(unsent) = Accounts::unsent(cx).warning() else { return true };
+    show(window);
+    if !cx.has_global::<QuitWarning>() {
+        cx.set_global(QuitWarning);
+        let detail = format!("{unsent}. Quitting drops them.");
+        let answer = window.prompt(PromptLevel::Warning, "Quit Forkline?", Some(&detail), &["Quit", "Cancel"], cx);
+        window
+            .spawn(cx, async move |cx| {
+                let quit = answer.await == Ok(0);
+                let _ = cx.update(|window, cx| {
+                    cx.remove_global::<QuitWarning>();
+                    if quit {
+                        window.remove_window();
+                    }
+                });
+            })
+            .detach();
+    }
+    false
 }
 
 impl Workspace {

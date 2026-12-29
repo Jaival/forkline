@@ -42,6 +42,9 @@ pub use foreground::foreground_pid;
 mod speed;
 pub use speed::set_full_speed;
 
+mod tray;
+pub use tray::{Tray, TrayEvent, tray};
+
 /// Hide (`true`) or show the window on screen while the OS still treats it as
 /// visible, so GPUI keeps drawing frames into it. The main window opens
 /// cloaked and is uncloaked after its first frame, so no blank frame shows.
@@ -61,3 +64,18 @@ pub fn set_cloaked(hwnd: isize, cloaked: bool) {
 
 #[cfg(not(windows))]
 pub fn set_cloaked(_hwnd: isize, _cloaked: bool) {}
+
+/// Take the window off the screen and the taskbar (`false`), or put it back
+/// as it was, without the focus (`true`). It happens a moment later: at once,
+/// it would send messages to GPUI while that updates the window.
+#[cfg(windows)]
+pub fn set_shown(hwnd: isize, shown: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNA, ShowWindowAsync};
+
+    // SAFETY: takes plain values; the OS validates the handle.
+    let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut _), if shown { SW_SHOWNA } else { SW_HIDE }) };
+}
+
+#[cfg(not(windows))]
+pub fn set_shown(_hwnd: isize, _shown: bool) {}
