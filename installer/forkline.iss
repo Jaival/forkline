@@ -1,0 +1,39 @@
+; Installer for one user, without administrator rights (Inno Setup 6.6 or later).
+; Build the app first; see "Installer" in README.md. The version comes from
+; forkline.exe.
+#define AppExe AddBackslash(SourcePath) + "..\target\release\forkline.exe"
+#define AppVersion GetFileProductVersion(AppExe)
+
+[Setup]
+; Windows knows the app by this id. With another id, an update would install a
+; second copy.
+AppId={{2B8538F6-AE94-479B-ADF4-7BB0F1277E33}
+AppName=Forkline
+AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+WizardStyle=modern dynamic
+SetupIconFile=..\crates\fl-app\resources\forkline.ico
+UninstallDisplayIcon={app}\forkline.exe
+PrivilegesRequired=lowest
+; Windows 11, 64 bit.
+MinVersion=10.0.22000
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+; %LOCALAPPDATA%\Programs\Forkline. The data is in %LOCALAPPDATA%\Forkline;
+; Setup and the uninstaller do not touch it.
+DefaultDirName={autopf}\Forkline
+DisableProgramGroupPage=yes
+Compression=lzma2
+SolidCompression=yes
+OutputDir=..\target\installer
+OutputBaseFilename=forkline-{#AppVersion}-setup
+
+[Files]
+; Also replaces a build with the same version.
+Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Forkline"; Filename: "{app}\forkline.exe"
+
+[Run]
+Filename: "{app}\forkline.exe"; Description: "{cm:LaunchProgram,Forkline}"; Flags: nowait postinstall skipifsilent
