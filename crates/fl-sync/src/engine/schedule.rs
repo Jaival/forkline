@@ -1,6 +1,7 @@
 //! What syncs, when and in which order.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use fl_db::queries::inbox::end_snoozes;
@@ -63,7 +64,17 @@ impl Engine {
         }
         self.may_ask(&[Api::Graphql])?;
         let token = self.verified_token().await?.ok_or(Error::Unauthorized)?;
-        let result = sync::refresh(&self.gh, &token, &self.db, &ids, &|s| self.emit(s)).await;
+        let emit = |scopes| self.emit(scopes);
+        let result = loop {
+            let taken = self.taken.load(Ordering::Relaxed);
+            let result = sync::refresh(&self.gh, &token, &self.db, &ids, &emit).await;
+            if result.is_err() || self.taken.load(Ordering::Relaxed) == taken {
+                break result;
+            }
+            // GitHub may have read the items before it took a change, and the
+            // old state is now in the cache.
+            self.may_ask(&[Api::Graphql])?;
+        };
         if result.is_ok() {
             let at = Instant::now();
             refreshed.extend(ids.into_iter().map(|id| (id, at)));

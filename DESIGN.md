@@ -129,8 +129,12 @@ Changed on 2026-12-24 by the visual refresh.
   bar holds collapse, `Back` (`Alt+Left`), `Forward` (`Alt+Right`), `Recent`
   (`Ctrl+Tab`) and the command field (`Ctrl+K`).
 - **No footer:** the account block at the bottom of the sidebar says what sync
-  does, and what is pending or failed; a click opens the list. In the rail a
-  dot on the avatar stands for the most urgent of them.
+  does. A click on the avatar or the name opens the account menu; a click on
+  the line under the name opens the activity tray. In the rail a ring round the
+  avatar stands for that line. See "Sync and activity".
+- **Closing the window hides it:** Forkline stays in the system tray and goes on
+  syncing. "Quit" is in the menu of the tray icon, and asks first when inline
+  comments or replies are not sent. Without the icon, closing the window quits.
 - **History and breadcrumb:** opening a pull request or an issue in its own
   view pushes onto the history and shows `← <Back label> /` on the path line;
   `Esc` (when reply and pickers are closed) returns to the previous view.
@@ -148,3 +152,57 @@ Changed on 2026-12-24 by the visual refresh.
   or outdated thread is one row until opened.
 - **Nothing selected:** the reading pane says what is in the list beside it and
   which keys work there.
+
+## Sync and activity
+
+Decision, 2026-12-24: one line says how sync is doing, and each change the user
+waits for shows on its own. The reasons and what was built:
+`docs/design/sync-plan.md`, steps 2 and 7. Mockup:
+`docs/design/mockups/activity-tray.html`. The words are in
+`crates/fl-app/src/activity.rs` and `sync_text.rs`.
+
+### The line under the name
+
+It shows one state, the first of this list that is true. The tray, when it is
+open, says the same as a sentence.
+
+| State | Words, for example | Colour |
+|---|---|---|
+| Signed out | "Sign in to sync" | red |
+| A change was refused | "2 not saved" | red |
+| Sync stopped | "Sync stopped" | amber |
+| A source failed | "1 not synced" | amber |
+| Another account has a problem | "bob needs you" | amber |
+| GitHub's limit | "Paused until 14:30" | amber |
+| Offline | "Offline", "Offline, 3 waiting" | grey |
+| Changes go out | "Sending 2 changes" | quiet |
+| First sync | "Syncing 2 of 5" | quiet |
+| Something else runs | "Updating relay", "2 tasks left" | quiet |
+| Nothing to say | "Loading…", "Not synced yet", "Up to date" | quiet |
+
+- **Red is for the user's own changes and for signing in.** A source that did
+  not sync is amber: the saved data still shows.
+- The ring in the rail is full and in the colour of the state when the user has
+  to know. It turns while something runs, fills up during the first sync, and
+  is absent when there is nothing to say.
+- An error stays until that source syncs again. Explore never counts as failed
+  in the line; its own row in the tray says why it did not sync.
+
+### The tray
+
+- Tasks are branches on a line that rises from the avatar, the most urgent next
+  to it: refused, failed, can be undone, runs, is over (for 3 seconds), waits.
+  It shows three and "2 more"; four when there are exactly four.
+- What the user did in one go is one task. The routine sync is no task; the
+  first sync, "Sync now" and a failure are.
+- A click on the line or the tray, `Ctrl+J`, or "Activity" in the account menu
+  opens it: the sentence, `Sync now` (`F5`), the tasks with their actions, the
+  last three that ended, and every source with its age.
+
+### Words of a task
+
+- Each kind of change has one text for each stage: waits, runs, over, refused.
+  "Merge", "Merging", "Merged", "Not merged". Use the same verb in all four.
+- The actions are `Undo` (it has not gone out yet), `Cancel` (it waits),
+  `Try again` and `Discard` (GitHub refused it).
+- A refused change says why, that it was undone here, and what the user can do.

@@ -15,6 +15,7 @@ mod status;
 mod tasks;
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -100,6 +101,8 @@ pub struct Engine {
     /// When [`Engine::refresh`] last fetched each item. Held while it runs:
     /// one refresh at a time.
     refreshed: tokio::sync::Mutex<HashMap<i64, Instant>>,
+    /// How many changes to issues and PRs GitHub took.
+    taken: AtomicU64,
     emit: OnceLock<Emitter>,
 }
 
@@ -115,6 +118,7 @@ impl Engine {
             rt: Mutex::new(Runtime::default()),
             identity: tokio::sync::Mutex::new(()),
             refreshed: Default::default(),
+            taken: AtomicU64::new(0),
             emit: OnceLock::new(),
         })
     }

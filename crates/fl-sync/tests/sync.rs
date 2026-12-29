@@ -1329,6 +1329,46 @@ async fn a_failed_refresh_does_not_answer_for_another() {
     assert!(a.is_err() && b.is_err());
 }
 
+/// GitHub reads the item before it takes a change, and its answer comes after,
+/// two times in a row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_does_not_bring_back_what_a_sent_change_replaced() {
+    let env = common::env().await;
+    let answer = |state: &str| {
+        let mut data = pr_answer("SUCCESS");
+        data["data"]["nodes"][0]["state"] = json!(state);
+        ResponseTemplate::new(200).set_body_json(data)
+    };
+    for state in ["OPEN", "CLOSED"] {
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .and(body_string_contains("nodes(ids:$ids)"))
+            .respond_with(answer(state).set_delay(std::time::Duration::from_millis(500)))
+            .up_to_n_times(1)
+            .mount(&env.server)
+            .await;
+    }
+    mount_nodes(&env, answer("OPEN")).await;
+    Mock::given(method("PATCH"))
+        .and(path("/repos/o/r/issues/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&env.server)
+        .await;
+
+    let engine = env.engine.clone();
+    let refresh = tokio::spawn(async move { engine.refresh(vec![2]).await });
+    for (before, state) in [(0, fl_types::IssueState::Closed), (1, fl_types::IssueState::Open)] {
+        while asked(&env, "nodes(ids:$ids)").await == before {
+            assert!(!refresh.is_finished(), "the item was not asked for again");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        env.engine.enqueue(Action::SetState { issue_id: 2, state }).await.unwrap();
+        assert_eq!(env.engine.process_actions().await.unwrap(), 1);
+    }
+    refresh.await.unwrap().unwrap();
+    assert_eq!(env.q::<String>("SELECT state FROM issues WHERE id = 2"), "open");
+}
+
 /// A page of a proxy, not of GitHub: like no connection, and nothing ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_is_not_json_is_no_answer() {

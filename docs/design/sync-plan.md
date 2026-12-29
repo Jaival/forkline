@@ -1,7 +1,7 @@
 # Plan 2 of 3: sync, engine and interface
 
-Date: 2026-12-24. Status: ready. `refresh-plan.md` is merged; S1-S3 and T1-T4
-(the activity tray of step 7) are decided.
+Date: 2026-12-24. Status: steps 1-8 are built, each with an "As built" note.
+Not merged yet: see `docs/HANDOFF.md`.
 
 ## Goal
 
@@ -186,7 +186,8 @@ repositories alone take half of the limit.
   asked every minute anyway.
 - The pass when the window becomes active only starts what is due, at most 10 s
   sooner than the loop would. Fetching the item on show is what helps there.
-- `open_cached_item_ms`: not measured.
+- `open_cached_item_ms`: 6.0 ms at the top of the stack, 5.9 before it
+  (budget 30; see step 8).
 
 ### 4. Every inbox row opens (problem 5)
 
@@ -280,7 +281,9 @@ As built:
 - Each minute the window redraws, not only the status line. GPUI draws a view
   on its own only if its parents are cached, which no view here is. The ages in
   the lists ("5 min") need that redraw anyway.
-- Frames in an idle minute: not measured (needs the bench).
+- Frames in an idle minute (2026-12-26, offline, on fake data): 1, before it
+  61. The processor time is the same, about 0.8 s a minute. A minute of real
+  sync is not measured.
 
 ### 7. The sync interface
 
@@ -414,6 +417,17 @@ As built:
 
 `DESIGN.md` (states and words), a bench run, `docs/HANDOFF.md`, new thread for
 plan 3.
+
+**As built (2026-12-26):**
+
+- `DESIGN.md` has "Sync and activity": the states, their words and colours, and
+  the words of a task.
+- The bench run compared `main` before the stack (`93e9983`) with its top
+  (`daed220`). No budget was missed and no value differs by more than the
+  spread between rounds. The table is in step 8 of `refresh-plan.md`.
+- The review of the whole stack found one more fault: an item that GitHub read
+  just before it took a change of the user could bring the old state back. When
+  a change went out during `Engine::refresh`, the item is now asked for again.
 
 ## Risks
 
