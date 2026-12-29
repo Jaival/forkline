@@ -524,6 +524,29 @@ fn a_merge_goes_out_after_a_waiting_approve(cx: &mut TestAppContext) {
     assert_eq!(sent, ["submit_review", "merge"]);
 }
 
+/// Dependabot's release notes are HTML in the markdown. Paragraphs with
+/// inline code once shared one element id, and all but one lost their text.
+#[gpui_kit::test]
+fn every_html_list_item_with_code_shows_its_text(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "<details><summary>Release notes</summary><blockquote><ul>\
+        <li>first adds <code>a</code> attribute</li>\
+        <li>second adds <code>b</code> attribute</li>\
+        <li>third adds <code>c</code> attribute</li></ul></blockquote></details>";
+    let sql = format!("{SEED} UPDATE issues SET body_md = '{body}' WHERE id = 1;");
+    let (handle, ws) = crate::test_support::start_on(cx, dir.path(), &sql, ViewRef::Issue { id: 1 });
+    let reading = active_pane(cx, handle, &ws);
+    wait_for(cx, "detail", |cx| detail_id(cx, &reading) == Some(1));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let painted: Vec<String> = gpui_kit::base::test_support::texts(window).iter().map(|t| t.text().to_string()).collect();
+        for want in ["first adds", "second adds", "third adds"] {
+            assert!(painted.iter().any(|t| t.contains(want)), "{want:?} was not painted: {painted:?}");
+        }
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn the_conversation_keeps_a_readable_width(cx: &mut TestAppContext) {
     let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
