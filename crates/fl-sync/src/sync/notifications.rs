@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use fl_db::Db;
+use fl_db::queries::inbox::missing_items;
 use fl_db::sync_state::{SourceKey, State, save_state, state};
 use fl_types::Scope;
 use reqwest::Method;
 use rusqlite::{OptionalExtension, Transaction, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use super::searches::fetch_nodes;
 use super::{Emit, repo};
-use crate::github::Github;
+use crate::github::{Github, graphql_error};
 use crate::queue::is_pending;
 use crate::{Result, parse_ts, read, write};
 
@@ -43,6 +45,51 @@ pub async fn notifications(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emi
     Ok(())
 }
 
+/// Fetch the items that threads in the inbox are about and that are not in the
+/// cache. What GitHub does not give is marked, and not asked for again.
+pub async fn inbox_items(gh: &Github, token: &str, db: &Arc<Db>, emit: Emit<'_>) -> Result<()> {
+    let missing = read(db, |c| Ok(missing_items(c)?)).await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // A thread names its item by repository and number; `fetch_nodes` wants
+    // node ids. One question, so an item that is gone fails alone.
+    let fields: String = missing
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            // JSON strings are GraphQL strings.
+            let (owner, name) = (json!(m.owner), json!(m.name));
+            format!(
+                "i{i}:repository(owner:{owner},name:{name}){{issueOrPullRequest(number:{}){{... on Issue{{id}} ... on PullRequest{{id}}}}}} ",
+                m.number
+            )
+        })
+        .collect();
+    let (found, errors) = gh.graphql_partial(token, &format!("{{{fields}}}"), json!({})).await?;
+    let node_ids: Vec<&str> =
+        (0..missing.len()).filter_map(|i| found[format!("i{i}")]["issueOrPullRequest"]["id"].as_str()).collect();
+    if !node_ids.is_empty() {
+        let fetched = fetch_nodes(gh, token, db, &node_ids).await;
+        // The items of the batches before an error are here.
+        emit(Scope::INBOX | Scope::ISSUES | Scope::PR);
+        fetched?;
+    }
+    // Any other error is about the question, not about an item.
+    if errors.iter().any(|e| !matches!(e["type"].as_str(), Some("NOT_FOUND" | "FORBIDDEN"))) {
+        return Err(graphql_error(&errors));
+    }
+    let asked = json!(missing.iter().map(|m| &m.thread).collect::<Vec<_>>()).to_string();
+    write(db, move |c| {
+        c.execute(
+            "UPDATE notifications SET subject_refused = 1 WHERE issue_id IS NULL AND id IN (SELECT value FROM json_each(?1))",
+            [asked],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
 fn write_notification(tx: &Transaction<'_>, t: &Value) -> Result<()> {
     let Some(id) = t["id"].as_str() else { return Ok(()) };
     let Some(repo_id) = repo(tx, &t["repository"], false)? else { return Ok(()) };
@@ -62,10 +109,10 @@ fn write_notification(tx: &Transaction<'_>, t: &Value) -> Result<()> {
     // Pending checks use the numeric thread id (see queue::describe).
     let row: i64 = id.parse().unwrap_or(0);
     tx.prepare_cached(
-        "INSERT INTO notifications (id, repo_id, subject_type, issue_id, title, reason, unread, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO notifications (id, repo_id, subject_type, issue_id, title, reason, unread, updated_at, subject_number)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?11)
          ON CONFLICT(id) DO UPDATE SET repo_id = excluded.repo_id, subject_type = excluded.subject_type,
-           issue_id = excluded.issue_id, title = excluded.title, reason = excluded.reason,
+           issue_id = excluded.issue_id, subject_number = excluded.subject_number, title = excluded.title, reason = excluded.reason,
            unread = CASE WHEN ?9 THEN unread ELSE excluded.unread END,
            done = CASE WHEN ?10 THEN done WHEN excluded.updated_at > updated_at THEN 0 ELSE done END,
            updated_at = excluded.updated_at",
@@ -81,6 +128,7 @@ fn write_notification(tx: &Transaction<'_>, t: &Value) -> Result<()> {
         t["updated_at"].as_str().map_or(0, parse_ts),
         is_pending(tx, "notifications", row, "unread")?,
         is_pending(tx, "notifications", row, "done")?,
+        number,
     ])?;
     Ok(())
 }

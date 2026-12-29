@@ -116,21 +116,21 @@ impl Github {
     /// GraphQL call. Returns `data`; GraphQL `errors` become `Error::Api`
     /// (422) or `RateLimited`.
     pub async fn graphql(&self, token: &str, query: &str, vars: Value) -> Result<Value> {
+        let (data, errors) = self.graphql_partial(token, query, vars).await?;
+        if errors.is_empty() { Ok(data) } else { Err(graphql_error(&errors)) }
+    }
+
+    /// As `graphql`, for a query whose fields stand alone: the data that came
+    /// back, and the errors of the fields that did not.
+    pub async fn graphql_partial(&self, token: &str, query: &str, vars: Value) -> Result<(Value, Vec<Value>)> {
         let body = serde_json::json!({ "query": query, "variables": vars });
         let url = format!("{}/graphql", self.api);
         let mut r = self.rest(token, Method::POST, &url, Some(&body), &[]).await?;
-        if let Some(errors) = r.body.get("errors").and_then(Value::as_array) {
-            if errors.iter().any(|e| e["type"] == "RATE_LIMITED") {
-                return Err(Error::RateLimited { until: self.rate().map_or(now() + 60, |r| r.1) });
-            }
-            let message = errors
-                .iter()
-                .filter_map(|e| e["message"].as_str())
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(Error::Api { status: 422, message });
+        let errors = take_array(&mut r.body["errors"]);
+        if errors.iter().any(|e| e["type"] == "RATE_LIMITED") {
+            return Err(Error::RateLimited { until: self.rate().map_or(now() + 60, |r| r.1) });
         }
-        Ok(r.body["data"].take())
+        Ok((r.body["data"].take(), errors))
     }
 
     /// The items of `resp` and of the pages its `Link` header leads to, at most
@@ -237,6 +237,12 @@ impl Pages<'_> {
         self.resume(&info);
         Ok(Some(nodes))
     }
+}
+
+/// Errors of a GraphQL answer as one.
+pub fn graphql_error(errors: &[Value]) -> Error {
+    let message = errors.iter().filter_map(|e| e["message"].as_str()).collect::<Vec<_>>().join("; ");
+    Error::Api { status: 422, message }
 }
 
 /// The items of a JSON array; empty for anything else.

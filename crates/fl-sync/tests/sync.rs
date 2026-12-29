@@ -1313,3 +1313,175 @@ async fn sync_now_asks_every_source_but_the_inbox() {
     assert_eq!(second[4], first[4], "the inbox");
     assert!(second[..4].iter().zip(&first).all(|(b, a)| b > a), "{first:?} {second:?}");
 }
+
+// ---- every inbox row opens (sync plan, step 4) -----------------------------
+
+/// Only the inbox is due, and no thread of it is new.
+async fn quiet_inbox() -> common::Env {
+    let env = common::env().await;
+    env.db
+        .write(|c| {
+            c.execute_batch(
+                "INSERT INTO sync_state (key, last_synced_at) VALUES
+                   ('repos', 4102444800), ('search', 4102444800), ('explore', 4102444800);",
+            )
+        })
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(304))
+        .with_priority(u8::MAX)
+        .mount(&env.server)
+        .await;
+    env
+}
+
+/// The question for the node ids of items GitHub knows by number.
+const LOOKUP: &str = "issueOrPullRequest(number:";
+
+async fn mount_lookup(env: &common::Env, answer: Value) {
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains(LOOKUP))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .mount(&env.server)
+        .await;
+}
+
+async fn poll_inbox(env: &common::Env) {
+    env.make_due(&[SourceKey::Inbox]);
+    env.engine.sync_once().await;
+}
+
+/// Threads without an item: number `n` of repo 1, `n` days old.
+fn unknown_threads(env: &common::Env, numbers: std::ops::Range<i64>) {
+    env.db
+        .write(|c| {
+            numbers.clone().try_for_each(|n| {
+                c.execute(
+                    "INSERT INTO notifications (id, repo_id, subject_type, title, reason, updated_at, subject_number)
+                     VALUES (?1, 1, 'Issue', 't', 'mention', ?2, ?3)",
+                    [5000 + n, 1_700_000_000 - n * 86_400, n],
+                )
+                .map(drop)
+            })
+        })
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_gets_its_item_when_the_item_syncs_later() {
+    let env = common::env().await;
+    env.db
+        .write(|c| {
+            c.execute_batch(
+                "INSERT INTO notifications (id, repo_id, subject_type, title, reason, updated_at, subject_number) VALUES
+                   ('9001', 1, 'PullRequest', 'this one', 'mention', 0, 2),
+                   ('9002', 1, 'PullRequest', 'another number', 'mention', 0, 3),
+                   ('9003', 2, 'PullRequest', 'another repository', 'mention', 0, 2),
+                   ('9004', 1, 'Release', 'no number', 'subscribed', 0, NULL);",
+            )
+        })
+        .unwrap();
+    mount_nodes(&env, ResponseTemplate::new(200).set_body_json(pr_answer("SUCCESS"))).await;
+    env.engine.refresh(vec![2]).await.unwrap();
+    let linked: String = env.q("SELECT group_concat(id || ':' || issue_id) FROM notifications WHERE issue_id = 2");
+    assert_eq!(linked, "9001:2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_of_an_unpinned_repository_gets_its_item() {
+    let env = quiet_inbox().await;
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "id": "9100", "unread": true, "reason": "mention", "updated_at": "2024-03-01T00:00:00Z",
+            "subject": { "title": "Far away", "type": "Issue", "url": "https://api.github.com/repos/x/far/issues/5" },
+            "repository": { "id": 9, "node_id": "R9", "name": "far", "owner": { "login": "x" } }
+        }])))
+        .mount(&env.server)
+        .await;
+    mount_lookup(&env, json!({ "data": { "i0": { "issueOrPullRequest": { "id": "I_500" } } } })).await;
+    let mut node = issue_node(500, 5, "2024-03-01T00:00:00Z");
+    node["__typename"] = json!("Issue");
+    node["repository"] = json!({ "databaseId": 9 });
+    mount_nodes(&env, ResponseTemplate::new(200).set_body_json(json!({ "data": { "nodes": [node] } }))).await;
+
+    poll_inbox(&env).await;
+    env.assert_all_synced().await;
+    assert_eq!(asked(&env, "repository(owner:\\\"x\\\",name:\\\"far\\\"){issueOrPullRequest(number:5)").await, 1);
+    assert_eq!(env.q::<Option<i64>>("SELECT issue_id FROM notifications WHERE id = '9100'"), Some(500));
+    assert_eq!(env.q::<i64>("SELECT pinned FROM repos WHERE id = 9"), 0);
+    assert_eq!(env.q::<String>("SELECT title FROM issues WHERE id = 500"), "Title 5");
+    assert!(env.emits(Scope::ISSUES) > 0 && env.emits(Scope::INBOX) > 1);
+
+    // It is in the cache now: the next poll has nothing to ask.
+    poll_inbox(&env).await;
+    assert_eq!(asked(&env, LOOKUP).await, 1);
+}
+
+/// One item is gone, one belongs to an organisation that keeps the app out,
+/// and one is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_github_refuses_is_asked_for_once() {
+    let env = quiet_inbox().await;
+    unknown_threads(&env, 2..5);
+    let error = |alias: &str, kind: &str| json!({ "type": kind, "path": [alias, "issueOrPullRequest"], "message": kind });
+    mount_lookup(
+        &env,
+        json!({
+            "data": { "i0": { "issueOrPullRequest": { "id": "P2" } }, "i1": { "issueOrPullRequest": null }, "i2": null },
+            "errors": [error("i1", "NOT_FOUND"), error("i2", "FORBIDDEN")]
+        }),
+    )
+    .await;
+    mount_nodes(&env, ResponseTemplate::new(200).set_body_json(pr_answer("SUCCESS"))).await;
+
+    poll_inbox(&env).await;
+    env.assert_all_synced().await;
+    assert_eq!(env.q::<Option<i64>>("SELECT issue_id FROM notifications WHERE id = '5002'"), Some(2));
+    poll_inbox(&env).await;
+    env.assert_all_synced().await;
+    assert_eq!(asked(&env, LOOKUP).await, 1);
+}
+
+/// Any other error says nothing about the item: the inbox shows it, and the
+/// next poll asks again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_that_failed_is_asked_for_again() {
+    let env = quiet_inbox().await;
+    unknown_threads(&env, 2..4);
+    mount_lookup(
+        &env,
+        json!({
+            "data": { "i0": { "issueOrPullRequest": { "id": "P2" } }, "i1": null },
+            "errors": [{ "path": ["i1"], "message": "Something went wrong" }]
+        }),
+    )
+    .await;
+    mount_nodes(&env, ResponseTemplate::new(200).set_body_json(pr_answer("SUCCESS"))).await;
+
+    poll_inbox(&env).await;
+    assert!(source(&env, SyncSource::Inbox).await.error.is_some());
+    assert_eq!(env.q::<Option<i64>>("SELECT issue_id FROM notifications WHERE id = '5002'"), Some(2), "the other one is there");
+    poll_inbox(&env).await;
+    assert_eq!(asked(&env, LOOKUP).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_asks_for_the_newest_fifty_items() {
+    let env = quiet_inbox().await;
+    unknown_threads(&env, 1000..1060);
+    // One that is done does not count.
+    env.db.write(|c| c.execute_batch("UPDATE notifications SET done = 1 WHERE id = '6059'")).unwrap();
+    mount_lookup(&env, json!({ "data": {} })).await;
+
+    poll_inbox(&env).await;
+    assert_eq!((asked(&env, "number:1000)").await, asked(&env, "number:1049)").await), (1, 1));
+    assert_eq!(asked(&env, "number:1050)").await, 0);
+    poll_inbox(&env).await;
+    assert_eq!((asked(&env, "number:1050)").await, asked(&env, "number:1058)").await), (1, 1));
+    assert_eq!(asked(&env, "number:1059)").await, 0);
+    poll_inbox(&env).await;
+    assert_eq!(asked(&env, LOOKUP).await, 2);
+}

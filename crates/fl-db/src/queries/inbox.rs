@@ -64,6 +64,29 @@ pub fn list(conn: &Connection, f: &InboxFilter, req: PageReq) -> rusqlite::Resul
     Ok(page(rows, req))
 }
 
+/// A thread in the inbox whose issue or pull request is not in the cache.
+pub struct MissingItem {
+    pub thread: String,
+    pub owner: String,
+    pub name: String,
+    pub number: i64,
+}
+
+pub fn missing_items_sql() -> String {
+    format!(
+        "SELECT n.id, r.owner, r.name, n.subject_number FROM notifications n JOIN repos r ON r.id = n.repo_id
+         WHERE n.issue_id IS NULL AND n.subject_number IS NOT NULL AND n.subject_refused = 0 AND {IN_INBOX}
+         ORDER BY n.updated_at DESC, n.id LIMIT 50"
+    )
+}
+
+/// The newest 50 items to ask GitHub for.
+pub fn missing_items(conn: &Connection) -> rusqlite::Result<Vec<MissingItem>> {
+    conn.prepare_cached(&missing_items_sql())?
+        .query_map([], |r| Ok(MissingItem { thread: r.get(0)?, owner: r.get(1)?, name: r.get(2)?, number: r.get(3)? }))?
+        .collect()
+}
+
 /// Unread notifications in the inbox (the rail badge).
 pub fn unread_count(conn: &Connection) -> rusqlite::Result<u32> {
     conn.query_row(

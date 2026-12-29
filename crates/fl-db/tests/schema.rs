@@ -36,6 +36,27 @@ fn labels_and_contributors_are_read_again_after_0014() {
     assert_eq!(kept, "explore:7,repo:7:issues,repos");
 }
 
+/// 0017: the number of a thread was never stored, so the inbox is read again.
+#[test]
+fn the_inbox_is_read_again_after_0017() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = fl_db::open_conn(&dir.path().join("t.db")).unwrap();
+    migrate::run_to(&mut conn, 16).unwrap();
+    conn.execute_batch(
+        "INSERT INTO repos (id, node_id, owner, name, updated_at) VALUES (1, 'R', 'o', 'r', 0);
+         INSERT INTO issues (id, node_id, repo_id, number, is_pr, state, title, created_at, updated_at)
+           VALUES (7, 'I', 1, 12, 0, 'open', 't', 0, 0);
+         INSERT INTO notifications (id, repo_id, subject_type, issue_id, title, reason, updated_at)
+           VALUES ('1', 1, 'Issue', 7, 't', 'mention', 0), ('2', 1, 'Issue', NULL, 't', 'mention', 0);
+         INSERT INTO sync_state (key, last_modified, last_synced_at) VALUES ('notifications', 'Fri', 5), ('repo:1:x', 'Fri', 5);",
+    )
+    .unwrap();
+    migrate::run_to(&mut conn, 17).unwrap();
+    let text = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+    assert_eq!(text("SELECT group_concat(id || ':' || COALESCE(subject_number, '')) FROM notifications"), "1:12,2:");
+    assert_eq!(text("SELECT group_concat(key) FROM sync_state WHERE last_modified IS NOT NULL"), "repo:1:x");
+}
+
 #[test]
 fn pragmas_are_set() {
     let (_d, db) = fresh();
@@ -148,7 +169,7 @@ fn empty_queries_succeed() {
 #[test]
 fn query_plans_use_indexes() {
     let (_d, db) = fresh();
-    let queries: [String; 15] = [
+    let queries: [String; 16] = [
         format!(
             "SELECT {} FROM issues i INDEXED BY issues_updated JOIN repos r ON r.id = i.repo_id
              LEFT JOIN users u ON u.id = i.author_id WHERE i.state = 'open'
@@ -171,6 +192,8 @@ fn query_plans_use_indexes() {
          WHERE r.pinned = 1 AND r.sync_enabled = 1 AND COALESCE(s.last_synced_at, 0) + 300 <= 0".into(),
         "SELECT id FROM labels WHERE repo_id = 1 AND name = 'bug'".into(),
         "SELECT id FROM issues WHERE repo_id = 1 AND number = 1".into(),
+        // The threads that wait for an item that syncs.
+        "SELECT id FROM notifications WHERE repo_id = 1 AND subject_number = 1 AND issue_id IS NULL".into(),
     ];
     let req = PageReq { offset: 0, limit: 50 };
     let state = Some(IssueState::Open);
@@ -187,6 +210,7 @@ fn query_plans_use_indexes() {
     let mut queries: Vec<(String, Vec<Value>)> = queries.map(|q| (q, Vec::new())).into();
     queries.extend(filters.iter().map(|f| queries::lists::issue_list_sql(f, req)));
     queries.push((queries::sync::repo_sources_sql(), Vec::new()));
+    queries.push((queries::inbox::missing_items_sql(), Vec::new()));
     queries.push((queries::explore::STARRED_BY_SQL.into(), vec![Value::Integer(1), Value::Integer(3)]));
     for grouped in [false, true] {
         for repo_id in [None, Some(1)] {

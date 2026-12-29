@@ -76,7 +76,7 @@ pub(super) async fn fetch_hits(gh: &Github, token: &str, db: &Arc<Db>, hits: &[H
 }
 
 /// Fetch the issues and PRs `node_ids` and write them, `NODES_BATCH` per call.
-async fn fetch_nodes(gh: &Github, token: &str, db: &Arc<Db>, node_ids: &[&str]) -> Result<()> {
+pub(super) async fn fetch_nodes(gh: &Github, token: &str, db: &Arc<Db>, node_ids: &[&str]) -> Result<()> {
     for batch in node_ids.chunks(NODES_BATCH) {
         let mut data = gh.graphql(token, NODES_QUERY, json!({ "ids": batch })).await?;
         let mut items: Vec<Value> = data["nodes"].as_array_mut().map(std::mem::take).unwrap_or_default();

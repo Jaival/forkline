@@ -35,7 +35,7 @@ mod write_items;
 pub use deep::{FIRST_SYNC_PAGES, deep};
 pub use explore::explore;
 pub use items::MAX_EXTRA_PAGES;
-pub use notifications::notifications;
+pub use notifications::{inbox_items, notifications};
 pub use repos::{AUTO_PIN_DAYS, AUTO_PIN_MAX, auto_pin, repos};
 pub use searches::{SEARCH_MAX_HITS, refresh, searches};
 

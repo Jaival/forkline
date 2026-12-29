@@ -80,6 +80,9 @@ pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &V
         is_pending(tx, "issues", id, "state")?,
         now(),
     ])?;
+    // The inbox may have told of this item before it was here.
+    tx.prepare_cached("UPDATE notifications SET issue_id = ?1 WHERE repo_id = ?2 AND subject_number = ?3 AND issue_id IS NULL")?
+        .execute([id, repo_id, number])?;
 
     if !is_pending(tx, "issues", id, "labels")? {
         let mut find = tx.prepare_cached("SELECT id FROM labels WHERE repo_id = ?1 AND name = ?2")?;

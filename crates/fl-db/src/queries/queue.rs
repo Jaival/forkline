@@ -147,7 +147,7 @@ pub fn queue_sql(q: &QueueQuery, cond: Option<&Cond>, req: PageReq) -> (String, 
         QueueKind::Inbox => {
             let group_first = if q.flat { "" } else { "2, " };
             format!(
-                "SELECT n.id, {INBOX_RANK}, n.issue_id, n.repo_id, r.owner || '/' || r.name, i.number, \
+                "SELECT n.id, {INBOX_RANK}, n.issue_id, n.repo_id, r.owner || '/' || r.name, COALESCE(i.number, n.subject_number), \
                  COALESCE(i.is_pr, n.subject_type = 'PullRequest'), i.state, n.title, u.login, \
                  d.check_state, n.updated_at, n.unread, {CHANGE_COLS} \
                  FROM {from_where} ORDER BY {group_first}n.updated_at DESC, n.id LIMIT ? OFFSET ?"

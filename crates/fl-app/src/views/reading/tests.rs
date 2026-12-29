@@ -121,6 +121,25 @@ fn selecting_an_issue_loads_its_comments(cx: &mut TestAppContext) {
     assert_eq!(comment_count(cx, &reading), Some(1));
 }
 
+/// A notification can come before its item (sync plan, step 4).
+#[gpui_kit::test]
+fn the_item_of_a_selected_row_shows_when_it_arrives(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    crate::test_support::write(cx, "UPDATE notifications SET issue_id = NULL, subject_number = 1 WHERE id = '102'", Scope::INBOX);
+    let (queue, reading) = panes(cx, handle, &ws);
+    select(cx, handle, &queue, "102");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let pane = reading.read(cx);
+        assert!(pane.shown.detail.is_none());
+        assert_eq!(pane.url().as_deref(), Some("https://github.com/o/a/issues/1"));
+    });
+    crate::test_support::write(cx, "UPDATE notifications SET issue_id = 1 WHERE id = '102'", Scope::INBOX | Scope::ISSUES | Scope::PR);
+    wait_for(cx, "issue detail", |cx| detail_id(cx, &reading) == Some(1));
+    cx.read(|cx| assert_eq!(queue.read(cx).selected_key(), Some("102")));
+}
+
 #[gpui_kit::test]
 fn selecting_an_unread_item_sets_last_viewed_at(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
