@@ -434,6 +434,7 @@ plan 3.
 - **GraphQL budget.** Steps 3 and 4 add requests. Stop and ask if a normal day
   of use would take more than half of the hourly limit.
 - **Lost changes.** `run_actions` and its queue stay as they are, except for
-  `queue::cancel` in step 7 (T3). If a step seems to need another change there,
-  stop and ask.
+  `queue::cancel` in step 7 (T3) and, agreed on 2026-12-26, the lookup of a
+  text whose answer was lost (migration 0018). If a step seems to need
+  another change there, stop and ask.
 - **Not testable here:** two real accounts. The tests cover it.

@@ -439,6 +439,182 @@ async fn a_change_waits_when_the_answer_is_not_json() {
     assert_eq!(env.q::<String>("SELECT state FROM issues WHERE id = 1"), "closed");
 }
 
+/// Each kind of text the user can send, the request that sends it, and how
+/// GitHub shows it. The one of the review also has a comment on a line.
+fn texts() -> [(Action, &'static str, serde_json::Value); 3] {
+    let inline = DraftReviewComment { path: "src/a.rs".into(), side: DiffSide::Right, line: 3, start_line: None, body_md: "nit".into() };
+    [
+        (
+            Action::Comment { issue_id: 1, body_md: "hi\nyou".into() },
+            "/repos/o/r/issues/1/comments",
+            json!({ "databaseId": 700, "viewerDidAuthor": true, "body": "hi\r\nyou", "bodyHTML": "<p>hi</p>" }),
+        ),
+        (
+            Action::SubmitReview { pr_id: 2, event: ReviewEvent::Approve, body_md: String::new(), comments: vec![inline] },
+            "/repos/o/r/pulls/2/reviews",
+            json!({ "databaseId": 700, "viewerDidAuthor": true, "body": "", "state": "APPROVED",
+                    "comments": { "nodes": [{ "path": "src/a.rs", "body": "nit" }] } }),
+        ),
+        (
+            Action::ReplyThread { thread_id: 50, body_md: "ok".into() },
+            "addPullRequestReviewThreadReply",
+            json!({ "databaseId": 700, "viewerDidAuthor": true, "body": "ok", "bodyHTML": "<p>ok</p>" }),
+        ),
+    ]
+}
+
+/// GitHub took the text and gave it this id.
+fn took(id: i64) -> ResponseTemplate {
+    let reply = json!({ "addPullRequestReviewThreadReply": { "comment": { "databaseId": id } } });
+    ResponseTemplate::new(200).set_body_json(json!({ "id": id, "data": reply }))
+}
+
+fn answer(sends: &str, answer: ResponseTemplate) -> Mock {
+    match sends.starts_with('/') {
+        true => Mock::given(method("POST")).and(path(sends)).respond_with(answer),
+        false => Mock::given(method("POST")).and(body_string_contains(sends)).respond_with(answer),
+    }
+}
+
+/// The first answer to `sends` is lost. After it GitHub shows `shown`.
+async fn lose_the_answer(env: &common::Env, sends: &str, shown: &[serde_json::Value]) {
+    let lost = ResponseTemplate::new(200).set_body_raw("<html>", "text/html");
+    answer(sends, lost).up_to_n_times(1).mount(&env.server).await;
+    answer(sends, took(701)).mount(&env.server).await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("viewerDidAuthor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "node": { "texts": { "nodes": shown } } } })))
+        .mount(&env.server)
+        .await;
+}
+
+/// How often the request `sends` went out.
+async fn sent(env: &common::Env, sends: &str) -> usize {
+    let requests = env.server.received_requests().await.unwrap();
+    requests.iter().filter(|r| r.url.path() == sends || String::from_utf8_lossy(&r.body).contains(sends)).count()
+}
+
+/// GitHub's comment, review and reply with this id are in the database.
+fn add_texts(env: &common::Env, id: i64) {
+    let sql = format!(
+        "INSERT INTO comments (id, issue_id, body_html, created_at, updated_at) VALUES ({id}, 1, '<p>hi</p>', 0, 0);
+         INSERT INTO reviews (id, pr_id, state, submitted_at) VALUES ({id}, 2, 'APPROVED', 0);
+         INSERT INTO review_comments (id, thread_id, body_md, created_at) VALUES ({id}, 50, 'x', 0);"
+    );
+    env.db.write(|c| c.execute_batch(&sql)).unwrap();
+}
+
+fn all_due(env: &common::Env) {
+    env.db.write(|c| c.execute_batch("UPDATE action_queue SET next_attempt_at = 0")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_that_github_has_is_not_sent_again() {
+    for (action, sends, shown) in texts() {
+        let env = common::env().await;
+        lose_the_answer(&env, sends, &[shown]).await;
+        env.engine.enqueue(action.clone()).await.unwrap();
+        env.engine.process_actions().await.unwrap();
+        assert_eq!(env.q::<String>("SELECT state FROM action_queue"), "pending", "{action:?}");
+        // Sync read it before the next try.
+        add_texts(&env, 700);
+        all_due(&env);
+        env.engine.process_actions().await.unwrap();
+        assert_eq!(sent(&env, sends).await, 1, "{action:?}");
+        assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue"), 0, "{action:?}");
+        if let Action::Comment { .. } = action {
+            assert_eq!(env.q::<String>("SELECT group_concat(id || body_html) FROM comments"), "700<p>hi</p>");
+        }
+        // The tray says that it was sent.
+        let tasks = env.engine.tasks().await.unwrap();
+        assert!(tasks.iter().any(|t| matches!(t.state, TaskState::Over { .. })), "{action:?}: {tasks:?}");
+    }
+}
+
+/// What GitHub shows is by someone else, is another text, or was there before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_that_github_does_not_have_is_sent_again() {
+    for (action, sends, shown) in texts() {
+        let env = common::env().await;
+        add_texts(&env, 600);
+        let but = |key: &str, value: serde_json::Value| {
+            let mut other = shown.clone();
+            other[key] = value;
+            other
+        };
+        let others = [but("viewerDidAuthor", json!(false)), but("body", json!("another")), but("databaseId", json!(600))];
+        lose_the_answer(&env, sends, &others).await;
+        env.engine.enqueue(action.clone()).await.unwrap();
+        env.engine.process_actions().await.unwrap();
+        all_due(&env);
+        env.engine.process_actions().await.unwrap();
+        assert_eq!(sent(&env, sends).await, 2, "{action:?}");
+        assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue"), 0, "{action:?}");
+    }
+}
+
+/// The same text twice: the first one on GitHub is not the second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_equal_text_sent_before_does_not_stand_for_a_lost_one() {
+    for (action, sends, shown) in texts() {
+        let env = common::env().await;
+        answer(sends, took(700)).up_to_n_times(1).mount(&env.server).await;
+        lose_the_answer(&env, sends, &[shown]).await;
+        for _ in 0..2 {
+            env.engine.enqueue(action.clone()).await.unwrap();
+            env.engine.process_actions().await.unwrap();
+        }
+        all_due(&env);
+        env.engine.process_actions().await.unwrap();
+        assert_eq!(sent(&env, sends).await, 3, "{action:?}");
+        // The local rows have GitHub's ids, also where a comment names its review.
+        let (table, id) = match &action {
+            Action::Comment { .. } => ("comments", "id"),
+            Action::SubmitReview { .. } => ("review_comments", "review_id"),
+            _ => ("review_comments", "id"),
+        };
+        let ids = format!("SELECT group_concat(id) FROM (SELECT {id} AS id FROM {table} ORDER BY 1)");
+        assert_eq!(env.q::<String>(&ids), "700,701", "{action:?}");
+    }
+}
+
+/// The app ends after GitHub took the comment and before its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_is_not_sent_again_after_a_crash() {
+    let env = common::env().await;
+    let [(action, sends, shown), ..] = texts();
+    let slow = ResponseTemplate::new(201).set_body_json(json!({ "id": 700 })).set_delay(Duration::from_secs(30));
+    Mock::given(method("POST")).and(path(sends)).respond_with(slow).with_priority(1).mount(&env.server).await;
+    env.engine.enqueue(action).await.unwrap();
+    let engine = env.engine.clone();
+    let pass = tokio::spawn(async move { engine.process_actions().await });
+    while sent(&env, sends).await == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    pass.abort();
+    env.db.write(|c| fl_sync::queue::reset_in_flight(c)).unwrap();
+
+    lose_the_answer(&env, sends, &[shown]).await;
+    env.engine.process_actions().await.unwrap();
+    assert_eq!(sent(&env, sends).await, 1);
+    assert_eq!(env.q::<i64>("SELECT id FROM comments"), 700);
+}
+
+/// Only an answer to the question tells whether GitHub has the comment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_waits_while_github_does_not_say_if_it_has_it() {
+    let env = common::env().await;
+    let [(action, sends, _), ..] = texts();
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(502)).mount(&env.server).await;
+    env.engine.enqueue(action).await.unwrap();
+    for _ in 0..3 {
+        env.engine.process_actions().await.unwrap();
+        all_due(&env);
+    }
+    assert_eq!(sent(&env, sends).await, 1);
+    assert_eq!(env.q::<String>("SELECT state FROM action_queue"), "pending");
+}
+
 /// Every row an action can touch, as text.
 fn rows(env: &common::Env) -> Vec<String> {
     let tables = [

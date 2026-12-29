@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use fl_types::{Action, ActionId, FailedAction, Scope};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Engine;
 use crate::queue::{self, Request};
@@ -130,11 +130,7 @@ impl Engine {
                     continue;
                 }
             };
-            let a = action.clone();
-            let sent = match read(&self.db, move |c| queue::plan(c, &a)).await {
-                Ok(req) => self.send(&token, req).await,
-                Err(e) => Err(e),
-            };
+            let sent = self.send(&token, id, &action).await;
             handled += 1;
             let stop = match sent {
                 Ok(resp) => {
@@ -161,14 +157,22 @@ impl Engine {
         Ok(handled)
     }
 
-    async fn send(&self, token: &str, req: Request) -> Result<Value> {
+    /// Send `action`, unless an earlier try already brought it to GitHub.
+    async fn send(&self, token: &str, id: ActionId, action: &Action) -> Result<Value> {
+        let a = action.clone();
+        let (req, lookup) = write(&self.db, move |c| Ok((queue::plan(c, &a)?, queue::lookup(c, id, &a)?))).await?;
         // For the tray. Read before the request: once GitHub has the change,
         // nothing may come between that and its end in the queue.
         let task = self.sending().await;
         self.emit(Scope::SYNC);
-        let answer = match req {
-            Request::Rest { method, path, body } => self.gh.rest(token, method, &path, body.as_ref(), &[]).await?.body,
-            Request::Graphql { query, vars } => self.gh.graphql(token, query, vars).await?,
+        let found = match lookup {
+            Some(l) => queue::find(action, l.after, &self.gh.graphql(token, l.query, json!({ "id": l.node })).await?),
+            None => None,
+        };
+        let answer = match (found, req) {
+            (Some(found), _) => found,
+            (None, Request::Rest { method, path, body }) => self.gh.rest(token, method, &path, body.as_ref(), &[]).await?.body,
+            (None, Request::Graphql { query, vars }) => self.gh.graphql(token, query, vars).await?,
         };
         if let Some(task) = task {
             self.rt().sent(task);
