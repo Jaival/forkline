@@ -1,7 +1,8 @@
 # Plan 3 of 3: motion
 
-Date: 2026-12-24. Status: draft. Starts after `sync-plan.md` is merged: it
-animates the timeline of plan 1 and the sync ring of plan 2.
+Date: 2026-12-24. Status: approved on 2026-12-29 with the prototype
+(`prototypes/motion.html`); step 1 is done, step 2 is next. It animates the
+timeline of plan 1 and the sync ring of plan 2.
 
 Background: `docs/research/gpui-animation.md`. Current helpers:
 `crates/fl-ui/src/motion.rs`, `crates/fl-app/src/motion.rs`.
@@ -52,7 +53,17 @@ stands out.
 
 ## The animations
 
-Durations are starting values; the prototype settles them.
+Decision, 2026-12-29: all 20 stay, at the durations below. The prototype shows
+each one; its source is the reference for order and overlap (`at` and `d` are
+parts of the duration).
+
+| # | Versions in the prototype | Chosen |
+|---|---|---|
+| A4 | From the button, only at the line | Only at the line: a stroke across the whole pane distracts |
+| C1 | Short slide (40 px and a fade), full slide | Short slide: it happens often |
+
+C2 is the one to watch: it plays on every `j` / `k`. If it reads as flicker in
+the app, it goes.
 
 **A. The line (what makes it Forkline)**
 
@@ -61,9 +72,9 @@ Durations are starting values; the prototype settles them.
 | A1 | A pull request opens | The stem grows down from the title; the visible branches come out one after the other | 240 |
 | A2 | Something new arrives while you read | The stem gets longer, a branch bends out, its dot lands, the text fades in | 280 |
 | A3 | You merge | The branch bends back and joins the stem, which turns the merged colour from there | 420 |
-| A4 | You approve | A branch grows from the review button up to the line; the check mark draws itself | 320 |
+| A4 | You approve | A branch grows out of the line; its dot lands and the check mark draws itself | 320 |
 | A5 | The last inbox item is done | The branch joins the stem on the empty page, once | 500 |
-| A6 | Launch and first sync | The logo's line fills as repositories arrive | by progress |
+| A6 | First sync after sign-in | The logo's line fills as repositories arrive | 260 a step |
 
 **B. Lists**
 
@@ -79,7 +90,7 @@ Durations are starting values; the prototype settles them.
 
 | # | When | What you see | ms |
 |---|---|---|---|
-| C1 | `D`, Thread to Diff | The inbox list leaves to the left, the file list enters from the right; back is the reverse | 160 |
+| C1 | `D`, Thread to Diff | The inbox list leaves to the left, the file list enters from the right, 40 px with a fade; back is the reverse | 160 |
 | C2 | Next or previous item | The new title and text fade in 6 px from the side you move to | 110 |
 | C3 | Checks, commits, a resolved comment open | Height grows from the line | 140 |
 | C4 | Reply opens | The bar grows into the text field in place | 160 |
@@ -89,8 +100,8 @@ Durations are starting values; the prototype settles them.
 | # | When | What you see | ms |
 |---|---|---|---|
 | D1 | A file is marked viewed | The check mark draws itself, the progress moves | 160 |
-| D2 | Checks run | The ring fills by finished checks; at the end it closes to a check mark or a cross | by progress |
-| D3 | Sync | The avatar ring moves to the new value and fades when done | by progress |
+| D2 | Checks run | The ring fills by finished checks; at the end it closes to a check mark or a cross | 200 a step |
+| D3 | Sync | The avatar ring moves to the new value and fades when done | 260 a step |
 | D4 | The theme changes | Colours blend | 180 |
 | D5 | A number changes (unread, checks) | The new number slides in | 120 |
 
@@ -100,11 +111,11 @@ goes.
 
 ## Steps
 
-### 1. Prototype
+### 1. Prototype (done)
 
-`prototypes/motion.html`: A1-A5, B1-B3 and C1 on the approved layout, each
-with a replay button and a speed control. The user picks what stays and how
-fast. Everything after this step follows that choice.
+`prototypes/motion.html`: all 20 on the approved layout, with a speed control.
+The choices are under "The animations". It runs in a browser, so it says
+nothing about the frame rate in GPUI.
 
 ### 2. Tools
 
