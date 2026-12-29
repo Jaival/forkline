@@ -18,8 +18,9 @@
 //! under the last line. The add button shows only while lines are selected:
 //! with a handler set the `Diff` builds one per visible line every frame, which
 //! halves the scroll rate. "Add to review" keeps the comment as a draft for
-//! the PR (`crate::drafts`, memory only, kept across item switches); the `R`
-//! composer sends the drafts with the review (`SubmitReview.comments`).
+//! the PR (`crate::drafts`, memory only, kept across item switches, as is the
+//! text of the open box); the `R` composer sends the drafts with the review
+//! (`SubmitReview.comments`).
 
 mod cards;
 mod comments;

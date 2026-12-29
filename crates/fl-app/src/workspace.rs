@@ -927,7 +927,7 @@ fn show_active(save_layout: bool, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Closing the window with unsent inline drafts or replies asks first: they
+/// Closing the window with unsent inline comments or replies asks first: they
 /// live in memory only. "Quit" closes the window (the app quits with its last
 /// one).
 fn warn_on_quit(window: &mut Window, cx: &App) {

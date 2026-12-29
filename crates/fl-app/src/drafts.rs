@@ -1,5 +1,5 @@
 //! What the user wrote and did not send yet, for the session: the inline
-//! review comments per pull request, and the text of each reply field.
+//! review comments per pull request, and the text of each open field.
 //! Each account's `Store` has its own: issue ids are GitHub's, so two
 //! accounts can cache the same pull request.
 //!
@@ -8,31 +8,35 @@
 //! them, queue rows mark PRs that have some, and quit warns. New commits on
 //! the PR leave them where they are.
 //!
-//! A reply field keeps its text here with each change, and opens with it when
-//! it is on show again. The text of a cancelled comment comes back the same
-//! way.
+//! A field keeps its text here with each change, and opens with it when it is
+//! on show again. The text of a cancelled comment comes back the same way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fl_types::{Action, DraftReviewComment, IssueId};
+use gpui_kit::component::diff::DiffLineRange;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{App, Context, Entity, Window};
 
-/// A reply field, by what it answers.
+/// A field the user writes in, by what the text is for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Field {
-    /// An issue or pull request.
+    /// A reply to an issue or pull request.
     Item(IssueId),
-    /// A review thread.
+    /// A reply to a review thread.
     Thread(i64),
+    /// The new inline comment of a pull request, before it is a draft.
+    Inline(IssueId),
 }
 
 #[derive(Default)]
 pub struct Drafts {
     by_pr: HashMap<IssueId, Vec<DraftReviewComment>>,
-    /// The texts of the reply fields, until the user sends or closes the
-    /// field: another item can come on show before that. Never blank.
+    /// The texts of the fields, until the user sends or closes the field:
+    /// another item can come on show before that. Never blank.
     texts: HashMap<Field, String>,
+    /// The lines of the last `Field::Inline`, also after its text is gone.
+    inline_lines: HashMap<IssueId, DiffLineRange>,
 }
 
 /// How much is not sent yet.
@@ -77,7 +81,12 @@ impl Drafts {
     }
 
     pub fn unsent(&self) -> Unsent {
-        Unsent { comments: self.by_pr.values().map(Vec::len).sum(), prs: self.by_pr.len(), replies: self.texts.len() }
+        let inline: Vec<_> = self.texts.keys().filter_map(|f| if let Field::Inline(pr) = f { Some(pr) } else { None }).collect();
+        Unsent {
+            comments: self.by_pr.values().map(Vec::len).sum::<usize>() + inline.len(),
+            prs: self.by_pr.keys().chain(inline.iter().copied()).collect::<HashSet<_>>().len(),
+            replies: self.texts.len() - inline.len(),
+        }
     }
 
     /// `(pr_id, draft_count)` for every PR with unsent drafts, sorted by id.
@@ -158,6 +167,17 @@ impl Drafts {
         }
         cx.notify();
     }
+
+    /// `keep_text` for the new inline comment of `pr`, which is on `lines`.
+    pub fn keep_inline(&mut self, pr: IssueId, lines: DiffLineRange, text: &str, cx: &mut Context<Self>) {
+        self.inline_lines.insert(pr, lines);
+        self.keep_text(Field::Inline(pr), text, cx);
+    }
+
+    /// The lines of the new inline comment of `pr`, if it has a text.
+    pub fn inline_lines(&self, pr: IssueId) -> Option<&DiffLineRange> {
+        self.inline_lines.get(&pr).filter(|_| self.has_text(Field::Inline(pr)))
+    }
 }
 
 /// Put the text of `field` into its box, which has none yet or an old one: a
@@ -179,7 +199,7 @@ pub fn fill(drafts: &Entity<Drafts>, field: Field, input: &Entity<TextareaState>
 
 #[cfg(test)]
 mod tests {
-    use super::Unsent;
+    use super::{Drafts, Field, Unsent};
 
     #[test]
     fn the_warning_names_what_is_lost() {
@@ -188,5 +208,21 @@ mod tests {
         assert_eq!(warning(1, 1, 0).unwrap(), "1 inline comment not sent yet");
         assert_eq!(warning(0, 0, 2).unwrap(), "2 replies not sent yet");
         assert_eq!(warning(3, 2, 1).unwrap(), "3 inline comments on 2 pull requests and 1 reply not sent yet");
+    }
+
+    /// Issue 3 has a draft and a comment that is not one yet.
+    #[test]
+    fn an_unfinished_comment_counts_as_a_comment() {
+        let draft = fl_types::DraftReviewComment {
+            path: "a.txt".into(),
+            side: fl_types::DiffSide::Right,
+            line: 1,
+            start_line: None,
+            body_md: "x".into(),
+        };
+        let texts = [Field::Inline(3), Field::Inline(4), Field::Item(3), Field::Thread(3)].map(|f| (f, "x".to_owned()));
+        let drafts = Drafts { by_pr: [(3, vec![draft])].into(), texts: texts.into(), ..Drafts::default() };
+        let unsent = drafts.unsent();
+        assert_eq!((unsent.comments, unsent.prs, unsent.replies), (3, 2, 2));
     }
 }

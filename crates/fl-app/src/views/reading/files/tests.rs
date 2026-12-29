@@ -7,7 +7,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, Focusable as
 use super::{DiffFile, FilesTab, Load};
 use crate::test_support::{cancel_change, click_now, press_now, write};
 use crate::view_ref::ViewRef;
-use crate::views::reading::tests::{SEED, active_pane, is_pr_detail, panes, read_db, select, wait_for};
+use crate::views::reading::tests::{SEED, active_pane, is_pr_detail, open_pr_in, panes, read_db, select, wait_for};
 use crate::views::reading::{PaneTab, ReadingPane};
 use crate::workspace::Workspace;
 
@@ -421,6 +421,19 @@ fn the_text_of_a_cancelled_reply_goes_back_to_its_thread(cx: &mut TestAppContext
 }
 
 /// The box of another thread opens before the text is sent.
+/// Another item, and back to the files of the pull request.
+fn away_and_back(cx: &mut TestAppContext, handle: AnyWindowHandle, reading: &Entity<ReadingPane>) -> Entity<FilesTab> {
+    click_now(cx, handle, "reading-mode-thread");
+    click_now(cx, handle, ("queue-row", 1usize));
+    wait_for(cx, "issue detail", |cx| cx.read(|cx| reading.read(cx).shown.files.is_none()));
+    click_now(cx, handle, ("queue-row", 0usize));
+    wait_for(cx, "PR detail", |cx| is_pr_detail(cx, reading));
+    press_now(cx, handle, "d");
+    let tab = files_tab(cx, reading);
+    wait_for(cx, "files ready", |cx| ready(cx, &tab));
+    tab
+}
+
 #[gpui_kit::test]
 fn a_written_reply_waits_for_its_thread(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -438,15 +451,7 @@ fn a_written_reply_waits_for_its_thread(cx: &mut TestAppContext) {
     write_reply(cx, 0, " in v2");
     assert_eq!(reply_text(cx, handle, &tab), Some((1, "fixed in v2".into())));
 
-    // Another item, and back.
-    click_now(cx, handle, "reading-mode-thread");
-    click_now(cx, handle, ("queue-row", 1usize));
-    wait_for(cx, "issue detail", |cx| cx.read(|cx| reading.read(cx).shown.files.is_none()));
-    click_now(cx, handle, ("queue-row", 0usize));
-    wait_for(cx, "PR detail", |cx| is_pr_detail(cx, &reading));
-    press_now(cx, handle, "d");
-    let tab = files_tab(cx, &reading);
-    wait_for(cx, "files ready", |cx| ready(cx, &tab));
+    let tab = away_and_back(cx, handle, &reading);
     assert_eq!(reply_text(cx, handle, &tab), Some((1, "fixed in v2".into())));
     // One box at a time: the next text shows when this one is closed.
     click_now(cx, handle, "thread-reply-cancel");
@@ -465,6 +470,12 @@ fn open_composer(cx: &mut TestAppContext, handle: AnyWindowHandle, tab: &Entity<
         window.render_frame(cx);
     })
     .unwrap();
+}
+
+/// The open comment box: its file, its lines and its text.
+fn comment_box(cx: &mut TestAppContext, handle: AnyWindowHandle, tab: &Entity<FilesTab>) -> Option<(DiffLineRange, String)> {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.read(|cx| tab.read(cx).composer.as_ref().map(|(lines, state)| (lines.clone(), state.read(cx).value().to_string())))
 }
 
 fn drafts(cx: &mut TestAppContext, tab: &Entity<FilesTab>) -> Vec<fl_types::DraftReviewComment> {
@@ -581,6 +592,66 @@ fn escape_cancels_the_box_and_remove_drops_a_draft(cx: &mut TestAppContext) {
     assert!(drafts(cx, &tab).is_empty());
 }
 
+/// It is not a draft before "Add to review".
+#[gpui_kit::test]
+fn a_written_comment_waits_for_its_pr(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    let two = DiffLineRange::new("b.txt", DiffSide::Modified, 2, 3);
+    open_composer(cx, handle, &tab, two.clone());
+    cx.update_window(handle, |_, window, cx| window.input("why", cx)).unwrap();
+    let tab = away_and_back(cx, handle, &reading);
+    assert_eq!(comment_box(cx, handle, &tab), Some((two, "why".into())));
+    assert!(drafts(cx, &tab).is_empty());
+
+    // Moved to another line, it waits there.
+    let one = DiffLineRange::new("a.txt", DiffSide::Original, 2, 2);
+    open_composer(cx, handle, &tab, one.clone());
+    let tab = away_and_back(cx, handle, &reading);
+    assert_eq!(comment_box(cx, handle, &tab), Some((one.clone(), "why".into())));
+
+    // The user goes on at its end, and adds it.
+    open_composer(cx, handle, &tab, one);
+    cx.update_window(handle, |_, window, cx| window.input(" two", cx)).unwrap();
+    press_now(cx, handle, "ctrl-enter");
+    let tab = away_and_back(cx, handle, &reading);
+    assert_eq!(comment_box(cx, handle, &tab), None);
+    let added = drafts(cx, &tab);
+    assert_eq!(added.len(), 1);
+    assert_eq!((added[0].path.as_str(), added[0].line, added[0].body_md.as_str()), ("a.txt", 2, "why two"));
+}
+
+#[gpui_kit::test]
+fn two_views_of_a_pr_have_one_comment_box(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, beside) = open_files(cx, handle, &ws);
+    let back = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.go_back(window, cx))).unwrap();
+        comment_box(cx, handle, &beside)
+    };
+    let two = DiffLineRange::new("b.txt", DiffSide::Modified, 2, 3);
+    open_composer(cx, handle, &beside, two.clone());
+    cx.update_window(handle, |_, window, cx| window.input("why", cx)).unwrap();
+
+    let reading = open_pr_in(cx, handle, &ws, 3);
+    reading.update(cx, |pane, cx| pane.set_tab(PaneTab::Files, cx));
+    let own = files_tab(cx, &reading);
+    wait_for(cx, "files ready", |cx| ready(cx, &own));
+    assert_eq!(comment_box(cx, handle, &own), Some((two, "why".into())));
+    let one = DiffLineRange::new("a.txt", DiffSide::Modified, 2, 2);
+    open_composer(cx, handle, &own, one.clone());
+    cx.update_window(handle, |_, window, cx| window.input(" two", cx)).unwrap();
+    assert_eq!(back(cx), Some((one.clone(), "why two".into())));
+
+    open_pr_in(cx, handle, &ws, 3);
+    open_composer(cx, handle, &own, one);
+    press_now(cx, handle, "ctrl-enter");
+    assert_eq!(back(cx), None, "it is a draft");
+    assert_eq!(drafts(cx, &beside).len(), 1);
+}
+
 #[gpui_kit::test]
 fn the_comment_button_opens_the_box_for_the_selected_lines(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -672,6 +743,22 @@ fn quit_with_drafts_asks_first(cx: &mut TestAppContext) {
     window.simulate_prompt_answer("Quit");
     cx.run_until_parked();
     assert!(cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui_kit::test]
+fn quit_with_a_written_comment_asks_first(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    open_composer(cx, handle, &tab, DiffLineRange::new("b.txt", DiffSide::Modified, 2, 2));
+    cx.update_window(handle, |_, window, cx| window.input("why", cx)).unwrap();
+    let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(!window.simulate_close());
+    window.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    // The user drops it.
+    press_now(cx, handle, "escape");
+    assert!(window.simulate_close());
 }
 
 /// "Hide secrets in code" changes only the font: the diff draws the line in
