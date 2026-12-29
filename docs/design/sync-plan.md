@@ -93,6 +93,17 @@ callers. Data that is already missing: clear the saved
 **Verify:** a test where the overview request fails once; the labels are there
 after the next pass.
 
+**As built (2026-12-24):**
+
+- `list_cached` returns whether the list changed. Own and starred repositories
+  are now two transactions, one per list, so a failed star list no longer
+  loses the own list.
+- Each step is its own pull request, so each step that changes the schema gets
+  its own migration. `0014` only clears the ETags; steps 2 to 4 use the next
+  numbers where this plan says `0014`.
+- Not repaired: an issue that was synced while its label was missing gets the
+  label when the issue changes next.
+
 ### 2. State per source (problems 3, 4, 10)
 
 - `sync_state` gets `failed_at` and `error`. A failure no longer touches

@@ -17,13 +17,20 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_merge_method.sql"),
     include_str!("../migrations/0012_repo_color.sql"),
     include_str!("../migrations/0013_search_hits.sql"),
+    include_str!("../migrations/0014_reread_labels.sql"),
 ];
 
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {
+    run_to(conn, LATEST)
+}
+
+/// Stop at `version`, so a test can put rows in an older database and then
+/// migrate them.
+pub fn run_to(conn: &mut Connection, version: i64) -> rusqlite::Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+    for (i, sql) in MIGRATIONS.iter().enumerate().take(version as usize).skip(current as usize) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
