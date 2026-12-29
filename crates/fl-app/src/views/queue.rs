@@ -157,7 +157,7 @@ pub struct Queue {
     /// unless Undo drops the task first.
     pending_done: Vec<String>,
     _done_timer: Option<Task<()>>,
-    _store: [Subscription; 3],
+    _store: [Subscription; 4],
     _input: Subscription,
     /// Rows mark PRs with unsent inline drafts.
     _drafts: Subscription,
@@ -209,6 +209,12 @@ impl Queue {
             store::on_change(cx, &store, Scope::REPOS, |this, cx| {
                 this.repos = pinned_repos(this.store.read(cx).db());
                 cx.notify();
+            }),
+            // "Still syncing" ends with the first sync, also of an empty repo.
+            store::on_change(cx, &store, Scope::SYNC, |this, cx| {
+                if this.syncing {
+                    this.reload(cx);
+                }
             }),
         ];
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter: is:open author:@me label:bug text"));

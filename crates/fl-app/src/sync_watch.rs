@@ -19,11 +19,6 @@ use crate::accounts::Accounts;
 use crate::store::{self, Notice, Store};
 use crate::sync_text;
 
-/// The relative time ticks once a second; the status itself is refetched on
-/// a `sync` change and every `REFETCH_EVERY` ticks.
-const TICK: Duration = Duration::from_secs(1);
-const REFETCH_EVERY: u32 = 10;
-
 pub enum SyncEvent {
     /// Show the sign-in dialog.
     SignIn,
@@ -55,6 +50,7 @@ pub struct SyncWatch {
     /// A sign-out is running (or handing off to another account): suppress
     /// auto-opening the sign-in dialog until we know whether we stay here.
     signing_out: bool,
+    /// Waits for the next redraw; see [`Self::tick`].
     _tick: Task<()>,
     _subscriptions: [Subscription; 3],
 }
@@ -70,30 +66,12 @@ struct Other {
 
 impl SyncWatch {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        let subscription = store::on_change(cx, &store, Scope::SYNC, |this: &mut Self, cx| this.refetch(cx));
+        // The status counts the pinned repositories too.
+        let subscription = store::on_change(cx, &store, Scope::SYNC | Scope::REPOS, |this: &mut Self, cx| this.refetch(cx));
         let notices = cx.subscribe(&store, |this, _, ev: &Notice, cx| {
             this.show_notice(ev.0.clone(), cx);
         });
         let accounts = cx.observe_global::<Accounts>(|this, cx| this.watch_others(cx));
-        let tick = cx.spawn(async move |this, cx| {
-            let mut n = 0u32;
-            loop {
-                cx.background_executor().timer(TICK).await;
-                n += 1;
-                let alive = this.update(cx, |this, cx| {
-                    if n.is_multiple_of(REFETCH_EVERY) {
-                        this.refetch(cx);
-                        for ix in 0..this.others.len() {
-                            this.refetch_other(ix, cx);
-                        }
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
         let mut this = Self {
             store,
             status: None,
@@ -104,12 +82,33 @@ impl SyncWatch {
             toast: false,
             others: Vec::new(),
             signing_out: false,
-            _tick: tick,
+            _tick: Task::ready(()),
             _subscriptions: [subscription, notices, accounts],
         };
+        this.tick(cx);
         this.refetch(cx);
         this.watch_others(cx);
         this
+    }
+
+    /// Redraw when the age of the last sync reads differently: each second in
+    /// its first minute, then once a minute. That also redraws the window, and
+    /// with it the ages in its lists.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let age = self.status.as_ref().and_then(|s| s.last_synced_at).map(|at| (fl_sync::now() - at).max(0));
+        let wait = match age {
+            Some(..60) => 1,
+            Some(age) => 60 - age.unsigned_abs() % 60,
+            None => 60,
+        };
+        let timer = cx.background_executor().timer(Duration::from_secs(wait));
+        self._tick = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.tick(cx);
+                cx.notify();
+            });
+        });
     }
 
     /// Sign-in state, once read.
@@ -210,6 +209,7 @@ impl SyncWatch {
                         this.popover = None;
                     }
                     this.status = Some(status);
+                    this.tick(cx);
                     this.failed = failed;
                     if let Some(auth) = auth {
                         this.set_auth(auth, cx);
@@ -381,7 +381,9 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
     use gpui_kit::test::TestWindowExt as _;
 
-    use crate::test_support::{open_seeded, query_i64, wait_for};
+    use fl_types::Scope;
+
+    use crate::test_support::{open_seeded, query_i64, wait_for, write};
 
     // Two comments that failed for good (their local rows were rolled back).
     const SEED: &str = r#"
@@ -392,6 +394,51 @@ mod tests {
         INSERT INTO action_queue(id,kind,payload_json,target_table,target_id,state,attempts,next_attempt_at,last_error,created_at,summary) VALUES
           (7,'comment','{"kind":"comment","issue_id":1,"body_md":"first"}','issues',1,'failed',5,1,'GitHub 422: nope',1,'Comment on o/a#1'),
           (8,'comment','{"kind":"comment","issue_id":1,"body_md":"second"}','issues',1,'failed',5,2,'GitHub 422: nope',2,'Comment on o/a#1');"#;
+
+    /// Pass one second at a time; how often the watch redrew.
+    fn redraws(cx: &mut TestAppContext, watch: &gpui_kit::Entity<super::SyncWatch>, secs: u32) -> usize {
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let redraw = count.clone();
+        let _watching = cx.update(|cx| cx.observe(watch, move |_, _| redraw.set(redraw.get() + 1)));
+        for _ in 0..secs {
+            cx.executor().advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        count.get()
+    }
+
+    #[gpui_kit::test]
+    fn the_status_redraws_each_second_only_while_it_shows_seconds(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let synced = |ago: i64| {
+            let at = fl_sync::now() - ago;
+            format!("INSERT OR REPLACE INTO sync_state(key, last_synced_at) VALUES ('notifications', {at}), ('search', {at});")
+        };
+        let (_, ws) = open_seeded(cx, dir.path(), &synced(0));
+        let watch = cx.read(|cx| ws.read(cx).sync_watch().clone());
+        let age = |cx: &mut TestAppContext| {
+            cx.read(|cx| watch.read(cx).status.as_ref().and_then(|s| s.last_synced_at).map(|at| fl_sync::now() - at))
+        };
+        wait_for(cx, "the status", |cx| age(cx).is_some());
+        assert_eq!(redraws(cx, &watch, 5), 5);
+        write(cx, &synced(3600), Scope::SYNC);
+        wait_for(cx, "the new status", |cx| age(cx).is_some_and(|age| age >= 3600));
+        // The clock on the wall may have moved on a little since `synced`.
+        let redraws = redraws(cx, &watch, 120);
+        assert!((1..=3).contains(&redraws), "{redraws}");
+    }
+
+    #[gpui_kit::test]
+    fn a_new_pin_counts_at_once(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ws) = open_seeded(cx, dir.path(), SEED);
+        let watch = cx.read(|cx| ws.read(cx).sync_watch().clone());
+        let pinned = |cx: &mut TestAppContext| cx.read(|cx| watch.read(cx).status.as_ref().map(|s| s.repos_pinned));
+        wait_for(cx, "the status", |cx| pinned(cx) == Some(0));
+        write(cx, "UPDATE repos SET pinned = 1", Scope::REPOS);
+        // No clock moves here.
+        wait_for(cx, "the pin", |cx| pinned(cx) == Some(1));
+    }
 
     #[gpui_kit::test]
     fn retry_and_discard_failed_actions(cx: &mut TestAppContext) {

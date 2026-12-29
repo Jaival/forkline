@@ -39,8 +39,11 @@ pub use notifications::{inbox_items, notifications};
 pub use repos::{AUTO_PIN_DAYS, AUTO_PIN_MAX, auto_pin, repos};
 pub use searches::{SEARCH_MAX_HITS, refresh, searches};
 
-/// Callback for `data-changed` after each written batch.
+/// Callback for `data-changed` after each written batch that changed something.
 pub type Emit<'a> = &'a (dyn Fn(Scope) + Send + Sync);
+
+/// What a change of issues or PRs touches.
+const ITEMS: Scope = Scope::ISSUES.with(Scope::PR).with(Scope::SEARCH);
 
 /// Upper bound for one incremental run; the rest follows next run.
 pub const MAX_PAGES: usize = 30;

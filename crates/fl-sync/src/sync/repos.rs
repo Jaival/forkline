@@ -21,7 +21,7 @@ pub async fn repos(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emit<
     const OWN: &str = "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member";
     for (key, path, flag) in [(SourceKey::Own, OWN, "member"), (SourceKey::Starred, "/user/starred?per_page=100", "starred")] {
         if list_cached(gh, token, db, key, path, now, move |tx, items| write_list(tx, items, flag, now)).await? {
-            emit(Scope::REPOS | Scope::SYNC);
+            emit(Scope::REPOS);
         }
     }
     write(db, move |c| Ok(save_state(c, SourceKey::Repos, &State::synced(now))?)).await

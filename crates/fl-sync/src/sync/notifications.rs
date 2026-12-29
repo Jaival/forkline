@@ -41,7 +41,9 @@ pub async fn notifications(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emi
         Ok(())
     })
     .await?;
-    emit(if changed { Scope::INBOX | Scope::REPOS | Scope::SYNC } else { Scope::SYNC });
+    if changed {
+        emit(Scope::INBOX | Scope::REPOS);
+    }
     Ok(())
 }
 
@@ -70,10 +72,7 @@ pub async fn inbox_items(gh: &Github, token: &str, db: &Arc<Db>, emit: Emit<'_>)
     let node_ids: Vec<&str> =
         (0..missing.len()).filter_map(|i| found[format!("i{i}")]["issueOrPullRequest"]["id"].as_str()).collect();
     if !node_ids.is_empty() {
-        let fetched = fetch_nodes(gh, token, db, &node_ids).await;
-        // The items of the batches before an error are here.
-        emit(Scope::INBOX | Scope::ISSUES | Scope::PR);
-        fetched?;
+        fetch_nodes(gh, token, db, &node_ids, &|scopes| emit(scopes | Scope::INBOX)).await?;
     }
     // Any other error is about the question, not about an item.
     if errors.iter().any(|e| !matches!(e["type"].as_str(), Some("NOT_FOUND" | "FORBIDDEN"))) {

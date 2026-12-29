@@ -1,6 +1,7 @@
 //! Write issue / PR nodes to SQLite. Fields with a row in `pending_fields`
 //! keep their local value.
 
+use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
@@ -23,7 +24,8 @@ pub(super) fn write_commit(tx: &Transaction<'_>, repo_id: i64, c: &Value, defaul
         "INSERT INTO commits (repo_id, oid, headline, author_login, authored_at, check_state, on_default_branch)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(repo_id, oid) DO UPDATE SET check_state = excluded.check_state,
-           on_default_branch = max(on_default_branch, excluded.on_default_branch)",
+           on_default_branch = max(on_default_branch, excluded.on_default_branch)
+           WHERE check_state IS NOT excluded.check_state OR on_default_branch < excluded.on_default_branch",
     )?
     .execute(params![
         repo_id,
@@ -45,10 +47,44 @@ fn state_of(s: &str) -> &'static str {
     }
 }
 
+/// Everything stored about item `id`, to see whether a write changed it. Left
+/// out is what each write makes anew: `fetched_at` and the ids of the timeline
+/// events. A table that [`write_issue`] writes must be here.
+fn stored(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<Vec<Vec<Sql>>> {
+    const ROWS: [&str; 13] = [
+        "SELECT * FROM issues WHERE id = ?1",
+        "SELECT * FROM issue_labels WHERE issue_id = ?1 ORDER BY 1, 2",
+        "SELECT * FROM issue_assignees WHERE issue_id = ?1 ORDER BY 1, 2",
+        "SELECT * FROM comments WHERE issue_id = ?1 ORDER BY id",
+        "SELECT kind, actor_id, created_at, payload_json FROM timeline_events WHERE issue_id = ?1 ORDER BY id",
+        "SELECT * FROM pr_details WHERE issue_id = ?1",
+        "SELECT * FROM pr_review_requests WHERE pr_id = ?1 ORDER BY 1, 2",
+        "SELECT * FROM issue_links WHERE pr_id = ?1 ORDER BY 1, 2",
+        "SELECT * FROM reviews WHERE pr_id = ?1 ORDER BY id",
+        "SELECT * FROM review_threads WHERE pr_id = ?1 ORDER BY id",
+        "SELECT c.* FROM review_comments c JOIN review_threads t ON t.id = c.thread_id WHERE t.pr_id = ?1 ORDER BY c.id",
+        "SELECT p.position, c.* FROM pr_commits p JOIN issues i ON i.id = p.pr_id
+         JOIN commits c ON c.repo_id = i.repo_id AND c.oid = p.oid WHERE p.pr_id = ?1 ORDER BY p.position",
+        "SELECT c.* FROM pr_details d JOIN issues i ON i.id = d.issue_id
+         JOIN checks c ON c.repo_id = i.repo_id AND c.commit_oid = d.head_oid WHERE d.issue_id = ?1 ORDER BY c.id",
+    ];
+    let mut out = Vec::new();
+    for sql in ROWS {
+        let mut stmt = tx.prepare_cached(sql)?;
+        let columns: Vec<usize> = (0..stmt.column_count()).filter(|&i| stmt.column_name(i).is_ok_and(|name| name != "fetched_at")).collect();
+        let rows = stmt.query_map([id], |r| columns.iter().map(|&i| r.get(i)).collect())?;
+        for row in rows {
+            out.push(row?);
+        }
+    }
+    Ok(out)
+}
+
 /// Upsert one issue or PR node with its comments (and PR details), then
-/// re-index it for search.
-pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &Value) -> Result<()> {
-    let (Some(id), Some(number)) = (n["databaseId"].as_i64(), n["number"].as_i64()) else { return Ok(()) };
+/// re-index it for search. Returns whether that changed anything.
+pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &Value) -> Result<bool> {
+    let (Some(id), Some(number)) = (n["databaseId"].as_i64(), n["number"].as_i64()) else { return Ok(false) };
+    let before = stored(tx, id)?;
     let author = user(tx, &n["author"])?;
     tx.prepare_cached(
         "INSERT INTO issues (id, node_id, repo_id, number, is_pr, state, title, body_html, body_md, author_id,
@@ -81,7 +117,8 @@ pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &V
         now(),
     ])?;
     // The inbox may have told of this item before it was here.
-    tx.prepare_cached("UPDATE notifications SET issue_id = ?1 WHERE repo_id = ?2 AND subject_number = ?3 AND issue_id IS NULL")?
+    let linked = tx
+        .prepare_cached("UPDATE notifications SET issue_id = ?1 WHERE repo_id = ?2 AND subject_number = ?3 AND issue_id IS NULL")?
         .execute([id, repo_id, number])?;
 
     if !is_pending(tx, "issues", id, "labels")? {
@@ -134,7 +171,7 @@ pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &V
         write_pr(tx, repo_id, id, n)?;
     }
     fl_search::index_issue(tx, id)?;
-    Ok(())
+    Ok(linked > 0 || stored(tx, id)? != before)
 }
 
 /// Replace the item's timeline events. GraphQL timeline items carry no numeric

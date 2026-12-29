@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use fl_db::Db;
 use fl_db::sync_state::SourceKey;
-use fl_types::Scope;
+use fl_types::{Scope, SyncError};
 use tokio::sync::Notify;
 
 use crate::auth::{CLIENT_ID, Device, Memory, System, Tokens};
@@ -75,6 +75,8 @@ struct Runtime {
     note: Option<String>,
     /// Notes already shown this launch: each shows once.
     noted: std::collections::HashSet<String>,
+    /// The problem and the note as last reported; see [`Engine::tell`].
+    told: (Option<SyncError>, Option<String>),
     /// The token GitHub said belongs to the database's user.
     token: Option<String>,
     blocked: Option<Blocked>,

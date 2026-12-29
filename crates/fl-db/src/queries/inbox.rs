@@ -105,6 +105,12 @@ pub fn set_done(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<bool>
     Ok(n > 0)
 }
 
+/// Take back the snoozes that ended by `now`. They are in the inbox already;
+/// the count says whether a list must read it again.
+pub fn end_snoozes(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    conn.execute("UPDATE notifications SET snoozed_until = NULL WHERE snoozed_until <= ?1", [now])
+}
+
 /// Hide until the unix time `until`.
 pub fn snooze(conn: &Connection, id: &str, until: i64) -> rusqlite::Result<bool> {
     let n = conn.execute(

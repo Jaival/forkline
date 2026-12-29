@@ -136,6 +136,13 @@ fn an_item_opens_from_the_cache_and_is_then_fetched(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.go_back(window, cx))).unwrap();
     pass(cx, handle, SETTLE);
     wait_for(cx, "the second request", |_| hub.asked() == ["P1", "P1"]);
+    // It had no news, and the item is fresh all the same.
+    shows(cx, &pane, "fetched P1", None);
+    open_view(cx, handle, &ws, ViewRef::Settings);
+    open_view(cx, handle, &ws, ViewRef::Pr { id: 1 });
+    pass(cx, handle, SETTLE);
+    pass(cx, handle, SETTLE);
+    assert_eq!(hub.asked(), ["P1", "P1"]);
 }
 
 #[gpui_kit::test]

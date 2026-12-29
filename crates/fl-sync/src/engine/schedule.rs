@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fl_db::queries::inbox::end_snoozes;
 use fl_db::sync_state::{SourceKey, make_due, save_failure, state, synced_repos};
 use fl_types::{Scope, SyncError};
 use tokio::sync::Notify;
@@ -60,7 +61,7 @@ impl Engine {
         }
         self.may_ask(&[Api::Graphql])?;
         let token = self.verified_token().await?.ok_or(Error::Unauthorized)?;
-        let result = sync::refresh(&self.gh, &token, &self.db, &ids).await;
+        let result = sync::refresh(&self.gh, &token, &self.db, &ids, &|s| self.emit(s)).await;
         if result.is_ok() {
             let at = Instant::now();
             refreshed.extend(ids.into_iter().map(|id| (id, at)));
@@ -68,7 +69,7 @@ impl Engine {
         if let Err(e) = &result {
             self.note_github_error(Some(&token), e);
         }
-        self.emit(Scope::ISSUES | Scope::PR);
+        self.tell();
         result
     }
 
@@ -96,15 +97,19 @@ impl Engine {
     }
 
     async fn inbox_pass(&self) {
+        // Local, so also offline and signed out.
+        if write(&self.db, |c| Ok(end_snoozes(c, now())?)).await.is_ok_and(|ended| ended > 0) {
+            self.emit(Scope::INBOX);
+        }
         let error = self.pass(async |token| self.sync_inbox(token).await).await;
         self.rt().inbox_error = error;
-        self.emit(Scope::SYNC);
+        self.tell();
     }
 
     async fn others_pass(&self) {
         let error = self.pass(async |token| self.sync_others(token).await).await;
         self.rt().error = error;
-        self.emit(Scope::SYNC);
+        self.tell();
     }
 
     /// Run `sync` with the token. The result is what stopped it, if
@@ -225,16 +230,18 @@ impl Engine {
         self.rt().running.push(key);
         let result = run.await;
         self.rt().running.retain(|k| *k != key);
-        match result {
-            Ok(()) | Err(Error::RateLimited { .. }) => Ok(None),
-            Err(e) if e.stops_the_pass() => Err(e),
+        let failed = match result {
+            Ok(()) => None,
+            Err(Error::RateLimited { .. }) => return Ok(None),
+            Err(e) if e.stops_the_pass() => return Err(e),
             Err(e) => {
                 let error = SyncError::from(&e);
                 write(&self.db, move |c| Ok(save_failure(c, key, now(), &error)?)).await?;
-                self.emit(Scope::SYNC);
-                Ok(Some(e))
+                Some(e)
             }
-        }
+        };
+        self.emit(Scope::SYNC);
+        Ok(failed)
     }
 }
 
