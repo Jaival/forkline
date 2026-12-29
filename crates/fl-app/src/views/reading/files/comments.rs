@@ -4,7 +4,7 @@
 use fl_types::{Action, DraftReviewComment, ReviewThread};
 use gpui_kit::component::diff::{DiffAnnotation, DiffDecoration, DiffLinePosition, DiffLineRange, DiffSide};
 use gpui_kit::component::input::{InputEvent, TextareaState};
-use gpui_kit::{App, Context, Entity, SharedString, Window};
+use gpui_kit::{App, Context, Entity, SharedString, Subscription, Window};
 
 use super::super::action_bar::CancelReply;
 use super::FilesTab;
@@ -25,43 +25,46 @@ impl FilesTab {
         cx.notify();
     }
 
-    /// The reply box of thread `id`, opened if it is not.
+    /// The reply box of thread `id`, opened with its text if it is not.
     fn reply_box(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
         if let Some((_, state)) = self.reply.as_ref().filter(|(open, _)| *open == id) {
             return state.clone();
         }
         let state = super::super::text_box("Reply", 2, 8, window, cx);
-        let subscription = cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        let (field, drafts) = (Field::Thread(id), self.store.read(cx).drafts().clone());
+        drafts::fill(&drafts, field, &state, window, cx);
+        let events = cx.subscribe_in(&state, window, move |this, state, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { secondary: true, .. } => this.send_reply(window, cx),
+            // Another thread or item can take the place of the box before the
+            // text is sent.
             InputEvent::Change => {
-                this.forget_cancelled(cx);
+                let text = state.read(cx).value();
+                this.store.read(cx).drafts().clone().update(cx, |d, cx| d.keep_text(field, &text, cx));
                 cx.notify();
             }
             _ => {}
         });
+        let input = state.clone();
+        let text = cx.observe_in(&drafts, window, move |this, drafts, window, cx| {
+            if !drafts::fill(&drafts, field, &input, window, cx) {
+                this.reply = None;
+                this._reply_subscription = None;
+            }
+        });
         self.reply = Some((id, state.clone()));
-        self._reply_subscription = Some(subscription);
+        self._reply_subscription = Some(Subscription::join(events, text));
         state
     }
 
-    /// The text of a cancelled reply opens the box of its thread, without the
-    /// focus. While another box is open it waits.
-    pub(super) fn show_cancelled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let drafts = self.store.read(cx).drafts().clone();
-        let waits = |id: &i64| drafts.read(cx).has_text(Field::Thread(*id));
-        let id = match &self.reply {
-            Some((id, _)) => Some(*id).filter(waits),
-            None => self.threads.iter().map(|t| t.id).find(waits),
-        };
-        if let Some(id) = id {
-            let state = self.reply_box(id, window, cx);
-            drafts::fill(&drafts, Field::Thread(id), &state, window, cx);
+    /// A text that waits for a thread opens the reply box of the thread,
+    /// without the focus. While another box is open it waits.
+    pub(super) fn show_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reply.is_some() {
+            return;
         }
-    }
-
-    fn forget_cancelled(&self, cx: &mut Context<Self>) {
-        if let Some((id, _)) = self.reply {
-            self.store.read(cx).drafts().clone().update(cx, |d, _| d.forget_text(Field::Thread(id)));
+        let drafts = self.store.read(cx).drafts().read(cx);
+        if let Some(id) = self.threads.iter().map(|t| t.id).find(|id| drafts.has_text(Field::Thread(*id))) {
+            self.reply_box(id, window, cx);
         }
     }
 
@@ -81,8 +84,9 @@ impl FilesTab {
     }
 
     pub(super) fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_cancelled(cx);
-        self.reply = None;
+        if let Some((id, _)) = self.reply.take() {
+            self.store.read(cx).drafts().clone().update(cx, |d, cx| d.keep_text(Field::Thread(id), "", cx));
+        }
         self._reply_subscription = None;
         self.return_focus.restore(None, window, cx);
         cx.notify();

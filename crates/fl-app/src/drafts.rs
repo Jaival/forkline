@@ -1,14 +1,16 @@
-//! Inline review comments not sent yet, per pull request, for the session.
+//! What the user wrote and did not send yet, for the session: the inline
+//! review comments per pull request, and the text of each reply field.
 //! Each account's `Store` has its own: issue ids are GitHub's, so two
 //! accounts can cache the same pull request.
 //!
 //! Memory only (no database): they outlive an item switch and a closed tab,
-//! not the app. The Files tab writes them, the `R` / `A` review takes them,
-//! queue rows mark PRs that have some, and quit or closing a PR tab warns.
-//! New commits on the PR leave them where they are.
+//! not the app. The Files tab writes the comments, the `R` / `A` review takes
+//! them, queue rows mark PRs that have some, and quit warns. New commits on
+//! the PR leave them where they are.
 //!
-//! It also keeps the text of a cancelled comment until its reply field is on
-//! show again.
+//! A reply field keeps its text here with each change, and opens with it when
+//! it is on show again. The text of a cancelled comment comes back the same
+//! way.
 
 use std::collections::HashMap;
 
@@ -28,9 +30,40 @@ pub enum Field {
 #[derive(Default)]
 pub struct Drafts {
     by_pr: HashMap<IssueId, Vec<DraftReviewComment>>,
-    /// The texts of cancelled comments, until the user changes, sends or
-    /// closes the field: another item can come on show before that.
+    /// The texts of the reply fields, until the user sends or closes the
+    /// field: another item can come on show before that. Never blank.
     texts: HashMap<Field, String>,
+}
+
+/// How much is not sent yet.
+#[derive(Clone, Copy, Default)]
+pub struct Unsent {
+    pub comments: usize,
+    /// The pull requests the inline comments are on.
+    pub prs: usize,
+    pub replies: usize,
+}
+
+impl Unsent {
+    /// What the user loses if the drafts go; `None` if that is nothing.
+    pub fn warning(self) -> Option<String> {
+        let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let mut parts = Vec::new();
+        if self.comments > 0 {
+            let on = if self.prs > 1 { format!(" on {} pull requests", self.prs) } else { String::new() };
+            parts.push(count(self.comments, "inline comment", "inline comments") + &on);
+        }
+        if self.replies > 0 {
+            parts.push(count(self.replies, "reply", "replies"));
+        }
+        (!parts.is_empty()).then(|| format!("{} not sent yet", parts.join(" and ")))
+    }
+}
+
+impl std::iter::Sum for Unsent {
+    fn sum<I: Iterator<Item = Self>>(all: I) -> Self {
+        all.fold(Self::default(), |a, b| Self { comments: a.comments + b.comments, prs: a.prs + b.prs, replies: a.replies + b.replies })
+    }
 }
 
 impl Drafts {
@@ -43,9 +76,8 @@ impl Drafts {
         self.of(pr).len()
     }
 
-    /// `(pull requests, drafts)` with drafts, for the quit warning.
-    pub fn totals(&self) -> (usize, usize) {
-        (self.by_pr.len(), self.by_pr.values().map(Vec::len).sum())
+    pub fn unsent(&self) -> Unsent {
+        Unsent { comments: self.by_pr.values().map(Vec::len).sum(), prs: self.by_pr.len(), replies: self.texts.len() }
     }
 
     /// `(pr_id, draft_count)` for every PR with unsent drafts, sorted by id.
@@ -91,8 +123,8 @@ impl Drafts {
         cx.notify();
     }
 
-    /// Take back what the user wrote in `actions`, which were cancelled. A
-    /// text that waits for the same field already stays.
+    /// Take back what the user wrote in `actions`, which were cancelled. The
+    /// text the field has already stays.
     pub fn take_back(&mut self, actions: Vec<Action>, cx: &mut Context<Self>) {
         for action in actions {
             let (field, text) = match action {
@@ -111,35 +143,50 @@ impl Drafts {
         }
     }
 
-    /// Whether a cancelled text waits for `field`.
+    /// Whether a text waits for `field`.
     pub fn has_text(&self, field: Field) -> bool {
         self.texts.contains_key(&field)
     }
 
-    /// `field` is the user's again: its cancelled text does not come back.
-    pub fn forget_text(&mut self, field: Field) {
-        self.texts.remove(&field);
+    /// The user changed the text of `field`. Without a text it was removed,
+    /// sent or closed.
+    pub fn keep_text(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            self.texts.remove(&field);
+        } else {
+            self.texts.insert(field, text.to_owned());
+        }
+        cx.notify();
     }
 }
 
-/// Put the cancelled text for `field` into its box, unless something is
-/// written there. The text is dropped then.
-pub fn fill(drafts: &Entity<Drafts>, field: Field, input: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
-    let Some(text) = drafts.read(cx).texts.get(&field) else { return };
+/// Put the text of `field` into its box, which has none yet or an old one: a
+/// comment was cancelled, or another view of the item changed it. The user
+/// goes on at its end. `false`: the text was sent or closed in another view,
+/// and the box goes too.
+pub fn fill(drafts: &Entity<Drafts>, field: Field, input: &Entity<TextareaState>, window: &mut Window, cx: &mut App) -> bool {
     let written = input.read(cx).value();
-    if written.trim().is_empty() {
-        let text = text.clone();
-        input.update(cx, |input, cx| input.set_value(text, window, cx));
-    } else if *written != **text {
-        drafts.update(cx, |d, _| d.forget_text(field));
+    let Some(text) = drafts.read(cx).texts.get(&field).cloned() else { return written.trim().is_empty() };
+    if *written != *text {
+        input.update(cx, |input, cx| {
+            let end = text.len();
+            input.set_value(text, window, cx);
+            input.set_selected_range(end..end, cx);
+        });
     }
+    true
 }
 
-/// The warning text for `(prs, drafts)` unsent drafts.
-pub fn warning(prs: usize, drafts: usize) -> String {
-    let comments = if drafts == 1 { "1 inline comment".to_owned() } else { format!("{drafts} inline comments") };
-    match prs {
-        1 => format!("{comments} not sent yet"),
-        n => format!("{comments} on {n} pull requests not sent yet"),
+#[cfg(test)]
+mod tests {
+    use super::Unsent;
+
+    #[test]
+    fn the_warning_names_what_is_lost() {
+        let warning = |comments, prs, replies| Unsent { comments, prs, replies }.warning();
+        assert_eq!(warning(0, 0, 0), None);
+        assert_eq!(warning(1, 1, 0).unwrap(), "1 inline comment not sent yet");
+        assert_eq!(warning(0, 0, 2).unwrap(), "2 replies not sent yet");
+        assert_eq!(warning(3, 2, 1).unwrap(), "3 inline comments on 2 pull requests and 1 reply not sent yet");
     }
 }

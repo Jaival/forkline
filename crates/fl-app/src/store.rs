@@ -175,7 +175,7 @@ impl Store {
         &self.sync
     }
 
-    /// Inline review comments not sent yet, of this account's pull requests.
+    /// Inline review comments and replies not sent yet, of this account.
     pub fn drafts(&self) -> &Entity<Drafts> {
         &self.drafts
     }

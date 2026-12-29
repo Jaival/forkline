@@ -693,6 +693,80 @@ fn the_text_of_a_cancelled_comment_does_not_replace_a_newer_one(cx: &mut TestApp
     assert_eq!(reply_text(cx, handle, &reading).as_deref(), Some(""));
 }
 
+// ---- a text that is not sent yet (#66) --------------------------------------
+
+fn write_reply(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
+    press_now(cx, handle, "r");
+    cx.update_window(handle, |_, window, cx| window.input(text, cx)).unwrap();
+}
+
+/// Another item comes on show before the text is sent.
+#[gpui_kit::test]
+fn a_written_reply_waits_for_its_item(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    // To issue 1, and back to PR 3.
+    let away_and_back = |cx: &mut TestAppContext| {
+        for (row, id) in [(1usize, 1), (0, 3)] {
+            assert_eq!(detail_id(cx, &reading), Some(4 - id));
+            click_now(cx, handle, ("queue-row", row));
+            wait_for(cx, "detail", |cx| detail_id(cx, &reading) == Some(id));
+            if id == 1 {
+                assert_eq!(reply_text(cx, handle, &reading), None, "it is the text of the other one");
+            }
+        }
+        reply_text(cx, handle, &reading)
+    };
+    write_reply(cx, handle, "hello");
+    assert_eq!(away_and_back(cx).as_deref(), Some("hello"));
+    // The user goes on at its end.
+    write_reply(cx, handle, " world");
+    assert_eq!(away_and_back(cx).as_deref(), Some("hello world"));
+    press_now(cx, handle, "r");
+    press_now(cx, handle, "ctrl-a");
+    press_now(cx, handle, "backspace");
+    assert_eq!(away_and_back(cx), None, "the user removed it");
+}
+
+/// The item is on show beside the Inbox and in its own view: a text written
+/// or sent in one is so in the other.
+#[gpui_kit::test]
+fn two_views_of_an_item_have_one_reply(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, beside) = show(cx, handle, &ws, "101", 3);
+    let back = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| ws.update(cx, |ws, cx| ws.go_back(window, cx))).unwrap();
+        reply_text(cx, handle, &beside)
+    };
+    write_reply(cx, handle, "hello");
+    let own = open_pr_in(cx, handle, &ws, 3);
+    assert_eq!(reply_text(cx, handle, &own).as_deref(), Some("hello"));
+    write_reply(cx, handle, " world");
+    assert_eq!(back(cx).as_deref(), Some("hello world"));
+    open_pr_in(cx, handle, &ws, 3);
+    press_now(cx, handle, "r");
+    press_now(cx, handle, "ctrl-enter");
+    wait_for(cx, "comment queued", |cx| payloads(cx, "comment").iter().any(|p| p.contains("hello world")));
+    assert_eq!(back(cx), None, "it is sent");
+}
+
+#[gpui_kit::test]
+fn quit_with_a_written_reply_asks_first(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    show(cx, handle, &ws, "102", 1);
+    write_reply(cx, handle, "hello");
+    let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(!window.simulate_close());
+    window.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    // The user drops it.
+    press_now(cx, handle, "escape");
+    assert!(window.simulate_close());
+}
+
 /// `E` hides the row at once, also before GitHub has it.
 #[gpui_kit::test]
 fn a_cancelled_done_shows_the_row_again(cx: &mut TestAppContext) {
