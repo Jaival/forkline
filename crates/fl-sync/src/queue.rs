@@ -692,7 +692,8 @@ fn own(tx: &Connection, action_id: i64, table: &str, row: i64, field: &str, old:
     Ok(())
 }
 
-fn local_id(tx: &Connection, table: &str) -> rusqlite::Result<i64> {
+/// The id of a new local row of `table`: negative, as GitHub's never are.
+pub(crate) fn local_id(tx: &Connection, table: &str) -> rusqlite::Result<i64> {
     tx.query_row(&format!("SELECT min(COALESCE(min(id), 0), 0) - 1 FROM {table}"), [], |r| r.get(0))
 }
 

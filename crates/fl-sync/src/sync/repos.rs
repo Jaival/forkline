@@ -20,7 +20,11 @@ pub const AUTO_PIN_DAYS: i64 = 45;
 pub async fn repos(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emit<'_>) -> Result<()> {
     const OWN: &str = "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member";
     for (key, path, flag) in [(SourceKey::Own, OWN, "member"), (SourceKey::Starred, "/user/starred?per_page=100", "starred")] {
-        if list_cached(gh, token, db, key, path, now, move |tx, items| write_list(tx, items, flag, now)).await? {
+        let save = move |tx: &Transaction<'_>, items: &[Value]| {
+            write_list(tx, items, flag, now)?;
+            Ok(true)
+        };
+        if list_cached(gh, token, db, key, path, now, save).await? {
             emit(Scope::REPOS);
         }
     }

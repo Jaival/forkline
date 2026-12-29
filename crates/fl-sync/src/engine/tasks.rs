@@ -59,13 +59,14 @@ fn groups(conn: &Connection) -> Result<Vec<Group>> {
     )?;
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();
-    let bad = |e: serde_json::Error| Error::Invalid(format!("bad action payload: {e}"));
     while let Some(r) = rows.next()? {
+        // One that this version cannot read does not hide the others.
+        let Ok(action) = serde_json::from_str(&r.get::<_, String>(1)?) else { continue };
         out.push(Group {
             key: r.get(0)?,
-            action: serde_json::from_str(&r.get::<_, String>(1)?).map_err(bad)?,
+            action,
             place: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-            ids: serde_json::from_str(&r.get::<_, String>(3)?).map_err(bad)?,
+            ids: serde_json::from_str(&r.get::<_, String>(3)?).map_err(|e| Error::Invalid(format!("bad action ids: {e}")))?,
             sending: r.get(4)?,
             refused: r.get(5)?,
         });

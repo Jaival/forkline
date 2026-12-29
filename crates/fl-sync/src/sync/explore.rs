@@ -33,7 +33,7 @@ pub async fn explore(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emi
         // Unfollowing cascades to the user's stars.
         tx.execute("DELETE FROM following WHERE user_id NOT IN (SELECT value FROM json_each(?1))", [ids_json(&ids)])?;
         tx.execute("INSERT OR IGNORE INTO following (user_id) SELECT value FROM json_each(?1)", [ids_json(&ids)])?;
-        Ok(())
+        Ok(true)
     })
     .await?;
 

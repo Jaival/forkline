@@ -584,6 +584,16 @@ async fn a_change_is_a_task_until_it_was_sent() {
     assert_eq!(brief(&env.engine.tasks().await.unwrap()), task("over", 1));
 }
 
+/// Another version of the app can queue an action that this one does not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_change_does_not_hide_the_other_tasks() {
+    let env = common::env().await;
+    env.engine.enqueue(close(1)).await.unwrap();
+    env.db.write(|c| c.execute("UPDATE action_queue SET kind = 'later', payload_json = '{\"kind\":\"later\"}'", [])).unwrap();
+    env.engine.enqueue(Action::Comment { issue_id: 1, body_md: "hi".into() }).await.unwrap();
+    assert_eq!(brief(&env.engine.tasks().await.unwrap()), [("comment".into(), "r #1", 0, 1, "waits".into())]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn changes_made_in_one_go_are_one_task() {
     let env = common::env().await;

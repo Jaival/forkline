@@ -5,7 +5,7 @@ use fl_db::sync_state::{SourceKey, State, save_failure, save_state};
 use fl_sync::{Config, Engine, Polled};
 use fl_types::{Action, AuthPoll, Scope, SourceStatus, SyncError, SyncSource, Task, TaskOf, TaskState};
 use serde_json::{Value, json};
-use wiremock::matchers::{body_string_contains, header, method, path};
+use wiremock::matchers::{body_partial_json, body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn repo_json(id: i64, name: &str) -> Value {
@@ -1017,6 +1017,80 @@ async fn labels_and_contributors_survive_a_failed_overview() {
     env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM labels WHERE repo_id = 1 AND name = 'new'"), 1);
     assert_eq!(env.q::<i64>("SELECT count(*) FROM repo_contributors WHERE repo_id = 1"), 1);
+}
+
+/// Issue 3 has the label "new", which the label list does not have yet.
+async fn env_with_new_label() -> common::Env {
+    let env = deep_env(ResponseTemplate::new(204)).await;
+    let mut node = issue_node(3, 3, "2024-02-01T00:00:00Z");
+    node["labels"] = json!({ "nodes": [{ "name": "new", "color": "00f" }] });
+    mount_issues(&env, node).await;
+    env.engine.sync_once().await;
+    env.assert_all_synced().await;
+    env
+}
+
+/// The label list has "new" as label 102 now. The issues do not come.
+async fn sync_new_label_list(env: &common::Env) {
+    mount_list_once(env, "/repos/o/r/labels", "\"l1\"", json!([{ "id": 102, "name": "new", "color": "0f0" }])).await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("issues(first"))
+        .respond_with(ResponseTemplate::new(502))
+        .with_priority(1)
+        .mount(&env.server)
+        .await;
+    sync_labels(env).await;
+}
+
+async fn sync_labels(env: &common::Env) {
+    env.make_due(&[SourceKey::Repo(1)]);
+    env.engine.sync_once().await;
+}
+
+const LABELS_OF_3: &str = "SELECT group_concat(l.name || ' ' || l.color) FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id = 3";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_label_shows_on_its_item_before_the_list_has_it() {
+    let env = env_with_new_label().await;
+    assert_eq!(env.q::<Option<String>>(LABELS_OF_3).as_deref(), Some("new 00f"));
+    sync_new_label_list(&env).await;
+    assert_eq!(env.q::<Option<String>>(LABELS_OF_3).as_deref(), Some("new 0f0"));
+    assert_eq!(env.q::<String>("SELECT json_group_array(id) FROM labels WHERE repo_id = 1"), "[102]");
+}
+
+/// The queue knows the labels by their ids, so the list waits for the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_label_change_outlives_the_next_label_list() {
+    let env = env_with_new_label().await;
+    let label_ids = vec![env.q::<Option<i64>>("SELECT max(label_id) FROM issue_labels WHERE issue_id = 3").expect("the label")];
+    env.engine.enqueue(Action::SetLabels { issue_id: 3, label_ids }).await.unwrap();
+    sync_new_label_list(&env).await;
+    Mock::given(method("PUT"))
+        .and(path("/repos/o/r/issues/3/labels"))
+        .and(body_partial_json(json!({ "labels": ["new"] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    env.engine.process_actions().await.unwrap();
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM action_queue"), 0);
+    sync_labels(&env).await;
+    assert_eq!(env.q::<Option<String>>(LABELS_OF_3).as_deref(), Some("new 0f0"));
+    assert_eq!(env.q::<String>("SELECT json_group_array(id) FROM labels WHERE repo_id = 1"), "[102]");
+}
+
+/// A change that is taken back has the labels it had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_label_change_gets_the_next_label_list() {
+    let env = env_with_new_label().await;
+    let action = env.engine.enqueue(Action::SetLabels { issue_id: 3, label_ids: vec![] }).await.unwrap();
+    sync_new_label_list(&env).await;
+    env.engine.cancel(vec![action]).await.unwrap();
+    assert_eq!(env.q::<Option<String>>(LABELS_OF_3).as_deref(), Some("new 00f"));
+    sync_labels(&env).await;
+    assert_eq!(env.q::<Option<String>>(LABELS_OF_3).as_deref(), Some("new 0f0"));
+    assert_eq!(env.q::<String>("SELECT json_group_array(id) FROM labels WHERE repo_id = 1"), "[102]");
 }
 
 #[tokio::test(flavor = "multi_thread")]
