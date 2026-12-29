@@ -65,17 +65,30 @@ pub fn set_cloaked(hwnd: isize, cloaked: bool) {
 #[cfg(not(windows))]
 pub fn set_cloaked(_hwnd: isize, _cloaked: bool) {}
 
-/// Take the window off the screen and the taskbar (`false`), or put it back
-/// as it was, without the focus (`true`). It happens a moment later: at once,
-/// it would send messages to GPUI while that updates the window.
+/// Take the window off the screen and the taskbar. It happens a moment later:
+/// at once, it would send messages to GPUI while that updates the window.
 #[cfg(windows)]
-pub fn set_shown(hwnd: isize, shown: bool) {
+pub fn hide(hwnd: isize) {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNA, ShowWindowAsync};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
 
     // SAFETY: takes plain values; the OS validates the handle.
-    let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut _), if shown { SW_SHOWNA } else { SW_HIDE }) };
+    let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut _), SW_HIDE) };
 }
 
 #[cfg(not(windows))]
-pub fn set_shown(_hwnd: isize, _shown: bool) {}
+pub fn hide(_hwnd: isize) {}
+
+/// Put a hidden window back as it was, without the focus. It happens at once
+/// and sends messages to GPUI, so do not call it while that updates a window.
+#[cfg(windows)]
+pub fn show(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNA, ShowWindow};
+
+    // SAFETY: takes plain values; the OS validates the handle.
+    let _ = unsafe { ShowWindow(HWND(hwnd as *mut _), SW_SHOWNA) };
+}
+
+#[cfg(not(windows))]
+pub fn show(_hwnd: isize) {}
