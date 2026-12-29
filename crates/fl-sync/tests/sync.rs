@@ -1,11 +1,12 @@
 mod common;
 
 use fl_sync::sync::{FIRST_SYNC_PAGES, MAX_EXTRA_PAGES, SEARCH_MAX_HITS};
-use fl_sync::Polled;
-use fl_types::{Action, AuthPoll, Scope};
+use fl_db::sync_state::SourceKey;
+use fl_sync::{Config, Engine, Polled};
+use fl_types::{Action, AuthPoll, Scope, SourceStatus, SyncError, SyncSource};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, header, method, path};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn repo_json(id: i64, name: &str) -> Value {
     json!({
@@ -63,14 +64,14 @@ async fn repo_metadata_pages_starred_and_etag() {
     // A colour the user picked survives the re-sync of repo 1.
     env.db.write(|c| c.execute_batch("UPDATE repos SET color = 4 WHERE id = 1")).unwrap();
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM repos"), 4);
     assert_eq!(env.q::<i64>("SELECT color FROM repos WHERE id = 1"), 4);
     assert_eq!(env.q::<i64>("SELECT stars FROM repos WHERE id = 1"), 7);
     assert_eq!(env.q::<String>("SELECT license FROM repos WHERE id = 3000"), "MIT");
     assert_eq!(env.q::<i64>("SELECT starred FROM repos WHERE id = 4000"), 1);
     assert_eq!(env.q::<i64>("SELECT sum(starred) FROM repos"), 1);
-    assert_eq!(env.q::<String>("SELECT etag FROM sync_state WHERE key = 'repos'"), "\"e1\"");
+    assert_eq!(env.q::<String>("SELECT etag FROM sync_state WHERE key = 'own'"), "\"e1\"");
     assert!(env.emits(Scope::REPOS) > 0);
     // Own / member repos come from /user/repos only.
     assert_eq!(env.q::<String>("SELECT group_concat(id) FROM (SELECT id FROM repos WHERE member = 1 ORDER BY id)"), "1,3000");
@@ -182,7 +183,7 @@ async fn searches_store_items_and_replace_hits() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     // The new repo is added Explore-only; the item is a normal issue row.
     assert_eq!(env.q::<i64>("SELECT explore_only FROM repos WHERE id = 500"), 1);
     assert_eq!(env.q::<String>("SELECT title FROM issues WHERE id = 700"), "Title 7");
@@ -203,7 +204,7 @@ async fn searches_store_items_and_replace_hits() {
     // Next run: the item left the search, so it leaves the list.
     env.db.write(|c| c.execute_batch("DELETE FROM sync_state WHERE key = 'search'")).unwrap();
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM search_hits"), 0);
     assert_eq!(env.q::<i64>("SELECT count(*) FROM issues WHERE id = 700"), 1);
 }
@@ -237,7 +238,7 @@ async fn a_large_repo_syncs_only_items_that_involve_the_viewer() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT repo_id FROM issues WHERE id = 9"), 1);
     assert_eq!(env.q::<String>("SELECT cursor FROM sync_state WHERE key = 'repo:1:mine'"), "2024-03-01T00:00:00Z");
 }
@@ -269,7 +270,7 @@ async fn notifications_poll_and_respect_pending_fields() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT unread FROM notifications WHERE id = '9000'"), 0);
     assert_eq!(env.q::<i64>("SELECT unread FROM notifications WHERE id = '9001'"), 1);
     assert_eq!(env.q::<i64>("SELECT issue_id FROM notifications WHERE id = '9001'"), 2);
@@ -297,8 +298,7 @@ async fn rate_limit_pauses_sync() {
         .await;
     env.engine.sync_once().await;
     let s = env.engine.status().await.unwrap();
-    assert!(s.paused);
-    assert!(s.error.unwrap().contains("10 min"));
+    assert_eq!(s.problem, Some(SyncError::Limit { until: reset }));
     // Paused: the next pass makes no request (expect(1) above).
     env.engine.sync_once().await;
 }
@@ -404,7 +404,7 @@ async fn deep_sync_writes_issues_prs_and_keeps_pending_fields() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
 
     // Issues, with the pending local state kept.
     assert_eq!(env.q::<String>("SELECT state FROM issues WHERE id = 1"), "closed");
@@ -605,7 +605,7 @@ async fn comments_beyond_one_page_are_fetched_with_node_queries() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM comments WHERE issue_id = 3"), 3);
     assert_eq!(env.q::<String>("SELECT group_concat(id) FROM (SELECT id FROM comments WHERE issue_id = 3 ORDER BY id)"), "30,31,32");
 }
@@ -651,7 +651,7 @@ async fn endless_lists_stop_at_their_page_caps() {
     }
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -669,7 +669,8 @@ async fn a_rate_limit_between_pages_pauses_and_keeps_the_cursor() {
         .await;
 
     env.engine.sync_once().await;
-    assert!(env.engine.status().await.unwrap().paused);
+    let problem = env.engine.status().await.unwrap().problem;
+    assert!(matches!(problem, Some(SyncError::Limit { .. })), "{problem:?}");
     // Half an issue is not written, and the next run starts at the same place.
     assert_eq!(env.q::<i64>("SELECT count(*) FROM issues WHERE id = 3"), 0);
     assert_eq!(env.q::<i64>("SELECT count(*) FROM sync_state WHERE key = 'repo:1:issues'"), 0);
@@ -692,7 +693,7 @@ async fn a_search_reads_at_most_its_hit_limit() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -729,7 +730,7 @@ async fn timeline_events_are_written_and_replaced() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM timeline_events WHERE issue_id = 3"), 5);
     assert_eq!(env.q::<String>("SELECT payload_json FROM timeline_events WHERE kind = 'labeled'"), r#"{"label":"bug"}"#);
     assert_eq!(env.q::<String>("SELECT payload_json FROM timeline_events WHERE kind = 'assigned'"), r#"{"assignee":"bob"}"#);
@@ -749,7 +750,7 @@ async fn contributors_are_replaced_and_empty_repo_204_clears_them() {
     .await;
     mount_issues(&env, issue_node(3, 3, "2024-02-01T00:00:00Z")).await;
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM repo_contributors WHERE repo_id = 1"), 2);
     assert_eq!(env.q::<i64>("SELECT contributions FROM repo_contributors WHERE user_id = 11"), 40);
 
@@ -760,7 +761,7 @@ async fn contributors_are_replaced_and_empty_repo_204_clears_them() {
         .unwrap();
     mount_issues(&env, issue_node(3, 3, "2024-02-01T00:00:00Z")).await;
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM repo_contributors"), 0);
 }
 
@@ -775,7 +776,7 @@ async fn star_history_gets_one_snapshot_per_day() {
         .await;
     Mock::given(method("GET")).and(path("/user/starred")).respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).mount(&env.server).await;
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT stars FROM star_history WHERE repo_id = 1"), 7);
     assert_eq!(env.q::<i64>("SELECT day FROM star_history WHERE repo_id = 1"), fl_sync::now() / 86400);
     // Repo 2 was not part of the response: no snapshot.
@@ -828,7 +829,7 @@ async fn explore_reads_following_and_their_recent_stars() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM following"), 2);
     assert_eq!(env.q::<String>("SELECT login FROM users WHERE id = 12"), "bob");
     assert_eq!(env.q::<i64>("SELECT count(*) FROM explore_stars"), 2);
@@ -843,9 +844,9 @@ async fn explore_reads_following_and_their_recent_stars() {
 
     // Next repo tick: nobody followed any more. The stars cascade away and
     // the Explore-only repo goes with them.
-    env.db.write(|c| c.execute("UPDATE sync_state SET last_synced_at = 0 WHERE key = 'repos'", [])).unwrap();
+    env.make_due(&[SourceKey::Repos, SourceKey::Explore]);
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM following"), 0);
     assert_eq!(env.q::<i64>("SELECT count(*) FROM explore_stars"), 0);
     assert_eq!(env.q::<i64>("SELECT count(*) FROM repos WHERE id = 5000"), 0);
@@ -893,7 +894,7 @@ async fn explore_sends_the_star_etag_and_a_listed_repo_clears_explore_only() {
         .await;
 
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     // 304s keep what is stored.
     assert_eq!(env.q::<i64>("SELECT count(*) FROM explore_stars"), 1);
     assert_eq!(env.q::<i64>("SELECT explore_only FROM repos WHERE id = 6000"), 0);
@@ -929,11 +930,11 @@ async fn an_explore_error_is_a_muted_note_shown_once_per_launch() {
 
     let mut notes = Vec::new();
     for _ in 0..4 {
-        env.db.write(|c| c.execute("UPDATE sync_state SET last_synced_at = 0 WHERE key = 'repos'", [])).unwrap();
+        env.make_due(&[SourceKey::Explore]);
         env.engine.sync_once().await;
         let s = env.engine.status().await.unwrap();
-        // Explore is optional: never a sync error.
-        assert_eq!(s.error, None);
+        // Explore is optional: it never stops sync.
+        assert_eq!((s.error, s.problem), (None, None));
         notes.push(s.note);
     }
     let [first, second, third, fourth] = notes.try_into().unwrap();
@@ -1019,10 +1020,10 @@ async fn labels_and_contributors_survive_a_failed_overview() {
     mount_issues(&env, issue_node(3, 3, "2024-02-01T00:00:00Z")).await;
 
     env.engine.sync_once().await;
-    assert!(env.engine.status().await.unwrap().error.is_some(), "the overview failed");
-    env.db.write(|c| c.execute("UPDATE sync_state SET last_synced_at = 0 WHERE key = 'repo:1'", [])).unwrap();
+    assert!(source(&env, repo_source(1, "o/r")).await.error.is_some(), "the overview failed");
+    env.make_due(&[SourceKey::Repo(1)]);
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT count(*) FROM labels WHERE repo_id = 1 AND name = 'new'"), 1);
     assert_eq!(env.q::<i64>("SELECT count(*) FROM repo_contributors WHERE repo_id = 1"), 1);
 }
@@ -1043,8 +1044,158 @@ async fn own_repos_survive_a_failed_star_list() {
     Mock::given(method("GET")).and(path("/user/starred")).respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).mount(&env.server).await;
 
     env.engine.sync_once().await;
-    env.db.write(|c| c.execute("UPDATE sync_state SET last_synced_at = 0 WHERE key = 'repos'", [])).unwrap();
+    env.make_due(&[SourceKey::Repos]);
     env.engine.sync_once().await;
-    assert_eq!(env.engine.status().await.unwrap().error, None);
+    env.assert_all_synced().await;
     assert_eq!(env.q::<i64>("SELECT member FROM repos WHERE id = 3000"), 1);
+}
+
+/// The limit is not a failure of the source that met it, so that source must
+/// still be due when sync goes on, also when its first list went through.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_between_the_repo_lists_leaves_them_due() {
+    let env = common::env().await;
+    only_repos(&env).await;
+    mount_list_once(&env, "/user/repos", "\"r1\"", json!([repo_json(3000, "new")])).await;
+    Mock::given(method("GET"))
+        .and(path("/user/starred"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "60").set_body_json(json!({ "message": "rate limit" })))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+
+    env.engine.sync_once().await;
+    assert!(matches!(env.engine.status().await.unwrap().problem, Some(SyncError::Limit { .. })));
+    assert_eq!(env.q::<i64>("SELECT member FROM repos WHERE id = 3000"), 1);
+    let list = source(&env, SyncSource::RepoList).await;
+    assert_eq!((list.last_synced_at, list.error), (None, None));
+}
+
+/// Repos 1 and 2 pinned, and only they are due.
+async fn two_pinned(env: &common::Env) {
+    env.db
+        .write(|c| {
+            c.execute_batch(
+                "UPDATE repos SET pinned = 1;
+                 INSERT INTO sync_state (key, last_synced_at) VALUES
+                   ('repos', 4102444800), ('notifications', 4102444800), ('search', 4102444800), ('explore', 4102444800);",
+            )
+        })
+        .unwrap();
+}
+
+async fn sources(env: &common::Env) -> Vec<SourceStatus> {
+    env.engine.status().await.unwrap().sources
+}
+
+fn repo_source(id: i64, name: &str) -> SyncSource {
+    SyncSource::Repo { id, name: name.into() }
+}
+
+async fn source(env: &common::Env, source: SyncSource) -> SourceStatus {
+    sources(env).await.into_iter().find(|s| s.source == source).unwrap()
+}
+
+/// The lists of repo `name` answer, all empty.
+async fn mount_empty_repo(env: &common::Env, name: &str) {
+    for list in ["labels", "contributors"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/o/{name}/{list}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&env.server)
+            .await;
+    }
+}
+
+async fn mount_empty_graphql(env: &common::Env) {
+    let empty = json!({ "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": null } });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "repository": { "issues": empty, "pullRequests": empty } } })))
+        .with_priority(u8::MAX)
+        .mount(&env.server)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repos_error_stays_until_that_repo_syncs() {
+    let env = common::env().await;
+    two_pinned(&env).await;
+    mount_empty_repo(&env, "other").await;
+    mount_empty_graphql(&env).await;
+    // Gone once, then back.
+    Mock::given(method("GET"))
+        .and(path("/repos/o/r/labels"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "message": "Not Found" })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    mount_empty_repo(&env, "r").await;
+
+    env.engine.sync_once().await;
+    let other = source(&env, repo_source(2, "o/other")).await;
+    assert!(other.error.is_none() && other.last_synced_at.is_some(), "{other:?}");
+    // The next pass has nothing to do: the broken repo waits its turn.
+    env.engine.sync_once().await;
+    let broken = source(&env, repo_source(1, "o/r")).await;
+    assert_eq!((broken.error, broken.last_synced_at), (Some(SyncError::NotFound), None));
+    let s = env.engine.status().await.unwrap();
+    assert_eq!((s.problem, s.repos_synced, s.repos_pinned), (None, 2, 2), "not a first sync that never ends");
+
+    env.make_due(&[SourceKey::Repo(1)]);
+    env.engine.sync_once().await;
+    let back = source(&env, repo_source(1, "o/r")).await;
+    assert!(back.error.is_none() && back.last_synced_at.is_some(), "{back:?}");
+    assert_eq!(source(&env, repo_source(2, "o/other")).await, other, "the other repo was not asked again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_inbox_does_not_stop_the_repos() {
+    let env = common::env().await;
+    two_pinned(&env).await;
+    env.make_due(&[SourceKey::Inbox]);
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "message": "Resource not accessible by token" })))
+        .expect(1)
+        .mount(&env.server)
+        .await;
+    mount_empty_repo(&env, "r").await;
+    mount_empty_repo(&env, "other").await;
+    mount_empty_graphql(&env).await;
+
+    env.engine.sync_once().await;
+    assert_eq!(source(&env, SyncSource::Inbox).await.error, Some(SyncError::NoAccess));
+    assert_eq!(source(&env, repo_source(1, "o/r")).await.error, None);
+    assert!(source(&env, repo_source(1, "o/r")).await.last_synced_at.is_some());
+}
+
+/// Offline is a state of all of sync, not a failure of the source that met
+/// it: that source is due again at once when the connection is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_and_back() {
+    let env = common::env().await;
+    two_pinned(&env).await;
+    env.make_due(&[SourceKey::Inbox]);
+    env.db.write(|c| c.execute("UPDATE repos SET pinned = 0", [])).unwrap();
+    // A free port nobody listens on.
+    let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let engine = Engine::new(env.db.clone(), Config::test(&format!("http://{address}")));
+    engine.set_test_token(Some("test-token"));
+
+    engine.sync_once().await;
+    let s = engine.status().await.unwrap();
+    assert_eq!(s.problem, Some(SyncError::Offline));
+    assert!(s.sources.iter().all(|s| s.error.is_none()), "{:?}", s.sources);
+
+    let server = MockServer::builder().listener(std::net::TcpListener::bind(address).unwrap()).start().await;
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    engine.sync_once().await;
+    assert_eq!(engine.status().await.unwrap().problem, None);
 }

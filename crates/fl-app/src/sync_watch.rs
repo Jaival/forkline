@@ -12,11 +12,12 @@
 
 use std::time::Duration;
 
-use fl_types::{ActionId, AuthState, FailedAction, Scope, SyncStatus};
+use fl_types::{ActionId, AuthState, FailedAction, Scope, SyncSource, SyncStatus};
 use gpui_kit::{Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use crate::accounts::Accounts;
 use crate::store::{self, Notice, Store};
+use crate::sync_text;
 
 /// The relative time ticks once a second; the status itself is refetched on
 /// a `sync` change and every `REFETCH_EVERY` ticks.
@@ -322,11 +323,18 @@ impl SyncWatch {
         cx.notify();
     }
 
-    /// The sync error and the last failed action, if any.
+    /// What stops sync, the sources that failed, the other accounts' problems
+    /// and the last failed action.
     pub(crate) fn errors(&self) -> Vec<SharedString> {
-        let sync = self.status.as_ref().and_then(|s| s.error.clone()).map(SharedString::from);
+        let now = fl_sync::now();
+        let sync = self.status.iter().flat_map(|s| {
+            let stops = s.error.clone().or_else(|| s.problem.as_ref().map(|p| sync_text::problem(p, now)));
+            // Explore is optional: its failure is the status's `note`.
+            let sources = s.sources.iter().filter(|s| s.source != SyncSource::Explore);
+            stops.into_iter().chain(sources.filter_map(move |s| sync_text::source_problem(s, now)))
+        });
         let others = self.others.iter().filter_map(|o| o.problem.clone());
-        sync.into_iter().chain(others).chain(self.notice.clone()).collect()
+        sync.map(SharedString::from).chain(others).chain(self.notice.clone()).collect()
     }
 
     pub(crate) fn toggle_toast(&mut self, cx: &mut Context<Self>) {

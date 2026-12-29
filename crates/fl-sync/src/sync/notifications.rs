@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use fl_db::Db;
+use fl_db::sync_state::{SourceKey, State, save_state, state};
 use fl_types::Scope;
 use reqwest::Method;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::{Emit, State, repo, save_state, state, touched};
+use super::{Emit, repo};
 use crate::github::Github;
 use crate::queue::is_pending;
 use crate::{Result, parse_ts, read, write};
@@ -18,13 +19,13 @@ const NOTIFICATION_PAGES: usize = 3;
 
 /// Poll the inbox. Honors `If-Modified-Since`; stores `X-Poll-Interval`.
 pub async fn notifications(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emit: Emit<'_>) -> Result<()> {
-    let old = read(db, |c| Ok(state(c, "notifications")?)).await?;
+    let old = read(db, |c| Ok(state(c, SourceKey::Inbox)?)).await?;
     let headers: Vec<(&str, &str)> = old.last_modified.as_deref().map(|v| ("If-Modified-Since", v)).into_iter().collect();
     let resp = gh.rest(token, Method::GET, "/notifications?all=true&per_page=50", None, &headers).await?;
     let next = State {
         last_modified: resp.header("last-modified").map(str::to_owned),
         poll_interval: resp.header("x-poll-interval").and_then(|v| v.parse().ok()),
-        ..touched(now)
+        ..State::synced(now)
     };
     let threads = gh.rest_all(token, resp, NOTIFICATION_PAGES).await?;
     let changed = !threads.is_empty();
@@ -33,7 +34,7 @@ pub async fn notifications(gh: &Github, token: &str, db: &Arc<Db>, now: i64, emi
         for t in &threads {
             write_notification(&tx, t)?;
         }
-        save_state(&tx, "notifications", &next)?;
+        save_state(&tx, SourceKey::Inbox, &next)?;
         tx.commit()?;
         Ok(())
     })

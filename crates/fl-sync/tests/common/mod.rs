@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use fl_db::Db;
+use fl_db::sync_state::SourceKey;
 use fl_sync::{Config, Engine};
 use fl_types::Scope;
 use wiremock::MockServer;
@@ -37,7 +38,7 @@ pub async fn env() -> Env {
     let db = Arc::new(Db::open(&dir.path().join("t.db")).unwrap());
     db.write(|c| c.execute_batch(SEED)).unwrap();
     let server = MockServer::start().await;
-    // Explore runs on every repo tick; follow nobody unless a test says so.
+    // Explore is due on the first pass; follow nobody unless a test says so.
     wiremock::Mock::given(wiremock::matchers::method("GET"))
         .and(wiremock::matchers::path("/user/following"))
         .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
@@ -66,6 +67,18 @@ impl Env {
     /// How many change events touched `scope`.
     pub fn emits(&self, scope: Scope) -> usize {
         self.emitted.lock().unwrap().iter().filter(|s| s.intersects(scope)).count()
+    }
+
+    /// Nothing stops sync, and no source has failed.
+    pub async fn assert_all_synced(&self) {
+        let s = self.engine.status().await.unwrap();
+        let failed: Vec<_> = s.sources.iter().filter(|s| s.error.is_some()).collect();
+        assert!(s.error.is_none() && s.problem.is_none() && failed.is_empty(), "{:?} {:?} {failed:?}", s.error, s.problem);
+    }
+
+    /// The next pass asks for these sources, however fresh they are.
+    pub fn make_due(&self, keys: &[SourceKey]) {
+        self.db.write(|c| keys.iter().try_for_each(|k| fl_db::sync_state::make_due(c, *k))).unwrap();
     }
 
     pub fn q<T: rusqlite::types::FromSql>(&self, sql: &str) -> T {

@@ -3,6 +3,7 @@
 //! URLs are configurable so tests run against a local mock server.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use reqwest::header::{self, HeaderMap};
 use reqwest::{Method, StatusCode};
@@ -21,6 +22,8 @@ pub struct Github {
     pub web: String,
     /// Last seen `(remaining, reset)` of the core / graphql budget.
     rate: Mutex<Option<(i64, i64)>>,
+    /// The last request got no answer.
+    offline: AtomicBool,
 }
 
 pub struct Resp {
@@ -58,7 +61,13 @@ impl Github {
             api: api.trim_end_matches('/').to_owned(),
             web: web.trim_end_matches('/').to_owned(),
             rate: Mutex::new(None),
+            offline: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the last request, of whatever kind, failed to reach GitHub.
+    pub fn offline(&self) -> bool {
+        self.offline.load(Ordering::Relaxed)
     }
 
     /// `(remaining, reset)` from the last response that carried them.
@@ -92,8 +101,16 @@ impl Github {
         if let Some(b) = body {
             req = req.json(b);
         }
-        let resp = req.send().await.map_err(net)?;
-        self.classify(resp).await
+        self.send(req).await
+    }
+
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<Resp> {
+        let result = match req.send().await {
+            Ok(resp) => self.classify(resp).await,
+            Err(e) => Err(net(e)),
+        };
+        self.offline.store(matches!(result, Err(Error::Network(_))), Ordering::Relaxed);
+        result
     }
 
     /// GraphQL call. Returns `data`; GraphQL `errors` become `Error::Api`
@@ -140,15 +157,8 @@ impl Github {
 
     /// OAuth endpoints on the web host (form body, JSON answer, no token).
     pub async fn oauth(&self, path: &str, form: &[(&str, &str)]) -> Result<Value> {
-        let resp = self
-            .http
-            .post(format!("{}{path}", self.web))
-            .header(header::ACCEPT, "application/json")
-            .form(form)
-            .send()
-            .await
-            .map_err(net)?;
-        Ok(self.classify(resp).await?.body)
+        let req = self.http.post(format!("{}{path}", self.web)).header(header::ACCEPT, "application/json").form(form);
+        Ok(self.send(req).await?.body)
     }
 
     async fn classify(&self, resp: reqwest::Response) -> Result<Resp> {

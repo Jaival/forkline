@@ -128,25 +128,6 @@ pub struct IssueDetail {
     pub created_at: Timestamp,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SyncStatus {
-    pub last_synced_at: Option<Timestamp>,
-    pub pending_actions: u32,
-    pub failed_actions: u32,
-    pub paused: bool,
-    pub error: Option<String>,
-    /// Pinned repos that finished a deep sync, and all pinned repos. While
-    /// `repos_synced < repos_pinned` the account block shows the progress.
-    #[serde(default)]
-    pub repos_synced: u32,
-    #[serde(default)]
-    pub repos_pinned: u32,
-    /// A minor problem, shown once and muted (e.g. Explore has no access to
-    /// one org).
-    #[serde(default)]
-    pub note: Option<String>,
-}
-
 /// Error type returned by every command.
 #[derive(Debug, thiserror::Error, Serialize)]
 #[serde(tag = "kind", content = "message")]

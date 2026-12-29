@@ -121,6 +121,21 @@ after the next pass.
 **Verify:** tests: the error stays until that source succeeds; one broken
 repository does not change the state of the others; offline and back.
 
+**As built (2026-12-25):**
+
+- Migration `0015`. It also adds `due`: "sync now" marks a source without
+  losing the time of its last success.
+- The repository list (own and starred) is a fifth kind of source, and Explore
+  has its own row and its own 30 minutes.
+- Offline and the limit are states of all of sync, not of the source that met
+  them: `SyncStatus.problem`. That source stays due and is asked again when
+  sync goes on. `SyncStatus.error` keeps its one meaning, "sign in again, and
+  why", because the sign-in tests read it.
+- A source that is asked every 30 minutes is tried again 5 minutes after a
+  failure.
+- A pinned repository whose first sync failed counts as tried, so "Syncing 4
+  of 5 repositories" ends.
+
 ### 3. Fresh when you look (problems 1, 6)
 
 - Opening an item calls `Engine::refresh([id])` if it was fetched more than

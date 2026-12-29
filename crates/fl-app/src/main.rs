@@ -23,6 +23,7 @@ mod repo_color;
 mod sidebar;
 mod signin;
 mod store;
+mod sync_text;
 mod sync_watch;
 mod text;
 mod theme;

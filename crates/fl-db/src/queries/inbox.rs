@@ -1,4 +1,4 @@
-//! Inbox (notifications) queries. Owner: agent 3.
+//! Inbox (notifications) queries.
 
 use fl_types::{InboxFilter, InboxRow, Page, PageReq};
 use rusqlite::types::Value;
