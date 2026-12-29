@@ -1,64 +1,24 @@
-# Handoff: the sync phase is built, the stack waits for its merge (2026-12-26)
+# Handoff: 0.2.1 is released, motion is next (2026-12-29)
 
-Current state only. Older notes: `docs/handoff/archive/2026-12-24.md` (slow
-launch, the refresh), `2026-12-17.md` (bench conditions, gotchas) and
-`2026-12-10.md`.
+Current state only. Older notes: `docs/handoff/archive/2026-12-26.md` (the sync
+stack, installer test), `2026-12-24.md` (slow launch, the refresh),
+`2026-12-17.md` (bench conditions, gotchas) and `2026-12-10.md`.
 
 ## Done
 
-- Plan 1, `docs/design/refresh-plan.md`: merged. Its bench run is done.
-- Plan 2, `docs/design/sync-plan.md`: steps 1-8 are built, in the open stack.
-- On top of it: the faults of #66-#70 and #75, four more (#80-#83), version
-  0.2.0 with an installer, and the icon in the system tray.
-- The stack was reviewed as a whole and the installer was tested, see below.
+- Plans 1 and 2 (`refresh-plan.md`, `sync-plan.md`) are merged, and so is the
+  whole stack.
+- `docs/design/release-plan.md`, step 1: a tag `v*` builds, tests and drafts
+  the Windows installer. 0.2.1 is published. A release stays a draft until the
+  user publishes it.
+- Plan 3, `docs/design/motion-plan.md`, step 1: the prototype. The user keeps
+  all 20 animations; the plan has the chosen versions and durations.
 
 ## Next
 
-1. Merge the stack.
-2. Update the installed copy.
-3. Plan 3, `docs/design/motion-plan.md`: a draft; it starts with a prototype.
-   New thread, after the merge.
-
-## Merge order
-
-Bottom to top, each with "Create a merge commit", like the stacks before:
-
-#58, #59, #61, #62, #63, #64, #65, #71, #72, #73, #74, #76, #77, #78, #79,
-#80, #81, #82, #83, and last the pull request of `stack-review`.
-
-- Change the base of each one to `main` just before its merge. #58 still points
-  to `sync-decisions`, which is merged (#57).
-- Delete the branches after the last merge. A deleted base can close the pull
-  request above it.
-- "Closes #…" works only in a merge to `main`. #71-#77 close #66-#70 and #75.
-- Do not squash: each branch contains the commits of those below it.
-
-## For the user to check
-
-1. **Close Forkline before the first update.** The installed copy is from before
-   #79 and does not tell Setup that it runs. Setup then stops at "DeleteFile
-   failed; code 5": close Forkline and choose "Try again". Later updates say
-   "Forkline is running".
-2. After the merge, build the app and the installer (README, "Installer") and
-   install it over the old one.
-3. With the real account: close and reopen an issue, comment, mark a
-   notification as done and undo it. Look at the tray (`Ctrl+J`) while they go
-   out.
-4. A click on the icon in the system tray, "Show Forkline" and "Quit" with the
-   mouse.
-
-## Tested on 2026-12-26
-
-**Bench** (`main` before the stack against its top): no budget missed, no
-measurable difference. Table: step 8 of `refresh-plan.md`.
-
-**Installer**, with a copy of `installer/forkline.iss` that had its own AppId,
-name, folder and Start menu entry: fresh install, install of 0.2.0 over 0.1.0
-while the old version ran, the message while the app runs (window open, hidden
-in the tray, and in the uninstaller), uninstall. The new version opened a
-database of the old one (migrations 0014-0017): all 639,059 rows were kept. Not
-covered: the real AppId and entry, a start from that entry or from "Launch
-Forkline", SmartScreen, a PC without the Visual C++ runtime.
+1. `motion-plan.md` from step 2 (tools and bench), in a new thread.
+2. After motion: `release-plan.md` from step 2 (CI on Windows, macOS, Linux).
+3. The merged branches on GitHub are not deleted yet.
 
 ## Known faults, not fixed
 
@@ -110,7 +70,7 @@ becomes available, are in the 2026-12-24 archive.
   identity lock a running `verified_token` holds.
 - `--offline` and bench runs never write `accounts.json`, so they hide
   "Remove account…" (`Accounts::can_remove`). Tests call `Accounts::persist`.
-- Migrations 0014-0017 are in the installed copy: never edit them.
+- Migrations 0014-0018 are in the installed copy: never edit them.
 - Stack, bench rules, `ViewRef` names: see "Gotchas" in the 2026-12-17 archive;
   all still hold.
 
@@ -118,4 +78,5 @@ becomes available, are in the 2026-12-24 archive.
 
 - `AGENTS.md` (Checks)
 - `DESIGN.md` (Navigation rules, Sync and activity)
-- `docs/design/motion-plan.md`, `docs/research/gpui-animation.md`
+- `docs/design/motion-plan.md`, `docs/design/prototypes/motion.html`,
+  `docs/research/gpui-animation.md`
