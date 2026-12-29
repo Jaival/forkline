@@ -1255,6 +1255,25 @@ async fn a_failed_refresh_does_not_answer_for_another() {
     assert!(a.is_err() && b.is_err());
 }
 
+/// A page of a proxy, not of GitHub: like no connection, and nothing ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_is_not_json_is_no_answer() {
+    let env = common::env().await;
+    env.db.write(|c| c.execute("UPDATE repos SET member = 1", [])).unwrap();
+    let page = ResponseTemplate::new(200).set_body_raw("<html>Sign in to the network</html>", "text/html");
+    Mock::given(wiremock::matchers::any()).respond_with(page).mount(&env.server).await;
+    let refreshed = env.engine.refresh(vec![2]).await;
+    assert!(matches!(refreshed, Err(fl_sync::Error::Network(_))), "{refreshed:?}");
+    env.make_due(&[SourceKey::Repos, SourceKey::Inbox]);
+    env.engine.sync_once().await;
+    assert_eq!(env.engine.status().await.unwrap().problem, Some(SyncError::Offline));
+    assert_eq!(env.q::<i64>("SELECT count(*) FROM repos WHERE member = 0"), 0, "no list is not an empty list");
+
+    env.server.reset().await;
+    mount_nodes(&env, ResponseTemplate::new(200).set_body_json(json!({ "data": { "nodes": [] } }))).await;
+    env.engine.refresh(vec![2]).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn no_refresh_during_a_limit() {
     let env = common::env().await;

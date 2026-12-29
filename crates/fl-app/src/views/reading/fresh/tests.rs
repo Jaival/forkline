@@ -100,7 +100,8 @@ fn pass(cx: &mut TestAppContext, handle: AnyWindowHandle, time: Duration) {
     cx.run_until_parked();
 }
 
-/// The pane shows a read of `title`, and waits `wait` for its next ask.
+/// The pane shows a read of `title`, has its answer, and waits `wait` for its
+/// next ask.
 fn shows(cx: &mut TestAppContext, pane: &Entity<ReadingPane>, title: &str, wait: Option<Duration>) {
     wait_for(cx, &format!("{title}, then {wait:?}"), |cx| {
         cx.read(|cx| {
@@ -110,7 +111,7 @@ fn shows(cx: &mut TestAppContext, pane: &Entity<ReadingPane>, title: &str, wait:
                 Ask::After(wait, _) => Some(*wait),
                 Ask::Now => return false,
             };
-            next == wait && shown.detail.as_ref().is_some_and(|d| d.row().title == title)
+            next == wait && shown.asking.is_none() && shown.detail.as_ref().is_some_and(|d| d.row().title == title)
         })
     });
 }

@@ -382,6 +382,18 @@ async fn a_rejected_merge_in_a_batch_rolls_back_and_the_rest_still_merge() {
     assert!(progress.first_error.unwrap().contains("not mergeable"));
 }
 
+/// A proxy answered for GitHub, which knows nothing of the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_waits_when_the_answer_is_not_json() {
+    let env = common::env().await;
+    let page = ResponseTemplate::new(200).set_body_raw("<html>Sign in to the network</html>", "text/html");
+    Mock::given(wiremock::matchers::any()).respond_with(page).mount(&env.server).await;
+    env.engine.enqueue(close(1)).await.unwrap();
+    env.engine.process_actions().await.unwrap();
+    assert_eq!(env.q::<String>("SELECT state FROM action_queue"), "pending");
+    assert_eq!(env.q::<String>("SELECT state FROM issues WHERE id = 1"), "closed");
+}
+
 /// Every row an action can touch, as text.
 fn rows(env: &common::Env) -> Vec<String> {
     let tables = [
