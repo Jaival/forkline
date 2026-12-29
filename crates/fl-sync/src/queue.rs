@@ -254,8 +254,9 @@ pub fn is_due(conn: &Connection, now: i64) -> rusqlite::Result<bool> {
     conn.prepare_cached("SELECT 1 FROM action_queue WHERE state = 'pending' AND next_attempt_at <= ?1")?.exists([now])
 }
 
-/// Mark the next due action as in flight and return it.
-pub fn claim(conn: &Connection, now: i64) -> Result<Option<(ActionId, Action)>> {
+/// Mark the next due action as in flight and return it, or why it cannot be
+/// read: then it has to `fail`, or it stays the next one.
+pub fn claim(conn: &Connection, now: i64) -> Result<Option<(ActionId, Result<Action>)>> {
     let Some(id) = conn
         .prepare_cached(
             "SELECT id FROM action_queue WHERE state = 'pending' AND next_attempt_at <= ?1
@@ -267,7 +268,11 @@ pub fn claim(conn: &Connection, now: i64) -> Result<Option<(ActionId, Action)>> 
         return Ok(None);
     };
     conn.execute("UPDATE action_queue SET in_flight = 1 WHERE id = ?1", [id])?;
-    Ok(Some((id, load(conn, id, "pending")?)))
+    let action = match load(conn, id, "pending") {
+        Err(e @ Error::Invalid(_)) => Err(e),
+        action => Ok(action?),
+    };
+    Ok(Some((id, action)))
 }
 
 fn load(conn: &Connection, id: ActionId, state: &str) -> Result<Action> {
@@ -279,7 +284,8 @@ fn load(conn: &Connection, id: ActionId, state: &str) -> Result<Action> {
         )
         .optional()?
         .ok_or_else(|| Error::Invalid(format!("no {state} action with that id")))?;
-    serde_json::from_str(&payload).map_err(|e| Error::Invalid(format!("bad action payload: {e}")))
+    // The user reads this in the activity tray.
+    serde_json::from_str(&payload).map_err(|_| Error::Invalid("This version of Forkline cannot read this change".into()))
 }
 
 /// One HTTP request for an action.

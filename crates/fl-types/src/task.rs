@@ -23,7 +23,8 @@ pub struct Task {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TaskOf {
     /// `ids` are those still in the queue, `action` is the first of them.
-    Change { action: Action, ids: Vec<ActionId> },
+    /// `None`: another version of the app queued it, and this one cannot read it.
+    Change { action: Option<Action>, ids: Vec<ActionId> },
     Source(SyncSource),
 }
 

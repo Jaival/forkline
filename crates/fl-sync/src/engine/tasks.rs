@@ -23,7 +23,7 @@ pub(super) struct Over {
 
 enum Ended {
     /// `last` was sent last. For a moment it is still in the queue.
-    Change { action: Action, place: String, sent: u32, last: ActionId },
+    Change { action: Option<Action>, place: String, sent: u32, last: ActionId },
     Source(SourceKey),
 }
 
@@ -31,8 +31,8 @@ enum Ended {
 /// merge are. Those GitHub refused are a group for each reason.
 pub(super) struct Group {
     key: String,
-    /// The oldest one.
-    action: Action,
+    /// The oldest one. `None`: this version cannot read it.
+    action: Option<Action>,
     place: String,
     ids: Vec<ActionId>,
     /// The one that is being sent.
@@ -60,15 +60,19 @@ fn groups(conn: &Connection) -> Result<Vec<Group>> {
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
-        // One that this version cannot read does not hide the others.
-        let Ok(action) = serde_json::from_str(&r.get::<_, String>(1)?) else { continue };
+        let action = serde_json::from_str(&r.get::<_, String>(1)?).ok();
+        let refused: Option<String> = r.get(5)?;
+        // It fails when its turn comes. Then the user can discard it.
+        if action.is_none() && refused.is_none() {
+            continue;
+        }
         out.push(Group {
             key: r.get(0)?,
             action,
             place: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
             ids: serde_json::from_str(&r.get::<_, String>(3)?).map_err(|e| Error::Invalid(format!("bad action ids: {e}")))?,
             sending: r.get(4)?,
-            refused: r.get(5)?,
+            refused,
         });
     }
     Ok(out)

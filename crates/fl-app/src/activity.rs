@@ -241,7 +241,7 @@ impl Row {
             },
             (TaskOf::Source(source), _) => holds(source).into(),
             (TaskOf::Change { action, .. }, _) => match (task.total, action) {
-                (2.., Action::NotificationRead { .. } | Action::NotificationDone { .. }) => "Inbox".into(),
+                (2.., Some(Action::NotificationRead { .. } | Action::NotificationDone { .. })) => "Inbox".into(),
                 (1, _) => task.place.clone(),
                 (n, _) => format!("{} and {} more", task.place, n - 1),
             },
@@ -266,7 +266,7 @@ impl Row {
     }
 
     pub fn undo(undo: &Undo, now: Instant) -> Self {
-        let [waits, runs, ..] = change(&undo.action, undo.total);
+        let [waits, runs, ..] = change(Some(&undo.action), undo.total);
         let left = undo.until.map(|until| until.saturating_duration_since(now).as_secs_f32());
         Self {
             key: format!("undo:{}", undo.id).into(),
@@ -326,7 +326,7 @@ fn holds(source: &SyncSource) -> &'static str {
 
 fn title(task: &Task, runs: bool) -> String {
     let words = match &task.what {
-        TaskOf::Change { action, .. } => change(action, task.total),
+        TaskOf::Change { action, .. } => change(action.as_ref(), task.total),
         TaskOf::Source(source) => {
             let short = name(source);
             // A repository's name stays as it is; ours start in lower case
@@ -345,7 +345,7 @@ fn title(task: &Task, runs: bool) -> String {
 }
 
 /// `n` changes like `action`: when they wait, run, are over, were refused.
-fn change(action: &Action, n: u32) -> [String; 4] {
+fn change(action: Option<&Action>, n: u32) -> [String; 4] {
     let words = |words: [&str; 4]| words.map(str::to_owned);
     let marked = |as_what: &str| match n {
         1 => [format!("Mark as {as_what}"), format!("Marking as {as_what}"), format!("Marked as {as_what}"), format!("Not marked as {as_what}")],
@@ -355,6 +355,9 @@ fn change(action: &Action, n: u32) -> [String; 4] {
             format!("{n} marked as {as_what}"),
             format!("{n} not marked as {as_what}"),
         ],
+    };
+    let Some(action) = action else {
+        return words(["Send change", "Sending change", "Change sent", "Change not sent"]);
     };
     match action {
         Action::Comment { .. } => words(["Send comment", "Sending comment", "Comment sent", "Comment not sent"]),
@@ -508,7 +511,7 @@ mod tests {
 
     fn task(action: Action, total: u32, sent: u32, state: TaskState) -> Task {
         let ids = (0..i64::from(total - sent)).collect();
-        Task { key: "k".into(), what: TaskOf::Change { action, ids }, place: "relay #12".into(), total, sent, state }
+        Task { key: "k".into(), what: TaskOf::Change { action: Some(action), ids }, place: "relay #12".into(), total, sent, state }
     }
 
     fn sync(source: SyncSource, state: TaskState) -> Task {
@@ -546,7 +549,9 @@ mod tests {
         reads(task(merge(), 1, 1, Over { at: 1 }), None, Sign::Over, "Merged", "relay #12");
         let refused = task(merge(), 1, 0, Refused(SyncError::Other("GitHub 405: a check failed.".into())));
         reads(refused.clone(), None, Sign::Refused, "Not merged", "relay #12");
-        assert_eq!(rows(&[refused], None, [])[0].reason.as_deref(), Some("GitHub 405: a check failed. Your change was undone here."));
+        assert_eq!(rows(std::slice::from_ref(&refused), None, [])[0].reason.as_deref(), Some("GitHub 405: a check failed. Your change was undone here."));
+        let unreadable = Task { what: TaskOf::Change { action: None, ids: vec![1] }, ..refused };
+        reads(unreadable, None, Sign::Refused, "Change not sent", "relay #12");
 
         reads(task(merge(), 4, 0, Waits), None, Sign::Waits, "Merge 4 pull requests", "relay #12 and 3 more");
         reads(task(done(), 48, 0, Waits), None, Sign::Waits, "Mark 48 as done", "Inbox");

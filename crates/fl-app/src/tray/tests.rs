@@ -92,7 +92,7 @@ fn task(n: u32, state: TaskState) -> Task {
     let action = Action::Comment { issue_id: 1, body_md: "text".into() };
     Task {
         key: format!("comment:{n}"),
-        what: TaskOf::Change { action, ids: vec![ActionId::from(n)] },
+        what: TaskOf::Change { action: Some(action), ids: vec![ActionId::from(n)] },
         place: format!("relay #{n}"),
         total: 1,
         sent: 0,

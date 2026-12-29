@@ -119,6 +119,16 @@ impl Engine {
                 }
             };
             let Some((id, action)) = write(&self.db, |c| queue::claim(c, now())).await? else { break };
+            let action = match action {
+                Ok(action) => action,
+                // Another version of the app queued it. The others go on.
+                Err(e) => {
+                    write(&self.db, move |c| queue::fail(c, id, &e, now())).await?;
+                    self.emit(Scope::ISSUES | Scope::PR | Scope::INBOX | Scope::SYNC);
+                    handled += 1;
+                    continue;
+                }
+            };
             let a = action.clone();
             let sent = match read(&self.db, move |c| queue::plan(c, &a)).await {
                 Ok(req) => self.send(&token, req).await,
