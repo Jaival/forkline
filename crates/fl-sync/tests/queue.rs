@@ -447,6 +447,43 @@ async fn cancel_of_done_shows_the_notification_again() {
     assert_eq!(rows(&env), before);
 }
 
+/// The same when GitHub refuses it. `Try again` hides the row again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_done_shows_the_notification_again() {
+    let env = common::env().await;
+    Mock::given(method("DELETE"))
+        .and(path("/notifications/threads/9000"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "message": "Validation Failed" })))
+        .mount(&env.server)
+        .await;
+    let in_inbox = || env.q::<i64>(&format!("SELECT count(*) FROM notifications n WHERE {}", fl_db::queries::inbox::IN_INBOX));
+    assert_eq!(in_inbox(), 1);
+    env.db.write(|c| fl_db::queries::inbox::set_done(c, "9000", 200)).unwrap();
+    let id = env.engine.enqueue(done("9000")).await.unwrap();
+    assert_eq!(in_inbox(), 0);
+    env.engine.process_actions().await.unwrap();
+    assert_eq!(in_inbox(), 1);
+    env.engine.retry(id).await.unwrap();
+    assert_eq!(in_inbox(), 0);
+}
+
+/// Sync may index the local comment while it waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_comment_leaves_the_search() {
+    let env = common::env().await;
+    Mock::given(method("POST"))
+        .and(path("/repos/o/r/issues/1/comments"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "message": "Validation Failed" })))
+        .mount(&env.server)
+        .await;
+    let found = || env.q::<i64>("SELECT count(*) FROM search_fts WHERE search_fts MATCH 'zebra'");
+    env.engine.enqueue(Action::Comment { issue_id: 1, body_md: "zebra".into() }).await.unwrap();
+    env.db.write(|c| fl_search::index_issue(c, 1)).unwrap();
+    assert_eq!(found(), 1);
+    env.engine.process_actions().await.unwrap();
+    assert_eq!(found(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_does_not_touch_a_change_that_is_being_sent() {
     let env = common::env().await;

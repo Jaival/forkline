@@ -207,24 +207,15 @@ pub fn cancel(conn: &mut Connection, ids: &[ActionId]) -> Result<Option<Cancelle
         rollback(&tx, id)?;
         tx.execute("DELETE FROM action_queue WHERE id = ?1", [id])?;
         let item = match &action {
-            Action::Comment { issue_id, .. } => {
-                // Sync may have indexed the local comment.
-                fl_search::index_issue(&tx, *issue_id)?;
-                Some(*issue_id)
-            }
-            Action::SetState { issue_id, .. } | Action::SetLabels { issue_id, .. } | Action::SetAssignees { issue_id, .. } => {
-                Some(*issue_id)
-            }
+            Action::Comment { issue_id, .. }
+            | Action::SetState { issue_id, .. }
+            | Action::SetLabels { issue_id, .. }
+            | Action::SetAssignees { issue_id, .. } => Some(*issue_id),
             Action::SubmitReview { pr_id, .. } | Action::Merge { pr_id, .. } => Some(*pr_id),
             Action::ReplyThread { thread_id, .. } | Action::ResolveThread { thread_id, .. } => {
                 tx.query_row("SELECT pr_id FROM review_threads WHERE id = ?1", [thread_id], |r| r.get(0)).optional()?
             }
-            Action::NotificationDone { id } => {
-                // The app hid the row as well, until its thread moves.
-                tx.execute("UPDATE notifications SET done_at = NULL WHERE id = ?1", [id])?;
-                None
-            }
-            Action::NotificationRead { .. } => None,
+            Action::NotificationRead { .. } | Action::NotificationDone { .. } => None,
         };
         if let Some(item) = item.filter(|item| !out.items.contains(item)) {
             out.items.push(item);
@@ -457,7 +448,15 @@ fn rollback(tx: &Connection, id: ActionId) -> Result<()> {
     for (table, row, field, old) in rows {
         let old: Value = old.as_deref().map_or(Value::Null, |s| serde_json::from_str(s).unwrap_or(Value::Null));
         match (table.as_str(), field.as_str()) {
-            (t @ ("comments" | "reviews" | "review_threads" | "review_comments"), "row") => {
+            ("comments", "row") => {
+                let issue: Option<IssueId> =
+                    tx.query_row("DELETE FROM comments WHERE id = ?1 RETURNING issue_id", [row], |r| r.get(0)).optional()?;
+                // Sync may have indexed the local comment.
+                if let Some(issue) = issue {
+                    fl_search::index_issue(tx, issue)?;
+                }
+            }
+            (t @ ("reviews" | "review_threads" | "review_comments"), "row") => {
                 tx.execute(&format!("DELETE FROM {t} WHERE id = ?1"), [row])?;
             }
             ("issues", "labels") => set_links(tx, "issue_labels", "label_id", row, &ids_of(&old))?,
@@ -469,6 +468,10 @@ fn rollback(tx: &Connection, id: ActionId) -> Result<()> {
                     _ => continue,
                 };
                 tx.execute(&format!("UPDATE {t} SET {f} = ?1 WHERE id = ?2"), params![v, row])?;
+                if f == "done" {
+                    // The app hid the row as well, until its thread moves.
+                    tx.execute("UPDATE notifications SET done_at = NULL WHERE id = ?1", [row])?;
+                }
             }
             _ => {}
         }
