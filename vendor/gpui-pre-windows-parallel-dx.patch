@@ -1,6 +1,8 @@
---- /c/Users/saija/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f//gpui-pre-windows-0.3.11/src/platform.rs	2006-07-24 03:21:28.000000000 +0200
-+++ src/platform.rs	2026-11-06 01:32:14.297264700 +0100
-@@ -136,6 +136,13 @@
+diff --git a/src/platform.rs b/src/platform.rs
+index 4cf4b6b..4aa4f1a 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -135,6 +135,13 @@ impl WindowsPlatformState {
      }
  }
  
@@ -14,7 +16,7 @@
  struct PowerRequest {
      handle: HANDLE,
      // `PowerCreateRequest` retains a pointer into the reason string for the
-@@ -183,6 +190,11 @@
+@@ -182,6 +189,11 @@ impl Drop for PowerRequest {
  
  impl WindowsPlatform {
      pub fn new(headless: bool) -> Result<Self> {
@@ -26,15 +28,7 @@
          unsafe {
              OleInitialize(None).context("unable to initialize Windows OLE")?;
          }
-@@ -202,7 +214,6 @@
-                 None,
-             )
-         };
--
-         let (main_sender, main_receiver) = PriorityQueueReceiver::new();
-         let validation_number = if usize::BITS == 64 {
-             rand::random::<u64>() as usize
-@@ -421,7 +432,12 @@
+@@ -410,7 +422,12 @@ impl WindowsPlatform {
  
      /// Creates the DirectX devices that windows draw with, and starts vsync.
      fn attach_gpu(&self) -> Result<()> {
@@ -45,6 +39,6 @@
 +            None => DirectXDevices::new(),
 +        }
 +        .context("Creating DirectX devices")?;
-         if let Some(text_system) = &self.direct_write_text_system {
-             text_system.handle_gpu_lost(&devices)?;
-         }
+         *self.inner.state.directx_devices.borrow_mut() = Some(devices);
+         self.begin_vsync_thread();
+         Ok(())
