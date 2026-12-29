@@ -42,13 +42,17 @@ target/release/fl-bench gpui
 
 ## Installer
 
-Requirement: [Inno Setup](https://jrsoftware.org/isinfo.php) 6.6 or later. The
+GitHub builds it for a release (see below). To build it by hand:
+
+Requirements: [Inno Setup](https://jrsoftware.org/isinfo.php) 6.6 or later and
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3. The
 client ID of the GitHub OAuth app goes into the build; without it, sign-in
 works only with a token.
 
 ```powershell
 $env:FORKLINE_GITHUB_CLIENT_ID = "<client id>"
 cargo build --release -p fl-app
+cargo about generate --locked --fail -m crates/fl-app/Cargo.toml -o target/THIRD-PARTY-LICENSES.txt installer/third-party.hbs
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\forkline.iss
 ```
 
@@ -57,6 +61,26 @@ from `Cargo.toml`. It installs for the current user, without administrator
 rights, and updates an older version. The data in `%LOCALAPPDATA%\Forkline`
 stays, also when Forkline is uninstalled. The installer is not signed, so
 Windows SmartScreen warns when it was downloaded.
+
+## Release
+
+`.github/workflows/release.yml` builds the installer, installs it, starts the
+app once and puts it on a draft release.
+
+1. Set `version` in `Cargo.toml`, run `cargo update --workspace`, and merge it
+   to `main`.
+2. Wait until CI on `main` has passed.
+3. Push the tag: `git tag v0.2.1 origin/main`, then `git push origin v0.2.1`.
+4. Read the draft on GitHub, try its installer and publish it.
+
+The repository variable `FORKLINE_GITHUB_CLIENT_ID` holds the client ID of the
+GitHub OAuth app; without it the release stops. "Run workflow" on the Actions
+page builds and tests the installer without a release.
+
+## Licence
+
+MIT, see `LICENSE`. `vendor/gpui-pre-windows` is Apache-2.0, the fonts are under
+the SIL Open Font License (`crates/fl-app/fonts/<id>/OFL.txt`).
 
 ## Sign-in
 
