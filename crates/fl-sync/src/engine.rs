@@ -6,11 +6,13 @@
 //! - `actions`: the user's changes and the worker that sends them.
 //! - `schedule`: what syncs, when and in which order.
 //! - `status`: what the interface shows about all of that.
+//! - `tasks`: what the user waits for, one by one.
 
 mod actions;
 mod auth;
 mod schedule;
 mod status;
+mod tasks;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -69,14 +71,14 @@ struct Runtime {
     inbox_error: Option<String>,
     /// The sources that are syncing now.
     running: Vec<SourceKey>,
+    /// The sources the user waits for: after "Sync now", or for the first time.
+    asked: Vec<SourceKey>,
+    /// The last tasks that ended, the newest last.
+    over: Vec<tasks::Over>,
     /// The repo on screen; see [`Engine::show_repo`].
     on_screen: Option<i64>,
-    /// Shown muted in the account block until the next Explore pass.
-    note: Option<String>,
-    /// Notes already shown this launch: each shows once.
-    noted: std::collections::HashSet<String>,
-    /// The problem and the note as last reported; see [`Engine::tell`].
-    told: (Option<SyncError>, Option<String>),
+    /// The problem as last reported; see [`Engine::tell`].
+    told: Option<SyncError>,
     /// The token GitHub said belongs to the database's user.
     token: Option<String>,
     blocked: Option<Blocked>,

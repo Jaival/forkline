@@ -42,6 +42,8 @@ gpui-kit = { workspace = true, features = [
     "tree-sitter-yaml",
 ] }
 async-channel = "2"
+# The local time of day: "Paused until 14:20".
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
 
 [lints]

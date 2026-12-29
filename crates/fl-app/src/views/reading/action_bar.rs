@@ -49,6 +49,8 @@ pub(super) struct Approval {
     /// `owner/name#number`, for an error that comes after the item left.
     name: String,
     comments: Vec<DraftReviewComment>,
+    /// The same in [`crate::undo::Undos`].
+    undo: u64,
     _timer: Task<()>,
 }
 
@@ -62,10 +64,22 @@ impl Approval {
         }
     }
 
-    /// The queue refused it: the drafts go back and a notice says so.
+    /// It is not sent: it leaves the tray and the drafts go back.
+    fn take_back(self, cx: &mut App) {
+        let store = self.store.read(cx);
+        let (undos, drafts) = (store.undos().clone(), store.drafts().clone());
+        undos.update(cx, |u, cx| u.remove(self.undo, cx));
+        drafts.update(cx, |d, cx| d.restore(self.pr_id, self.comments, cx));
+    }
+
+    fn sending(&self, cx: &mut App) {
+        self.store.read(cx).undos().clone().update(cx, |u, cx| u.sending(self.undo, cx));
+    }
+
+    /// The queue refused it: a notice says so.
     fn failed(self, error: &str, cx: &mut App) {
-        self.store.read(cx).drafts().clone().update(cx, |d, cx| d.restore(self.pr_id, self.comments, cx));
         Store::notice(&self.store, format!("Approve of {} not sent: {error}", self.name), cx);
+        self.take_back(cx);
     }
 }
 
@@ -87,12 +101,21 @@ impl ReadingPane {
             return;
         }
         let (pr_id, name) = (row.id, format!("{}#{}", row.repo, row.number));
+        let place = format!("{} #{}", row.repo.rsplit('/').next().unwrap_or(&row.repo), row.number);
         self.shown.notice = None;
+        let store = self.store.read(cx);
+        let (undos, drafts) = (store.undos().clone(), store.drafts().clone());
+        let comments = drafts.update(cx, |d, cx| d.take(pr_id, cx));
+        // The tray needs no comments for its words.
+        let action = Action::SubmitReview { pr_id, event: ReviewEvent::Approve, body_md: String::new(), comments: Vec::new() };
+        let this = cx.weak_entity();
+        let take_back = move |cx: &mut App| _ = this.update(cx, |this, cx| this.undo_approval(cx));
         self.approval = Some(Approval {
             store: self.store.clone(),
             pr_id,
             name,
-            comments: self.store.read(cx).drafts().clone().update(cx, |d, cx| d.take(pr_id, cx)),
+            comments,
+            undo: undos.update(cx, |u, cx| u.hold(action, 1, place, UNDO_DONE, take_back, cx)),
             _timer: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(UNDO_DONE).await;
                 let _ = this.update(cx, |this, cx| this.send_approval(cx));
@@ -103,8 +126,8 @@ impl ReadingPane {
 
     /// Take back an approve that still waits: nothing was sent.
     pub(super) fn undo_approval(&mut self, cx: &mut Context<Self>) {
-        let Some(Approval { store, pr_id, comments, .. }) = self.approval.take() else { return };
-        store.read(cx).drafts().clone().update(cx, |d, cx| d.restore(pr_id, comments, cx));
+        let Some(approval) = self.approval.take() else { return };
+        approval.take_back(cx);
         cx.notify();
     }
 
@@ -115,6 +138,7 @@ impl ReadingPane {
         let store = approval.store.read(cx);
         let (engine, action) = (store.sync().clone(), approval.action());
         let task = store.try_run(cx, async move { engine.enqueue(action).await });
+        approval.sending(cx);
         // Not bound to the pane: it may show another item, or be gone.
         cx.spawn(async move |_, cx| {
             let Err(error) = task.await else { return };
@@ -128,8 +152,9 @@ impl ReadingPane {
     pub(crate) fn send_approval_now(&mut self, cx: &mut App) {
         let Some(approval) = self.approval.take() else { return };
         let store = approval.store.read(cx);
-        if let Err(e) = store.run_now(store.sync().enqueue(approval.action())) {
-            approval.failed(&e.to_string(), cx);
+        match store.run_now(store.sync().enqueue(approval.action())) {
+            Ok(_) => approval.sending(cx),
+            Err(e) => approval.failed(&e.to_string(), cx),
         }
     }
 

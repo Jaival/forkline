@@ -18,6 +18,7 @@ use gpui_kit::{App, AppContext as _, Entity, Global, SharedString, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::store::Store;
+use crate::sync_watch::FRESH;
 
 const FILE: &str = "accounts.json";
 /// `dir` of the account in the data directory itself.
@@ -134,6 +135,13 @@ fn remove(result: std::io::Result<()>, path: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// An account that is being removed, or was a moment ago.
+pub struct Removal {
+    pub dir: String,
+    pub login: String,
+    pub over: bool,
+}
+
 pub struct Accounts {
     /// Runs every account's engine. Held so that it lives as long as the app.
     runtime: tokio::runtime::Runtime,
@@ -148,6 +156,7 @@ pub struct Accounts {
     /// Every open account, by `dir`; `active` is one of them.
     open: Vec<(String, Entity<Store>)>,
     active: Entity<Store>,
+    removals: Vec<Removal>,
 }
 
 impl Global for Accounts {}
@@ -193,6 +202,7 @@ impl Accounts {
             file,
             open: vec![(dir, active.clone())],
             active,
+            removals: Vec::new(),
         });
         Ok(())
     }
@@ -489,6 +499,8 @@ impl Accounts {
             Ok(look) => look,
             Err(e) => return Task::ready(Err(e.context("Cannot remove the account"))),
         };
+        let login = this.file.accounts.iter().find(|a| a.dir == dir).map(|a| a.login.clone()).unwrap_or_default();
+        this.removals.push(Removal { dir: dir.clone(), login, over: false });
         this.file = file;
         this.open.retain(|(d, _)| *d != dir);
         let root = this.data_dir.clone();
@@ -497,7 +509,8 @@ impl Accounts {
         let s = store.read(cx);
         let (engine, db, git) = (s.sync().clone(), s.db().clone(), s.git_root().to_owned());
         let runtime = cx.global::<Self>().runtime.handle().clone();
-        cx.spawn(async move |cx| {
+        let gone = dir.clone();
+        let removed = cx.spawn(async move |cx| {
             stop.await;
             // Deleting the token needs the owner from the database, so it
             // goes before the database closes. Its failure does not keep the
@@ -556,7 +569,34 @@ impl Accounts {
                 Ok(Err(e)) => Err(anyhow::Error::new(e).context("The account is removed, but its GitHub token was not deleted")),
                 Err(e) => Err(anyhow::Error::new(e).context("The account is removed, but its GitHub token was not deleted")),
             }
+        });
+        cx.spawn(async move |cx| {
+            let result = removed.await;
+            cx.update(|cx| Self::end_removal(gone, result.is_ok(), cx));
+            result
         })
+    }
+
+    /// The accounts the tray shows as being removed.
+    pub fn removals(cx: &App) -> &[Removal] {
+        &cx.global::<Self>().removals
+    }
+
+    /// The tray says for a moment that the account of `dir` is gone. What went
+    /// wrong is in a notice instead.
+    fn end_removal(dir: String, ok: bool, cx: &mut App) {
+        let removals = &mut cx.global_mut::<Self>().removals;
+        if !ok {
+            return removals.retain(|r| r.dir != dir);
+        }
+        for removal in removals.iter_mut().filter(|r| r.dir == dir) {
+            removal.over = true;
+        }
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(FRESH).await;
+            cx.update(|cx| cx.global_mut::<Self>().removals.retain(|r| r.dir != dir));
+        })
+        .detach();
     }
 
     /// Open every closed signed-in account now (`--open-menu account`, so the

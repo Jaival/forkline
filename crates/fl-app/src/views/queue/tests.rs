@@ -2,7 +2,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, Focusable as _, TestAppContext};
 
 use super::*;
-use crate::test_support::{active, drop_table, press_now, start, tabs, type_text};
+use crate::test_support::{active, click, drop_table, label, press, press_now, start, tabs, type_text, wait_for};
 use crate::view_ref::ViewRef;
 use crate::views::list_view::ListView;
 use crate::workspace::Workspace;
@@ -152,6 +152,54 @@ fn done_all_hides_rows_and_undo_brings_them_back(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| queue.read(cx).keys().len()), 5);
     assert_eq!(crate::test_support::query_i64(cx, "SELECT count(*) FROM action_queue"), 0);
+}
+
+/// The tray says how long, and can take it back too.
+#[gpui_kit::test]
+fn the_tray_counts_down_a_done_all(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = format!(
+        "{SEED} UPDATE notifications SET id = '601' WHERE id = 'men1'; UPDATE notifications SET id = '602' WHERE id = 'men2';
+        INSERT INTO sync_state(key, last_synced_at) SELECT 'repo:' || id, 1 FROM repos;"
+    );
+    let (handle, ws) = start(cx, dir.path(), &seed);
+    let queue = queue_of(cx, handle, &ws);
+    let ix = QueueGroup::ALL.iter().position(|g| *g == QueueGroup::Mentioned).unwrap();
+    let first = |cx: &mut TestAppContext, id: &'static str| label(cx, handle, (id, 0usize));
+    wait_for(cx, "the status", |cx| label(cx, handle, "sync-line").as_deref() != Some("Loading…"));
+
+    click(cx, handle, ("queue-group-done", ix));
+    assert_eq!(first(cx, "tray-task").as_deref(), Some("Mark 2 as done, Sends in 6 s"));
+    assert_eq!(label(cx, handle, "sync-line").as_deref(), Some("Sending 2 changes"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    press(cx, handle, "ctrl-j");
+    assert_eq!(first(cx, "task").as_deref(), Some("Mark 2 as done, Sends in 5 s"));
+    click(cx, handle, ("task-undo", 0usize));
+    cx.run_until_parked();
+    assert_eq!(first(cx, "task"), None);
+    assert_eq!(label(cx, handle, "queue-undo-button"), None);
+    assert_eq!(cx.read(|cx| queue.read(cx).keys().len()), 5);
+    press(cx, handle, "ctrl-j");
+
+    // The other way round: the Undo at the list takes it out of the tray.
+    click(cx, handle, ("queue-group-done", ix));
+    assert!(first(cx, "tray-task").is_some());
+    click(cx, handle, "queue-undo-button");
+    assert_eq!(first(cx, "tray-task"), None);
+    cx.executor().advance_clock(UNDO_DONE);
+    cx.run_until_parked();
+    assert_eq!(crate::test_support::query_i64(cx, "SELECT count(*) FROM action_queue"), 0);
+
+    // After the time the queue has it. The tray is never empty between.
+    click(cx, handle, ("queue-group-done", ix));
+    cx.executor().advance_clock(UNDO_DONE);
+    wait_for(cx, "it is in the queue", |cx| {
+        let task = first(cx, "tray-task").expect("a task");
+        task == "Mark 2 as done, Inbox"
+    });
+    assert_eq!(crate::test_support::query_i64(cx, "SELECT count(*) FROM action_queue"), 2);
+    assert_eq!(label(cx, handle, ("tray-task", 1usize)), None);
 }
 
 /// "Done all" where one action cannot go in (`men2` is not a GitHub thread

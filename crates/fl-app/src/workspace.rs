@@ -14,7 +14,7 @@ use gpui_kit::{
     Stateful, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
 };
 
-use crate::account_block::AccountBlock;
+use crate::account_block::{ACCOUNT_ROW, AccountBlock};
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::merge_batch::{MergeBatch, MergeBatchEvent};
 use crate::nav::{SavedNav, SingleNav};
@@ -28,7 +28,8 @@ use crate::signin::{SignIn, SignInEvent};
 use crate::accounts::Accounts;
 use crate::store::{self, Store};
 use crate::sync_watch::{SyncEvent, SyncWatch};
-use crate::theme::{ActivePalette as _, RAIL_WIDTH, SIDEBAR_WIDTH};
+use crate::theme::{ActivePalette as _, RAIL_WIDTH, SIDEBAR_WIDTH, scaled};
+use crate::tray::{Activity, ActivityClosed};
 use crate::view_ref::ViewRef;
 use crate::theme::TextScale as _;
 
@@ -47,6 +48,7 @@ actions!(
         OpenRecents,
         OpenRecentsPrev,
         SyncNow,
+        ToggleActivity,
     ]
 );
 
@@ -121,6 +123,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-right", GoForward, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("f5", SyncNow, None),
+        KeyBinding::new("ctrl-j", ToggleActivity, None),
         KeyBinding::new("ctrl-=", IncreaseFontSize, None),
         KeyBinding::new("ctrl-+", IncreaseFontSize, None),
         KeyBinding::new("ctrl--", DecreaseFontSize, None),
@@ -148,6 +151,8 @@ pub struct Workspace {
     palette: Overlay<Palette>,
     /// The `Ctrl+Tab` recent-item switcher.
     recents: Overlay<Recents>,
+    /// The opened activity tray.
+    activity: Overlay<Activity>,
     sign_in: Overlay<SignIn>,
     appearance: Overlay<Appearance>,
     /// The "Merge all green" dialog.
@@ -229,6 +234,7 @@ impl Workspace {
             save_layout,
             palette: Default::default(),
             recents: Default::default(),
+            activity: Default::default(),
             sign_in: Default::default(),
             appearance: Default::default(),
             merge_batch: Default::default(),
@@ -342,13 +348,16 @@ impl Workspace {
         self.sign_in.is_open() || self.appearance.is_open() || self.merge_batch.is_open()
     }
 
-    /// Close the palette and the recent items, whichever is open.
+    /// Close the palette, the recent items or the tray, whichever is open.
     fn close_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_open() {
             self.close_palette(window, cx);
         }
         if self.recents.is_open() {
             self.close_recents(window, cx);
+        }
+        if self.activity.is_open() {
+            self.close_activity(window, cx);
         }
     }
 
@@ -392,6 +401,37 @@ impl Workspace {
                 self.open(view_ref.clone(), window, cx);
             }
         }
+    }
+
+    /// Open the activity tray, or close it.
+    pub(crate) fn toggle_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.activity.is_open();
+        self.close_popups(window, cx);
+        if !was_open {
+            self.show_activity(window.focused(cx), window, cx);
+        }
+    }
+
+    /// Open the activity tray from the account menu, which has the focus and
+    /// closes.
+    pub(crate) fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popups(window, cx);
+        self.show_activity(None, window, cx);
+    }
+
+    fn show_activity(&mut self, focus: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
+        let tray = cx.new(|cx| Activity::new(self.sync.clone(), window, cx));
+        let events = cx.subscribe_in(&tray, window, |this, _, _: &ActivityClosed, window, cx| this.close_activity(window, cx));
+        self.activity.show(tray, focus, events);
+        cx.notify();
+    }
+
+    fn close_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.activity.close();
+        self.focus_back(focus, window, cx);
     }
 
     fn on_open_view(&mut self, action: &OpenView, window: &mut Window, cx: &mut Context<Self>) {
@@ -728,6 +768,15 @@ impl Workspace {
         });
     }
 
+    pub(crate) fn sync_watch(&self) -> &Entity<SyncWatch> {
+        &self.sync
+    }
+
+    #[cfg(test)]
+    pub(crate) fn activity(&self) -> Option<Entity<Activity>> {
+        self.activity.view().cloned()
+    }
+
     /// The sign-in state, once read.
     pub(crate) fn auth<'a>(&self, cx: &'a App) -> Option<&'a fl_types::AuthState> {
         self.sync.read(cx).auth()
@@ -742,11 +791,6 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn active_view(&self, _window: &Window, _cx: &App) -> Option<gpui_kit::AnyView> {
         Some(self.nav.active_entry().view.clone())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sync_watch(&self) -> &Entity<SyncWatch> {
-        &self.sync
     }
 
     #[cfg(test)]
@@ -926,7 +970,8 @@ impl Workspace {
         let active = self.nav.active.clone();
         let draft_prs = self.store.read(cx).drafts().read(cx).prs();
         let sidebar = self.shows_sidebar();
-        self.account.update(cx, |account, _| account.rail = !sidebar);
+        let tray_open = self.activity.is_open();
+        self.account.update(cx, |account, _| (account.rail, account.tray_open) = (!sidebar, tray_open));
         let nav = Nav {
             ws: &cx.entity(),
             active: &active,
@@ -936,7 +981,7 @@ impl Workspace {
             account: &self.account,
         };
         let (nav, width) = if sidebar {
-            (sidebar::render(&nav, cx).into_any_element(), crate::theme::scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()))
+            (sidebar::render(&nav, cx).into_any_element(), scaled(SIDEBAR_WIDTH).to_pixels(window.rem_size()))
         } else {
             (rail::render(&nav, cx).into_any_element(), px(RAIL_WIDTH))
         };
@@ -972,14 +1017,22 @@ impl Workspace {
         let (menu, dialog) = (motion::MENU, motion::DIALOG);
         let close_palette = cx.processor(|this, _: (), window, cx| this.close_palette(window, cx));
         let close_recents = cx.processor(|this, _: (), window, cx| this.close_recents(window, cx));
+        let close_activity = cx.processor(|this, _: (), window, cx| this.close_activity(window, cx));
         let palette = self.palette.sample("palette", menu, window, cx);
         let recents = self.recents.sample("recents", menu, window, cx);
+        let activity = self.activity.sample("activity", menu, window, cx);
+        // Beside the avatar of the rail, or over the account in the sidebar.
+        let (left, bottom) = match self.shows_sidebar() {
+            true => (10., px(14.) + scaled(ACCOUNT_ROW).to_pixels(window.rem_size())),
+            false => (RAIL_WIDTH - 4., px(12.)),
+        };
         let sign_in = self.sign_in.sample("sign-in", dialog, window, cx);
         let merge_batch = self.merge_batch.sample("merge-batch", dialog, window, cx);
         let appearance = self.appearance.sample("appearance", dialog, window, cx);
         [
             palette.map(|o| o.popup("palette-backdrop", move |window, cx| close_palette((), window, cx))),
             recents.map(|o| o.popup("recents-backdrop", move |window, cx| close_recents((), window, cx))),
+            activity.map(|o| o.corner("activity-backdrop", left, bottom, move |window, cx| close_activity((), window, cx))),
             sign_in.map(|o| o.dialog("signin-backdrop", 120., Some(dim))),
             merge_batch.map(|o| o.dialog("merge-batch-backdrop", 96., Some(dim))),
             // Not dimmed: the app behind it shows each change live.
@@ -1024,6 +1077,7 @@ impl Workspace {
             .on_action(cx.listener(Self::on_open_merge_batch))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_sync_now))
+            .on_action(cx.listener(|this, _: &ToggleActivity, window, cx| this.toggle_activity(window, cx)))
             .on_action(cx.listener(|this, _: &IncreaseFontSize, w, cx| this.step_font_size(Some(true), w, cx)))
             .on_action(cx.listener(|this, _: &DecreaseFontSize, w, cx| this.step_font_size(Some(false), w, cx)))
             .on_action(cx.listener(|this, _: &ResetFontSize, w, cx| this.step_font_size(None, w, cx)))

@@ -63,6 +63,7 @@ fn open_app(
         crate::theme::apply(Some(gpui_kit::component::ThemeMode::Dark), None, cx);
         workspace::init(cx);
         crate::recents::init(cx);
+        crate::tray::init(cx);
         views::init(cx);
         signin::init(cx);
         crate::appearance::init(cx);
@@ -119,6 +120,15 @@ pub fn start_on(
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
     (handle, ws)
+}
+
+/// What a screen reader says about an element, if it is there.
+pub fn label(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) -> Option<String> {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).map(|e| e.label().unwrap_or_default().to_owned())
+    })
+    .unwrap()
 }
 
 /// The focused tab's content view as `T`.
@@ -185,6 +195,23 @@ pub fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// Cancel the most urgent change that waits, in the opened tray.
+pub fn cancel_change(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    let waiting = |cx: &mut TestAppContext| query_i64(cx, "SELECT count(*) FROM action_queue WHERE state = 'pending'");
+    let before = waiting(cx);
+    press(cx, handle, "ctrl-j");
+    wait_for(cx, "Cancel in the tray", |cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(("task-cancel", 0usize)).is_some()
+        })
+        .unwrap()
+    });
+    click(cx, handle, ("task-cancel", 0usize));
+    wait_for(cx, "the change is gone", |cx| waiting(cx) == before - 1);
+    press(cx, handle, "ctrl-j");
 }
 
 /// Tab titles of the first tab group; the active one starts with `*`.

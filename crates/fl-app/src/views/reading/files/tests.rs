@@ -5,7 +5,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, Focusable as _, SharedString, TestAppContext, px, size};
 
 use super::{DiffFile, FilesTab, Load};
-use crate::test_support::{click_now, press_now, write};
+use crate::test_support::{cancel_change, click_now, press_now, write};
 use crate::view_ref::ViewRef;
 use crate::views::reading::tests::{SEED, active_pane, is_pr_detail, panes, read_db, select, wait_for};
 use crate::views::reading::{PaneTab, ReadingPane};
@@ -388,6 +388,38 @@ fn escape_cancels_a_thread_reply(cx: &mut TestAppContext) {
     assert!(kinds(cx).iter().all(|(k, _)| k != "reply_thread"));
 }
 
+fn reply_text(cx: &mut TestAppContext, handle: AnyWindowHandle, tab: &Entity<FilesTab>) -> Option<(i64, String)> {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.read(|cx| tab.read(cx).reply.as_ref().map(|(id, reply)| (*id, reply.read(cx).value().to_string())))
+}
+
+#[gpui_kit::test]
+fn the_text_of_a_cancelled_reply_goes_back_to_its_thread(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (_, tab) = open_files(cx, handle, &ws);
+    let reply = |cx: &mut TestAppContext, text: &str| {
+        click_now(cx, handle, ("thread-reply", 0usize));
+        cx.update_window(handle, |_, window, cx| window.input(text, cx)).unwrap();
+        press_now(cx, handle, "ctrl-enter");
+        wait_for(cx, "reply queued", |cx| kinds(cx).iter().any(|(k, _)| k == "reply_thread"));
+    };
+    reply(cx, "fixed");
+    cancel_change(cx, handle);
+    assert_eq!(reply_text(cx, handle, &tab), Some((1, "fixed".into())));
+    wait_for(cx, "the reply is off the page", |cx| thread(cx, &tab).1 == 1);
+    // The user closes it: it does not come back.
+    click_now(cx, handle, "thread-reply-cancel");
+    assert_eq!(reply_text(cx, handle, &tab), None);
+
+    // Not over a newer text.
+    reply(cx, "fixed");
+    click_now(cx, handle, ("thread-reply", 0usize));
+    cx.update_window(handle, |_, window, cx| window.input("newer", cx)).unwrap();
+    cancel_change(cx, handle);
+    assert_eq!(reply_text(cx, handle, &tab), Some((1, "newer".into())));
+}
+
 // ---- inline review comments (parity step 5) --------------------------------
 
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
@@ -450,6 +482,28 @@ fn drafts_go_with_the_next_review(cx: &mut TestAppContext) {
     // Applied at once: the draft is a thread now.
     wait_for(cx, "new thread", |cx| cx.read(|cx| tab.read(cx).threads.iter().any(|t| t.path == "b.txt")));
     cx.read(|cx| assert!(reading.read(cx).shown.reply.is_none()));
+}
+
+/// A cancelled review: its text is in the reply field again, and its inline
+/// comments are drafts.
+#[gpui_kit::test]
+fn a_cancelled_review_gives_its_text_and_drafts_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    let (reading, tab) = open_files(cx, handle, &ws);
+    open_composer(cx, handle, &tab, DiffLineRange::new("b.txt", DiffSide::Modified, 2, 2));
+    cx.update_window(handle, |_, window, cx| window.input("nit", cx)).unwrap();
+    press_now(cx, handle, "ctrl-enter");
+    press_now(cx, handle, "r");
+    cx.update_window(handle, |_, window, cx| window.input("so so", cx)).unwrap();
+    press_now(cx, handle, "ctrl-enter");
+    wait_for(cx, "review queued", |cx| kinds(cx).iter().any(|(k, _)| k == "submit_review"));
+    wait_for(cx, "the thread of the comment", |cx| cx.read(|cx| tab.read(cx).threads.len() == 2));
+    cancel_change(cx, handle);
+    wait_for(cx, "the thread is gone", |cx| cx.read(|cx| tab.read(cx).threads.len() == 1));
+    let back: Vec<String> = drafts(cx, &tab).into_iter().map(|d| d.body_md).collect();
+    assert_eq!(back, ["nit"]);
+    cx.read(|cx| assert_eq!(reading.read(cx).shown.reply.as_ref().unwrap().read(cx).value().as_ref(), "so so"));
 }
 
 #[gpui_kit::test]

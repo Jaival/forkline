@@ -331,8 +331,8 @@ impl Conversation {
         crate::bench::conversation_shown(&self.state, cx);
     }
 
-    /// `toggle`: a click on a group.
-    pub(super) fn render(&self, toggle: impl Fn(Group, &mut App) + 'static) -> AnyElement {
+    /// `asking`: newer checks may come. `toggle`: a click on a group.
+    pub(super) fn render(&self, asking: bool, toggle: impl Fn(Group, &mut App) + 'static) -> AnyElement {
         let (entries, groups, toggle) = (self.entries.clone(), self.groups.clone(), Rc::new(toggle));
         let (commits_open, checks_open) = (self.commits_open, self.checks_open);
         let list = list(self.state.clone(), move |ix, _, cx| {
@@ -349,7 +349,7 @@ impl Conversation {
                     branches::commits(&groups.commits, commits_open, groups.new_commits, toggle(Group::Commits), cx)
                 }
                 Kind::Group(Group::Checks) => {
-                    branches::checks(&groups.checks, checks_open, groups.new_checks, toggle(Group::Checks), cx)
+                    branches::checks(&groups.checks, checks_open, groups.new_checks, asking, toggle(Group::Checks), cx)
                 }
                 Kind::Event(kind) => {
                     branches::event(&entry.author, div().child(kind.clone()), when, event_color(kind, p), p)

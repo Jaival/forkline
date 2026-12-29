@@ -88,8 +88,8 @@ pub fn render(nav: &Nav, cx: &App) -> impl IntoElement + use<> {
 }
 
 /// The account menu (sidebar and rail): every known account with its unread
-/// count (the active one checked), then "Add account…", "Sign out" and
-/// "Remove account…". A kit menu, so it closes on an outside click and on
+/// count (the active one checked), then "Add account…", "Sign out",
+/// "Remove account…" and "Activity" with the state of sync. A kit menu, so it closes on an outside click and on
 /// Esc.
 pub fn account_menu(
     ws: &Entity<Workspace>,
@@ -163,8 +163,15 @@ pub fn account_menu(
             }
             menu = menu.item(item);
         }
+        let state: SharedString = ws.read(cx).sync_watch().read(cx).state(cx).line().into();
+        let ws_activity = ws.clone();
+        let activity = PopupMenuItem::element(move |_, cx| {
+            let state = div().text_small().text_color(cx.palette().text_muted).child(state.clone());
+            h_flex().flex_1().min_w_0().gap(px(8.)).items_center().child(div().flex_1().child("Activity")).child(state)
+        })
+        .on_click(move |_, window, cx| ws_activity.update(cx, |ws, cx| ws.open_activity(window, cx)));
         if auth.as_ref().is_some_and(|a| a.env_override) {
-            return menu.separator().label("Set by FORKLINE_GITHUB_TOKEN. Unset it to sign out.");
+            return menu.separator().label("Set by FORKLINE_GITHUB_TOKEN. Unset it to sign out.").separator().item(activity);
         }
         let ws_add = ws.clone();
         menu = menu.separator().item(
@@ -185,7 +192,7 @@ pub fn account_menu(
                     .on_click(move |_, window, cx| ws_remove.update(cx, |ws, cx| ws.remove_account(window, cx))),
             );
         }
-        menu
+        menu.separator().item(activity)
     }
 }
 

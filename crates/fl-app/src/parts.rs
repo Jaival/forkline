@@ -10,12 +10,12 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Rems, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
-    Window, deferred, div, px,
+    ParentElement as _, PathBuilder, Pixels, Rems, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
+    Window, canvas, deferred, div, point, px,
 };
 
 use crate::motion;
-use crate::theme::{ActivePalette as _, FIELD_HEIGHT, Palette, RADIUS, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, RADIUS_SM, SHEET_MARGIN, STEM_LINE, TextScale as _, scaled};
+use crate::theme::{ActivePalette as _, FIELD_HEIGHT, Palette, RADIUS, RADIUS_LG, RADIUS_MD, RADIUS_SHEET, RADIUS_SM, SHEET_MARGIN, STEM_LINE, TITLE_BAR_HEIGHT, TextScale as _, scaled};
 
 /// A view over the window (palette, dialog): the view while open, the focus
 /// it came from, and its copy while it animates out.
@@ -87,6 +87,31 @@ impl Shown {
         let layer = backdrop(id, live)
             .when(live, |d| d.on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx)))
             .child(div().w_full().flex().justify_center().pt(px(80.)).child(motion::surface(content, self.t, 6.)));
+        deferred(layer).with_priority(1).into_any_element()
+    }
+
+    /// Over the bottom left corner, `left` and `bottom` px from the window's
+    /// edges; a click outside the box closes it.
+    pub fn corner(self, id: &'static str, left: f32, bottom: Pixels, close: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+        let live = self.live;
+        let content = div()
+            .id("corner-box")
+            .relative()
+            .flex()
+            .flex_col()
+            .max_h_full()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.view)
+            .when(!live, |d| d.child(motion::shield()));
+        let layer = backdrop(id, live)
+            .when(live, |d| d.on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx)))
+            .flex()
+            .items_end()
+            .pt(px(TITLE_BAR_HEIGHT))
+            .pl(px(left))
+            .pb(bottom)
+            .child(motion::surface(content, self.t, -6.));
         deferred(layer).with_priority(1).into_any_element()
     }
 
@@ -210,6 +235,32 @@ pub fn branch_end(stem: f32, end: f32, middle: Rems, color: Hsla) -> [Div; 2] {
         .rounded_tl(px(BRANCH_ARM))
         .border_color(color);
     [bend, dot(DOT, color).absolute().left(px(end - DOT / 2.)).top(middle).mt(px(-DOT / 2.))]
+}
+
+/// A ring, `size` wide. `part` of it (0 to 1) is in `color`, clockwise from
+/// `start` (0 to 1, from the top); the rest is `track`.
+pub fn ring(size: f32, track: Hsla, color: Hsla, start: f32, part: f32) -> Div {
+    let arc = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let r = px((size - STEM_LINE) / 2.);
+            let at = |turn: f32| {
+                let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+                bounds.center() + point(r * sin, r * -cos)
+            };
+            let mut path = PathBuilder::stroke(px(STEM_LINE));
+            path.move_to(at(start));
+            // In halves: a whole circle would end where it starts.
+            path.arc_to(point(r, r), px(0.), false, true, at(start + part / 2.));
+            path.arc_to(point(r, r), px(0.), false, true, at(start + part));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    );
+    // Beside the arc, not around it: a border covers the children of its box.
+    let track = div().absolute().inset_0().rounded_full().border_2().border_color(track);
+    div().relative().size(px(size)).flex_none().child(track).when(part > 0., |d| d.child(arc.absolute().inset_0()))
 }
 
 /// A small label: a count, "drafts", "bot". The caller sets its colours.

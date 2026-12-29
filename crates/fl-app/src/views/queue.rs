@@ -14,7 +14,7 @@ use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollStrategy, SharedString, Size,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollStrategy, SharedString, Size,
     Subscription, Task, WeakEntity, Window, actions, px, size,
 };
 use rusqlite::Connection;
@@ -156,6 +156,8 @@ pub struct Queue {
     /// Inbox "Done all": thread ids hidden now and sent when the timer ends,
     /// unless Undo drops the task first.
     pending_done: Vec<String>,
+    /// The same in [`crate::undo::Undos`].
+    undo: Option<u64>,
     _done_timer: Option<Task<()>>,
     _store: [Subscription; 4],
     _input: Subscription,
@@ -252,6 +254,7 @@ impl Queue {
             green: Vec::new(),
             unread: 0,
             pending_done: Vec::new(),
+            undo: None,
             _done_timer: None,
             _store: subscriptions,
             _input: input_subscription,
@@ -324,6 +327,11 @@ impl Queue {
             Ok(keys) => keys,
             Err(e) => return Store::notice(&self.store, format!("Cannot mark as done: {e}"), cx),
         };
+        let (action, total) = (Action::NotificationDone { id: keys[0].clone() }, keys.len() as u32);
+        let this = cx.weak_entity();
+        let take_back = move |cx: &mut App| _ = this.update(cx, |this, cx| this.undo_done(cx));
+        let undos = self.store.read(cx).undos().clone();
+        self.undo = Some(undos.update(cx, |u, cx| u.hold(action, total, "Inbox".into(), UNDO_DONE, take_back, cx)));
         self.pending_done = keys;
         self.rebuild();
         self.tell_selected(cx);
@@ -384,20 +392,26 @@ impl Queue {
         }
         let owner = self.store.clone();
         let store = self.store.read(cx);
+        let undos = store.undos().clone();
+        let undo = self.undo.take();
         if store.read_only() {
-            return;
+            return undos.update(cx, |u, cx| undo.into_iter().for_each(|id| u.remove(id, cx)));
         }
         let engine = store.sync().clone();
         let total = ids.len();
         let actions = ids.into_iter().map(|id| Action::NotificationDone { id }).collect();
         let task = store.try_run(cx, async move { engine.enqueue_all(actions).await });
+        undos.update(cx, |u, cx| undo.into_iter().for_each(|id| u.sending(id, cx)));
         cx.spawn(async move |this, cx| {
             let text = match task.await {
                 Ok(done) if done.failed == 0 => return,
                 Ok(done) => done_failed_text(done.ids.len(), total, done.first_error.as_deref().unwrap_or("")),
                 Err(e) => done_failed_text(0, total, &e),
             };
-            cx.update(|cx| Store::notice(&owner, text, cx));
+            cx.update(|cx| {
+                undos.update(cx, |u, cx| undo.into_iter().for_each(|id| u.remove(id, cx)));
+                Store::notice(&owner, text, cx);
+            });
             let _ = this.update(cx, |this, cx| this.reload(cx));
         })
         .detach();
@@ -408,6 +422,9 @@ impl Queue {
     fn undo_done(&mut self, cx: &mut Context<Self>) {
         self._done_timer = None;
         self.pending_done.clear();
+        if let Some(id) = self.undo.take() {
+            self.store.read(cx).undos().clone().update(cx, |u, cx| u.remove(id, cx));
+        }
         self.reload(cx);
         cx.notify();
     }

@@ -26,6 +26,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription
 use rusqlite::Connection;
 
 use crate::drafts::Drafts;
+use crate::undo::Undos;
 
 /// Changes the engine reports within this time of the last event arrive as one
 /// event.
@@ -36,6 +37,7 @@ pub struct Store {
     sync: Arc<Engine>,
     git: Arc<GitStore>,
     drafts: Entity<Drafts>,
+    undos: Entity<Undos>,
     /// No sync engine and no network: git reads use local clones only.
     offline: bool,
     read_only: bool,
@@ -106,11 +108,13 @@ impl Store {
         let sync = Engine::new(db.clone(), sync_config);
         let git = Arc::new(GitStore::new(data_dir));
         let drafts = cx.new(|_| Drafts::default());
+        let undos = cx.new(|_| Undos::default());
         let store = cx.new(|_| Self {
             db,
             sync: sync.clone(),
             git,
             drafts,
+            undos,
             offline,
             read_only,
             runtime: runtime.clone(),
@@ -174,6 +178,11 @@ impl Store {
     /// Inline review comments not sent yet, of this account's pull requests.
     pub fn drafts(&self) -> &Entity<Drafts> {
         &self.drafts
+    }
+
+    /// Changes in their undo time.
+    pub fn undos(&self) -> &Entity<Undos> {
+        &self.undos
     }
 
     pub fn offline(&self) -> bool {
