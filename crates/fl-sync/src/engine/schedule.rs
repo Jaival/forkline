@@ -1,9 +1,9 @@
 //! What syncs, when and in which order.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use fl_db::sync_state::{SourceKey, save_failure, state, synced_repos};
+use fl_db::sync_state::{SourceKey, make_due, save_failure, state, synced_repos};
 use fl_types::{Scope, SyncError};
 
 use super::Engine;
@@ -22,11 +22,45 @@ impl Engine {
         self.wake_sync.notify_one();
     }
 
-    /// Fetch the cached issues and PRs `ids` from GitHub now (e.g. before a
-    /// batch merge, so its rules see fresh checks and mergeability).
-    pub async fn refresh(&self, ids: Vec<i64>) -> Result<()> {
+    /// Ask every source again, however fresh it is. Not the inbox: it is asked
+    /// every minute, and GitHub says how often it may be (`X-Poll-Interval`).
+    pub async fn sync_now(&self) -> Result<()> {
+        write(&self.db, |c| {
+            let tx = c.transaction()?;
+            for key in [SourceKey::Repos, SourceKey::Searches, SourceKey::Explore] {
+                make_due(&tx, key)?;
+            }
+            for id in synced_repos(&tx)? {
+                make_due(&tx, SourceKey::Repo(id))?;
+            }
+            Ok(tx.commit()?)
+        })
+        .await?;
+        self.wake();
+        Ok(())
+    }
+
+    /// Fetch the cached issues and PRs `ids` from GitHub now: the one on show,
+    /// or those of a batch merge, so its rules see fresh checks and
+    /// mergeability. Refreshes run one after the other. An item that another
+    /// one fetched in the meantime is not fetched again.
+    pub async fn refresh(&self, mut ids: Vec<i64>) -> Result<()> {
+        let asked = Instant::now();
+        let mut refreshed = self.refreshed.lock().await;
+        ids.retain(|id| refreshed.get(id).is_none_or(|at| *at < asked));
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if let Some(until) = self.rt().paused_until.filter(|t| *t > now()) {
+            return Err(Error::RateLimited { until });
+        }
+        self.check_budget()?;
         let token = self.verified_token().await?.ok_or(Error::Unauthorized)?;
         let result = sync::refresh(&self.gh, &token, &self.db, &ids).await;
+        if result.is_ok() {
+            let at = Instant::now();
+            refreshed.extend(ids.into_iter().map(|id| (id, at)));
+        }
         if let Err(e) = &result {
             self.note_github_error(Some(&token), e);
         }

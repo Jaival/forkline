@@ -149,8 +149,14 @@ impl SingleNav {
             }
             self.history_ix = self.history.len() - 1;
         }
-        self.touch_recent(&view_ref);
-        self.active = view_ref;
+        self.show(ix, cx)
+    }
+
+    /// Make the cached view `ix` the active one.
+    fn show(&mut self, ix: usize, cx: &mut App) -> FocusHandle {
+        self.active = self.cache[ix].view_ref.clone();
+        self.touch_recent(&self.active.clone());
+        app_views::look(&self.cache[ix].view, false, cx);
         self.cache[ix].focus.clone()
     }
 
@@ -173,9 +179,7 @@ impl SingleNav {
         self.history_ix -= 1;
         let target = self.history[self.history_ix].view_ref.clone();
         let ix = self.ensure(&target, false, window, cx);
-        self.touch_recent(&target);
-        self.active = target;
-        Some(self.cache[ix].focus.clone())
+        Some(self.show(ix, cx))
     }
 
     pub fn go_forward(&mut self, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
@@ -185,9 +189,7 @@ impl SingleNav {
         self.history_ix += 1;
         let target = self.history[self.history_ix].view_ref.clone();
         let ix = self.ensure(&target, false, window, cx);
-        self.touch_recent(&target);
-        self.active = target;
-        Some(self.cache[ix].focus.clone())
+        Some(self.show(ix, cx))
     }
 
     pub fn set_view_ref(&mut self, new_ref: ViewRef, cx: &mut App) {

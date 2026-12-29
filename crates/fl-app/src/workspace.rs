@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fl_db::queries::{inbox, layout, repo, views};
 use fl_types::{QueueKind, RepoSummary, Scope};
@@ -46,6 +46,7 @@ actions!(
         GoForward,
         OpenRecents,
         OpenRecentsPrev,
+        SyncNow,
     ]
 );
 
@@ -84,6 +85,8 @@ pub struct OpenMergeBatch(pub Vec<fl_types::IssueId>);
 /// Settings key of the saved active view.
 const NAV_KEY: &str = "gpui_nav";
 const SAVE_DELAY: Duration = Duration::from_secs(2);
+/// A user who comes back to the window after this long looks at it anew.
+pub(crate) const AWAY: Duration = Duration::from_secs(60);
 /// Settings key of the sidebar state: `"closed"` shows the icon rail.
 pub(crate) const SIDEBAR_KEY: &str = "sidebar";
 /// A window below this width (px) shows the icon rail in place of the sidebar.
@@ -117,6 +120,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-left", GoBack, None),
         KeyBinding::new("alt-right", GoForward, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("f5", SyncNow, None),
         KeyBinding::new("ctrl-=", IncreaseFontSize, None),
         KeyBinding::new("ctrl-+", IncreaseFontSize, None),
         KeyBinding::new("ctrl--", DecreaseFontSize, None),
@@ -150,6 +154,8 @@ pub struct Workspace {
     merge_batch: Overlay<MergeBatch>,
     /// `--open-menu`: menus shown at launch for screenshots.
     menu_preview: Vec<Entity<PopupMenu>>,
+    /// When the user left for another window; `None` while this one is active.
+    left_at: Option<Instant>,
     _save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -199,6 +205,7 @@ impl Workspace {
                     }
                 }
             }),
+            cx.observe_window_activation(window, Self::on_activation),
             // Sidebar and rail show unsent draft indicators.
             cx.observe(&drafts, |_, _, cx| cx.notify()),
             store::on_change(cx, &store, Scope::REPOS | Scope::ISSUES, Self::load_pinned),
@@ -226,6 +233,7 @@ impl Workspace {
             appearance: Default::default(),
             merge_batch: Default::default(),
             menu_preview: Vec::new(),
+            left_at: None,
             _save_task: None,
             _subscriptions: subscriptions,
         };
@@ -243,6 +251,32 @@ impl Workspace {
     fn on_toggle_open_home(&mut self, _: &ToggleOpenHome, _: &mut Window, cx: &mut Context<Self>) {
         let on = !crate::views::settings::open_home(&self.store, cx);
         crate::views::settings::set_open_home(&self.store, on, cx);
+    }
+
+    /// Back after a while: run what is due, and fetch the item on show.
+    fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if !window.is_window_active() {
+            self.left_at.get_or_insert(now);
+        } else if self.left_at.take().is_some_and(|left| now - left >= AWAY) {
+            self.store.read(cx).sync().wake();
+            crate::views::look(&self.nav.active_entry().view, false, cx);
+        }
+    }
+
+    /// F5: every source, and the item on show.
+    fn on_sync_now(&mut self, _: &SyncNow, _: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let engine = store.sync().clone();
+        let asked = store.try_run(cx, async move { engine.sync_now().await });
+        let store = self.store.clone();
+        cx.spawn(async move |_, cx| {
+            if let Err(e) = asked.await {
+                cx.update(|cx| Store::notice(&store, format!("Cannot sync now: {e}"), cx));
+            }
+        })
+        .detach();
+        crate::views::look(&self.nav.active_entry().view, true, cx);
     }
 
     /// Show `view_ref`: switch the active view to it.
@@ -989,6 +1023,7 @@ impl Workspace {
             .on_action(cx.listener(Self::on_open_appearance))
             .on_action(cx.listener(Self::on_open_merge_batch))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_sync_now))
             .on_action(cx.listener(|this, _: &IncreaseFontSize, w, cx| this.step_font_size(Some(true), w, cx)))
             .on_action(cx.listener(|this, _: &DecreaseFontSize, w, cx| this.step_font_size(Some(false), w, cx)))
             .on_action(cx.listener(|this, _: &ResetFontSize, w, cx| this.step_font_size(None, w, cx)))

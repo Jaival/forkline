@@ -35,6 +35,23 @@ pub fn open_with(
     api: &str,
     token: Option<&str>,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
+    open_app(cx, dir, sql, api, token, true)
+}
+
+/// Like [`open_seeded`], but online: sync runs, and views ask `api` (a mock
+/// GitHub) for what they show.
+pub fn open_online(cx: &mut TestAppContext, dir: &std::path::Path, sql: &str, api: &str) -> (AnyWindowHandle, Entity<Workspace>) {
+    open_app(cx, dir, sql, api, Some("test-token"), false)
+}
+
+fn open_app(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    sql: &str,
+    api: &str,
+    token: Option<&str>,
+    offline: bool,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     let dir = dir.to_owned();
     // `SyncWatch` awaits engine calls on the real tokio runtime; their
     // wake-ups come from other threads, which the test scheduler rejects.
@@ -50,7 +67,7 @@ pub fn open_with(
         signin::init(cx);
         crate::appearance::init(cx);
         crate::merge_batch::init(cx);
-        Accounts::init(&dir, fl_sync::Config::test(api), true, false, cx).unwrap();
+        Accounts::init(&dir, fl_sync::Config::test(api), offline, false, cx).unwrap();
         let store = Accounts::active(cx);
         store.read(cx).sync().set_test_token(token);
         store.read(cx).db().write(|c| c.execute_batch(&format!("INSERT INTO settings(key, value_json) VALUES ('open_home', 'false'); {sql}"))).unwrap();

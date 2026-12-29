@@ -167,6 +167,10 @@ impl Store {
         &self.drafts
     }
 
+    pub fn offline(&self) -> bool {
+        self.offline
+    }
+
     pub fn read_only(&self) -> bool {
         self.read_only
     }

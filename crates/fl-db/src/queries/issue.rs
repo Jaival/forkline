@@ -82,6 +82,12 @@ pub fn last_view(conn: &Connection, id: IssueId) -> rusqlite::Result<(Option<Tim
     .map(Option::unwrap_or_default)
 }
 
+/// When the item last came from GitHub (`None`: longer ago than the database
+/// remembers).
+pub fn fetched_at(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<Timestamp>> {
+    conn.prepare_cached("SELECT fetched_at FROM issues WHERE id = ?1")?.query_row([id], |r| r.get(0))
+}
+
 /// Assignees of an issue or pull request, by login.
 pub fn assignees(conn: &Connection, id: IssueId) -> rusqlite::Result<Vec<User>> {
     conn.prepare_cached(

@@ -9,6 +9,7 @@
 mod action_bar;
 mod conversation;
 mod files;
+mod fresh;
 mod header;
 mod merge;
 mod pickers;
@@ -98,8 +99,8 @@ impl Detail {
 }
 
 /// The item, its assignees, for a PR the merge method last sent in its
-/// repository, and the last view.
-type Read = (Detail, Vec<User>, Option<MergeMethod>, Seen);
+/// repository, the last view, and when it last came from GitHub.
+type Read = (Detail, Vec<User>, Option<MergeMethod>, Seen, Option<Timestamp>);
 
 /// When the viewer last opened the item, and who the viewer is.
 #[derive(Clone, Debug, Default)]
@@ -133,7 +134,7 @@ fn read_detail(conn: &Connection, id: IssueId, is_pr: bool) -> rusqlite::Result<
         Detail::Issue { .. } => None,
     };
     let (at, viewer) = issue::last_view(conn, id)?;
-    Ok(Some((detail, issue::assignees(conn, id)?, merge_method, Seen { at, viewer })))
+    Ok(Some((detail, issue::assignees(conn, id)?, merge_method, Seen { at, viewer }, issue::fetched_at(conn, id)?)))
 }
 
 /// Mode of a pull request pane. An issue shows the conversation only.
@@ -176,6 +177,10 @@ pub(super) struct Shown {
     /// The last view before this one: read once per item, so marking the
     /// item viewed does not move what counts as new.
     seen: Option<Seen>,
+    /// The user just came to the item: fetch it, unless it is fresh.
+    opened: bool,
+    fetched_at: Option<Timestamp>,
+    ask: fresh::Ask,
     pub(super) tab: PaneTab,
     conversation: Conversation,
     /// The Files tab of the PR on show; built when the tab first opens.
@@ -206,6 +211,9 @@ impl Shown {
             missing: false,
             failed: false,
             seen: None,
+            opened: true,
+            fetched_at: None,
+            ask: fresh::Ask::default(),
             tab: PaneTab::Conversation,
             conversation: Conversation::new(),
             files: None,
@@ -322,8 +330,9 @@ impl ReadingPane {
                     return;
                 };
                 let (detail, assignees, merge_method) = match detail {
-                    Some((detail, assignees, method, seen)) => {
+                    Some((detail, assignees, method, seen, fetched_at)) => {
                         this.shown.seen.get_or_insert(seen);
+                        this.shown.fetched_at = fetched_at;
                         (Some(detail), assignees, method)
                     }
                     None => (None, Vec::new(), None),
@@ -338,6 +347,7 @@ impl ReadingPane {
                     }
                 }
                 this.shown.detail = detail;
+                this.plan_ask(cx);
                 cx.notify();
             });
         })
@@ -606,6 +616,7 @@ impl ReadingPane {
 
 impl Render for ReadingPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ask_if_due(window, cx);
         let key_ctx = match (self.queue.is_none(), self.files_on_show().is_some()) {
             (true, true) => "Reading StandaloneReading DiffView",
             (true, false) => "Reading StandaloneReading",

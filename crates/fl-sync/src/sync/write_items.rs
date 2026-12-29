@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{ids_json, nodes, user};
 use crate::queue::is_pending;
-use crate::{Result, parse_ts};
+use crate::{Result, now, parse_ts};
 
 fn set_links(tx: &Transaction<'_>, table: &str, col: &str, issue: i64, ids: &[i64]) -> rusqlite::Result<()> {
     tx.prepare_cached(&format!("DELETE FROM {table} WHERE issue_id = ?1"))?.execute([issue])?;
@@ -52,14 +52,14 @@ pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &V
     let author = user(tx, &n["author"])?;
     tx.prepare_cached(
         "INSERT INTO issues (id, node_id, repo_id, number, is_pr, state, title, body_html, body_md, author_id,
-           milestone, comments_count, created_at, updated_at, closed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+           milestone, comments_count, created_at, updated_at, closed_at, fetched_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17)
          ON CONFLICT(id) DO UPDATE SET node_id = excluded.node_id,
            state = CASE WHEN ?16 THEN state ELSE excluded.state END,
            title = excluded.title, body_html = excluded.body_html, body_md = excluded.body_md,
            author_id = excluded.author_id, milestone = excluded.milestone,
            comments_count = excluded.comments_count, updated_at = excluded.updated_at,
-           closed_at = excluded.closed_at",
+           closed_at = excluded.closed_at, fetched_at = excluded.fetched_at",
     )?
     .execute(params![
         id,
@@ -78,6 +78,7 @@ pub(super) fn write_issue(tx: &Transaction<'_>, repo_id: i64, is_pr: bool, n: &V
         n["updatedAt"].as_str().map_or(0, parse_ts),
         n["closedAt"].as_str().map(parse_ts),
         is_pending(tx, "issues", id, "state")?,
+        now(),
     ])?;
 
     if !is_pending(tx, "issues", id, "labels")? {
@@ -171,8 +172,23 @@ fn confirmed_local(table: &str) -> String {
     format!("id < 0 AND id NOT IN (SELECT row_id FROM pending_fields WHERE table_name = '{table}' AND field = 'row')")
 }
 
+/// What a pull request has beyond an issue. `id` is its row in `issues`.
 fn write_pr(tx: &Transaction<'_>, repo_id: i64, id: i64, n: &Value) -> Result<()> {
     let head = nodes(&n["head"]).first().map(|h| &h["commit"]);
+    write_details(tx, id, n, head)?;
+    write_review_requests(tx, id, n)?;
+    write_issue_links(tx, id, n)?;
+    write_reviews(tx, id, n)?;
+    // After the reviews: a comment names its review.
+    write_review_threads(tx, id, n)?;
+    write_pr_commits(tx, repo_id, id, n)?;
+    if let Some(head) = head {
+        write_checks(tx, repo_id, head)?;
+    }
+    Ok(())
+}
+
+fn write_details(tx: &Transaction<'_>, id: i64, n: &Value, head: Option<&Value>) -> Result<()> {
     tx.prepare_cached(
         "INSERT INTO pr_details (issue_id, base_ref, head_ref, base_oid, head_oid, is_draft, mergeable, merge_state,
            review_decision, check_state, additions, deletions, changed_files)
@@ -198,7 +214,10 @@ fn write_pr(tx: &Transaction<'_>, repo_id: i64, id: i64, n: &Value) -> Result<()
         n["deletions"].as_i64().unwrap_or(0),
         n["changedFiles"].as_i64().unwrap_or(0),
     ])?;
+    Ok(())
+}
 
+fn write_review_requests(tx: &Transaction<'_>, id: i64, n: &Value) -> Result<()> {
     tx.prepare_cached("DELETE FROM pr_review_requests WHERE pr_id = ?1")?.execute([id])?;
     for r in nodes(&n["reviewRequests"]) {
         let rr = &r["requestedReviewer"];
@@ -207,13 +226,19 @@ fn write_pr(tx: &Transaction<'_>, repo_id: i64, id: i64, n: &Value) -> Result<()
                 .execute(params![id, login])?;
         }
     }
+    Ok(())
+}
 
+fn write_issue_links(tx: &Transaction<'_>, id: i64, n: &Value) -> Result<()> {
     tx.prepare_cached("DELETE FROM issue_links WHERE pr_id = ?1")?.execute([id])?;
     for i in nodes(&n["closingIssuesReferences"]) {
         tx.prepare_cached("INSERT OR IGNORE INTO issue_links (issue_id, pr_id) SELECT id, ?2 FROM issues WHERE id = ?1")?
             .execute(params![i["databaseId"].as_i64(), id])?;
     }
+    Ok(())
+}
 
+fn write_reviews(tx: &Transaction<'_>, id: i64, n: &Value) -> Result<()> {
     for r in nodes(&n["reviews"]) {
         let Some(rid) = r["databaseId"].as_i64() else { continue };
         let author = user(tx, &r["author"])?;
@@ -233,7 +258,11 @@ fn write_pr(tx: &Transaction<'_>, repo_id: i64, id: i64, n: &Value) -> Result<()
         ])?;
     }
     tx.execute(&format!("DELETE FROM reviews WHERE pr_id = ?1 AND {}", confirmed_local("reviews")), [id])?;
+    Ok(())
+}
 
+/// The review threads and their comments.
+fn write_review_threads(tx: &Transaction<'_>, id: i64, n: &Value) -> Result<()> {
     let mut thread_ids = Vec::new();
     for t in nodes(&n["reviewThreads"]) {
         let comments = nodes(&t["comments"]);
@@ -299,7 +328,10 @@ fn write_pr(tx: &Transaction<'_>, repo_id: i64, id: i64, n: &Value) -> Result<()
         ),
         [id],
     )?;
+    Ok(())
+}
 
+fn write_pr_commits(tx: &Transaction<'_>, repo_id: i64, id: i64, n: &Value) -> Result<()> {
     tx.prepare_cached("DELETE FROM pr_commits WHERE pr_id = ?1")?.execute([id])?;
     for (pos, c) in nodes(&n["commits"]).iter().enumerate() {
         if let Some(oid) = write_commit(tx, repo_id, &c["commit"], false)? {
@@ -307,29 +339,30 @@ fn write_pr(tx: &Transaction<'_>, repo_id: i64, id: i64, n: &Value) -> Result<()
                 .execute(params![id, oid, pos as i64])?;
         }
     }
+    Ok(())
+}
 
-    if let Some(head) = head
-        && let Some(oid) = head["oid"].as_str()
-    {
-        tx.prepare_cached("DELETE FROM checks WHERE repo_id = ?1 AND commit_oid = ?2")?.execute(params![repo_id, oid])?;
-        for c in nodes(&head["statusCheckRollup"]["contexts"]) {
-            let Some(cid) = c["databaseId"].as_i64() else { continue };
-            tx.prepare_cached(
-                "INSERT OR REPLACE INTO checks (id, repo_id, commit_oid, name, status, conclusion, url, started_at, completed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            )?
-            .execute(params![
-                cid,
-                repo_id,
-                oid,
-                c["name"].as_str().unwrap_or(""),
-                c["status"].as_str().unwrap_or("QUEUED"),
-                c["conclusion"].as_str(),
-                c["detailsUrl"].as_str(),
-                c["startedAt"].as_str().map(parse_ts),
-                c["completedAt"].as_str().map(parse_ts),
-            ])?;
-        }
+/// The checks of the head commit.
+fn write_checks(tx: &Transaction<'_>, repo_id: i64, head: &Value) -> Result<()> {
+    let Some(oid) = head["oid"].as_str() else { return Ok(()) };
+    tx.prepare_cached("DELETE FROM checks WHERE repo_id = ?1 AND commit_oid = ?2")?.execute(params![repo_id, oid])?;
+    for c in nodes(&head["statusCheckRollup"]["contexts"]) {
+        let Some(cid) = c["databaseId"].as_i64() else { continue };
+        tx.prepare_cached(
+            "INSERT OR REPLACE INTO checks (id, repo_id, commit_oid, name, status, conclusion, url, started_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?
+        .execute(params![
+            cid,
+            repo_id,
+            oid,
+            c["name"].as_str().unwrap_or(""),
+            c["status"].as_str().unwrap_or("QUEUED"),
+            c["conclusion"].as_str(),
+            c["detailsUrl"].as_str(),
+            c["startedAt"].as_str().map(parse_ts),
+            c["completedAt"].as_str().map(parse_ts),
+        ])?;
     }
     Ok(())
 }
