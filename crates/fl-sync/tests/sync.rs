@@ -1485,3 +1485,176 @@ async fn a_poll_asks_for_the_newest_fifty_items() {
     poll_inbox(&env).await;
     assert_eq!(asked(&env, LOOKUP).await, 2);
 }
+
+// ---- the inbox does not wait (sync plan, step 5) ---------------------------
+
+/// Wait until `done`, at most 10 s.
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let wait = async {
+        while !done().await {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait).await.unwrap_or_else(|_| panic!("timed out: {what}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inbox_updates_during_a_long_first_sync() {
+    let env = common::env().await;
+    two_pinned(&env).await;
+    // The first repository never gets past its labels.
+    Mock::given(method("GET"))
+        .and(path("/repos/o/r/labels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(60)))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "id": "9001", "unread": true, "reason": "mention", "updated_at": "2024-03-01T00:00:00Z",
+            "subject": { "title": "New", "type": "Release", "url": null },
+            "repository": { "id": 1, "node_id": "R1", "name": "r", "owner": { "login": "o" } }
+        }])))
+        .mount(&env.server)
+        .await;
+    let sync = tokio::spawn(env.engine.clone().run_sync());
+    until("the repository runs", async || source(&env, repo_source(1, "o/r")).await.running).await;
+    assert_eq!(asked(&env, "/notifications").await, 0, "not due yet");
+
+    env.make_due(&[SourceKey::Inbox]);
+    env.engine.wake();
+    until("the inbox updates", async || env.q::<i64>("SELECT count(*) FROM notifications WHERE id = '9001'") == 1).await;
+    assert!(source(&env, repo_source(1, "o/r")).await.running, "the repository still runs");
+    sync.abort();
+}
+
+/// An answer that says how much of the budget of `api` is left.
+fn with_budget(answer: ResponseTemplate, api: &str, remaining: i64, reset: i64) -> ResponseTemplate {
+    answer
+        .insert_header("x-ratelimit-resource", api)
+        .insert_header("x-ratelimit-remaining", remaining.to_string().as_str())
+        .insert_header("x-ratelimit-reset", reset.to_string().as_str())
+}
+
+/// The inbox and the searches are due, and nothing else is.
+async fn inbox_and_searches() -> common::Env {
+    let env = common::env().await;
+    env.db
+        .write(|c| {
+            c.execute_batch(
+                "INSERT INTO sync_state (key, last_synced_at) VALUES
+                   ('repos', 4102444800), ('explore', 4102444800), ('notifications', 0), ('search', 0);",
+            )
+        })
+        .unwrap();
+    env
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_rest_budget_does_not_stop_graphql() {
+    let env = inbox_and_searches().await;
+    let reset = fl_sync::now() + 600;
+    let empty = ResponseTemplate::new(403).set_body_json(json!({ "message": "API rate limit exceeded" }));
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(with_budget(empty, "core", 0, reset))
+        .mount(&env.server)
+        .await;
+    env.engine.sync_once().await;
+    assert_eq!((asked(&env, "/notifications").await, asked(&env, "search(query").await), (1, 3));
+    let status = env.engine.status().await.unwrap();
+    assert_eq!(status.problem, Some(SyncError::Limit { until: reset }));
+    assert!(status.sources.iter().all(|s| s.error.is_none()), "a limit is not the failure of a source");
+
+    env.make_due(&[SourceKey::Searches]);
+    env.engine.sync_once().await;
+    assert_eq!((asked(&env, "/notifications").await, asked(&env, "search(query").await), (1, 6));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_low_graphql_budget_does_not_stop_the_inbox() {
+    let env = inbox_and_searches().await;
+    let reset = fl_sync::now() + 600;
+    let none = json!({ "data": { "search": { "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [] } } });
+    Mock::given(method("POST"))
+        .and(body_string_contains("search(query"))
+        .respond_with(with_budget(ResponseTemplate::new(200).set_body_json(none), "graphql", 10, reset))
+        .mount(&env.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(with_budget(ResponseTemplate::new(200).set_body_json(json!([])), "core", 4000, reset))
+        .mount(&env.server)
+        .await;
+    env.engine.sync_once().await;
+    assert_eq!((asked(&env, "/notifications").await, asked(&env, "search(query").await), (1, 3));
+
+    // An item of the inbox is unknown: it has to wait for GraphQL.
+    unknown_threads(&env, 7..8);
+    env.make_due(&[SourceKey::Inbox, SourceKey::Searches]);
+    env.engine.sync_once().await;
+    assert_eq!((asked(&env, "/notifications").await, asked(&env, "/graphql").await), (2, 3));
+    assert_eq!(source(&env, SyncSource::Inbox).await.error, None);
+    assert!(matches!(env.engine.refresh(vec![2]).await, Err(fl_sync::Error::RateLimited { until }) if until == reset));
+    assert_eq!(asked(&env, "/graphql").await, 3);
+}
+
+/// `retry-after` is about all requests, whatever the API.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_after_pauses_every_api() {
+    let env = inbox_and_searches().await;
+    Mock::given(method("GET"))
+        .and(path("/notifications"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "60"))
+        .mount(&env.server)
+        .await;
+    env.engine.sync_once().await;
+    env.make_due(&[SourceKey::Inbox, SourceKey::Searches]);
+    env.engine.sync_once().await;
+    assert_eq!((asked(&env, "/notifications").await, asked(&env, "/graphql").await), (1, 3), "one pass each");
+}
+
+/// Whose token it is costs a REST request too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_token_waits_for_the_limit_too() {
+    let env = inbox_and_searches().await;
+    let mut cfg = Config::test(&env.server.uri());
+    let tokens = fl_sync::auth::Memory::default();
+    fl_sync::auth::Tokens::store(&tokens, "github:10", "me-token").unwrap();
+    cfg.tokens = std::sync::Arc::new(tokens);
+    let engine = Engine::new(env.db.clone(), cfg);
+    let empty = ResponseTemplate::new(403).set_body_json(json!({ "message": "API rate limit exceeded" }));
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(with_budget(empty, "core", 0, fl_sync::now() + 600))
+        .mount(&env.server)
+        .await;
+    engine.sync_once().await;
+    engine.sync_once().await;
+    assert_eq!(asked(&env, "/user").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repositories_sync_new_ones_first_then_the_one_on_screen_then_the_oldest() {
+    let env = common::env().await;
+    two_pinned(&env).await;
+    env.db
+        .write(|c| {
+            c.execute_batch(
+                "INSERT INTO repos (id, node_id, owner, name, updated_at, pinned) VALUES
+                   (3, 'R3', 'o', 'shown', 0, 1), (4, 'R4', 'o', 'new', 0, 1);
+                 INSERT INTO sync_state (key, last_synced_at) VALUES ('repo:1', 100), ('repo:2', 50), ('repo:3', 200);",
+            )
+        })
+        .unwrap();
+    for name in ["r", "other", "shown", "new"] {
+        mount_empty_repo(&env, name).await;
+    }
+    mount_empty_graphql(&env).await;
+    env.engine.show_repo(Some(3));
+    env.engine.sync_once().await;
+    env.assert_all_synced().await;
+    let requests = env.server.received_requests().await.unwrap();
+    let order: Vec<&str> = requests.iter().filter_map(|r| r.url.path().strip_suffix("/labels")).collect();
+    assert_eq!(order, ["/repos/o/new", "/repos/o/shown", "/repos/o/other", "/repos/o/r"]);
+}

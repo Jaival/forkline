@@ -2,8 +2,9 @@
 //! turns status codes and rate-limit headers into `Error` variants. Base
 //! URLs are configurable so tests run against a local mock server.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use reqwest::header::{self, HeaderMap};
 use reqwest::{Method, StatusCode};
@@ -11,8 +12,37 @@ use serde_json::Value;
 
 use crate::{Error, Result, now};
 
-/// Below this many remaining requests, sync pauses until the reset.
-pub const LOW_REMAINING: i64 = 50;
+/// Below this many remaining requests, an API rests until the reset.
+const LOW_REMAINING: i64 = 50;
+/// A limit that does not say when it ends is over after this many seconds.
+const LIMIT_PAUSE: i64 = 60;
+
+/// GitHub counts the requests to each of these separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    Rest,
+    Graphql,
+}
+
+impl Api {
+    pub const ALL: [Self; 2] = [Self::Rest, Self::Graphql];
+
+    /// Its name in `x-ratelimit-resource`.
+    fn resource(self) -> &'static str {
+        match self {
+            Self::Rest => "core",
+            Self::Graphql => "graphql",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Limits {
+    /// Last seen `(remaining, reset)` of each `x-ratelimit-resource`.
+    budgets: HashMap<String, (i64, i64)>,
+    /// No request to any API before this.
+    paused_until: Option<i64>,
+}
 
 pub struct Github {
     http: reqwest::Client,
@@ -20,8 +50,7 @@ pub struct Github {
     pub api: String,
     /// Web base for OAuth, e.g. `https://github.com`.
     pub web: String,
-    /// Last seen `(remaining, reset)` of the core / graphql budget.
-    rate: Mutex<Option<(i64, i64)>>,
+    limits: Mutex<Limits>,
     /// The last request got no answer.
     offline: AtomicBool,
 }
@@ -60,7 +89,7 @@ impl Github {
             http,
             api: api.trim_end_matches('/').to_owned(),
             web: web.trim_end_matches('/').to_owned(),
-            rate: Mutex::new(None),
+            limits: Mutex::default(),
             offline: AtomicBool::new(false),
         }
     }
@@ -70,9 +99,23 @@ impl Github {
         self.offline.load(Ordering::Relaxed)
     }
 
-    /// `(remaining, reset)` from the last response that carried them.
-    pub fn rate(&self) -> Option<(i64, i64)> {
-        *self.rate.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn limits(&self) -> MutexGuard<'_, Limits> {
+        self.limits.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Until when `api` must not be asked: its budget is low, or GitHub wants
+    /// a pause from all requests.
+    pub fn rests_until(&self, api: Api) -> Option<i64> {
+        let limits = self.limits();
+        let low = limits.budgets.get(api.resource()).filter(|(remaining, _)| *remaining < LOW_REMAINING);
+        low.map(|(_, reset)| *reset).max(limits.paused_until).filter(|t| *t > now())
+    }
+
+    /// Ask nothing at all for `secs` seconds.
+    fn pause(&self, secs: i64) -> Error {
+        let until = now() + secs;
+        self.limits().paused_until = Some(until);
+        Error::RateLimited { until }
     }
 
     /// REST call. `path_or_url` is either `/path` (joined to `api`) or a full
@@ -128,7 +171,9 @@ impl Github {
         let mut r = self.rest(token, Method::POST, &url, Some(&body), &[]).await?;
         let errors = take_array(&mut r.body["errors"]);
         if errors.iter().any(|e| e["type"] == "RATE_LIMITED") {
-            return Err(Error::RateLimited { until: self.rate().map_or(now() + 60, |r| r.1) });
+            let until = self.rests_until(Api::Graphql).unwrap_or(now() + LIMIT_PAUSE);
+            self.limits().budgets.insert(Api::Graphql.resource().into(), (0, until));
+            return Err(Error::RateLimited { until });
         }
         Ok((r.body["data"].take(), errors))
     }
@@ -163,6 +208,7 @@ impl Github {
 
     async fn classify(&self, resp: reqwest::Response) -> Result<Resp> {
         let status = resp.status();
+        let api = if resp.url().path().ends_with("/graphql") { Api::Graphql } else { Api::Rest };
         let headers = resp.headers().clone();
         let num = |name: &str| {
             headers.get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok())
@@ -170,7 +216,8 @@ impl Github {
         let remaining = num("x-ratelimit-remaining");
         let reset = num("x-ratelimit-reset");
         if let (Some(rem), Some(reset)) = (remaining, reset) {
-            *self.rate.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((rem, reset));
+            let resource = headers.get("x-ratelimit-resource").and_then(|v| v.to_str().ok()).unwrap_or(api.resource());
+            self.limits().budgets.insert(resource.to_owned(), (rem, reset));
         }
         let retry_after = num("retry-after");
         let text = resp.text().await.map_err(net)?;
@@ -189,13 +236,14 @@ impl Github {
         }
         if status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS {
             if let Some(secs) = retry_after {
-                return Err(Error::RateLimited { until: now() + secs });
+                return Err(self.pause(secs));
             }
-            if remaining == Some(0) {
-                return Err(Error::RateLimited { until: reset.unwrap_or(now() + 60) });
+            // This budget is noted above.
+            if let (Some(0), Some(until)) = (remaining, reset) {
+                return Err(Error::RateLimited { until });
             }
-            if message.to_ascii_lowercase().contains("rate limit") {
-                return Err(Error::RateLimited { until: now() + 60 });
+            if remaining == Some(0) || message.to_ascii_lowercase().contains("rate limit") {
+                return Err(self.pause(LIMIT_PAUSE));
             }
         }
         Err(Error::Api { status: code, message })

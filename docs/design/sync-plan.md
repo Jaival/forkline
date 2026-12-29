@@ -231,6 +231,25 @@ a deleted item is asked for once.
 **Verify:** tests: the inbox updates during a long first sync; an empty REST
 budget does not stop GraphQL.
 
+As built:
+
+- "At most two requests" is about the two loops. Refreshes of the item on show
+  and the user's own changes run beside them, as before.
+- The searches run before the repositories. The next repository is chosen when
+  the one before it ends, so a repository pinned during a long pass is next,
+  and the searches would otherwise wait for all of a first sync.
+- "The one on screen" is the repository's page, or a list filtered to it. An
+  open issue or pull request is fetched on its own (step 3).
+- A source is skipped, and stays due, while an API it needs rests. A
+  repository needs both, because its labels (REST) must be there before its
+  issues (GraphQL). While GraphQL rests, the inbox still updates, and its
+  unknown items wait for the next poll.
+- `Github` keeps the limits, so every answer counts at once, also those to the
+  user's own changes.
+- The user's own changes still wait while either API rests, as before: which
+  API a change needs is only known in the action queue. The status line shows
+  the limit in that case too, with the later of the two times.
+
 ### 6. Quiet when idle (problem 9)
 
 - A pass reports a change only when something changed.

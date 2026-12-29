@@ -257,3 +257,26 @@ fn f5_fetches_the_item_and_every_source(cx: &mut TestAppContext) {
     wait_for(cx, "a pass", |_| hub.passes() > before);
     assert!(query_i64(cx, "SELECT fetched_at FROM issues WHERE id = 1") > 0);
 }
+
+/// The engine syncs the repository on screen before the others that are due.
+#[gpui_kit::test]
+fn the_repository_on_screen_syncs_first(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new("SUCCESS");
+    let seed = format!(
+        "{SEED} UPDATE repos SET pinned = 1;
+         INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (2,'R2','o','b',0,1);
+         INSERT INTO sync_state(key, last_synced_at) VALUES ('repo:1', 4102444800), ('repo:2', 4102444800);"
+    );
+    let (handle, ws) = open_online(cx, dir.path(), &seed, &hub.server.uri());
+    open_view(cx, handle, &ws, ViewRef::Repo { repo_id: 2 });
+    pass(cx, handle, Duration::ZERO);
+    write(cx, "UPDATE sync_state SET last_synced_at = 1 WHERE key IN ('repo:1', 'repo:2')", Scope::SYNC);
+    cx.read(|cx| ws.read(cx).store().read(cx).sync().wake());
+    let labels = || -> Vec<String> {
+        let requests = hub.rt.block_on(hub.server.received_requests()).unwrap();
+        requests.iter().filter_map(|r| r.url.path().strip_suffix("/labels").map(str::to_owned)).collect()
+    };
+    wait_for(cx, "both repositories", |_| labels().len() == 2);
+    assert_eq!(labels(), ["/repos/o/b", "/repos/o/a"]);
+}

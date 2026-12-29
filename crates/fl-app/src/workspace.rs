@@ -1042,6 +1042,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let nav_state = self.nav.nav_state();
         cx.set_global(NavContext { back_label: nav_state.back_label.clone() });
+        self.store.read(cx).sync().show_repo(self.nav.active.repo_id());
         let nav = self.navigation(window, cx);
         let main_pane = self.main_pane(cx);
         let overlays = self.overlays(window, cx);
