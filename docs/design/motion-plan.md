@@ -1,7 +1,7 @@
 # Plan 3 of 3: motion
 
 Date: 2026-12-24. Status: approved on 2026-12-29 with the prototype
-(`prototypes/motion.html`); step 1 is done, step 2 is next. It animates the
+(`prototypes/motion.html`); steps 1 and 2 are done, step 3 is next. It animates the
 timeline of plan 1 and the sync ring of plan 2.
 
 Background: `docs/research/gpui-animation.md`. Current helpers:
@@ -117,7 +117,7 @@ goes.
 The choices are under "The animations". It runs in a browser, so it says
 nothing about the frame rate in GPUI.
 
-### 2. Tools
+### 2. Tools (done)
 
 In `fl-ui/src/motion.rs`:
 
@@ -131,6 +131,15 @@ Bench: `anim_line`, `anim_row` and `anim_swap` next to the present steps in
 
 **Verify:** unit tests of the geometry (0, half, whole); reduced motion gives
 the end state; `animation_fps` 120 or more.
+
+As built: `play` runs an animation once with plain time, and `stage` /
+`stage_join` cut that into the overlapping parts of the prototype. `Line` has
+one curve for every branch and one for every join. The empty page still draws
+its own lines; A5 moves it to `Line`. `Collapse` takes a progress from
+`presence` or `ease_to`. A `list` caches the heights of its rows, so C3 has to
+call `remeasure_items` on each frame. The bench draws a scene over the app
+(`fl-app/src/bench/scene.rs`); a step that ships the real animation can start
+that one instead.
 
 ### 3. The line (A)
 

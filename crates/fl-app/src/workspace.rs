@@ -7,8 +7,8 @@ use fl_types::{QueueKind, RepoSummary, Scope};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Global, InteractiveElement as _, IntoElement,
-    KeyBinding, MouseButton, NavigationDirection, ParentElement as _, Pixels, PromptLevel, Render, SharedString,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Global, InteractiveElement as _,
+    IntoElement, KeyBinding, MouseButton, NavigationDirection, ParentElement as _, Pixels, PromptLevel, Render, SharedString,
     Stateful, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, deferred, div, px,
 };
 
@@ -156,6 +156,8 @@ pub struct Workspace {
     merge_batch: Overlay<MergeBatch>,
     /// `--open-menu`: menus shown at launch for screenshots.
     menu_preview: Vec<Entity<PopupMenu>>,
+    /// What a bench run draws over the app (`bench/scene.rs`).
+    bench_scene: Option<AnyView>,
     /// When the user left for another window; `None` while this one is active.
     left_at: Option<Instant>,
     _save_task: Option<Task<()>>,
@@ -236,6 +238,7 @@ impl Workspace {
             appearance: Default::default(),
             merge_batch: Default::default(),
             menu_preview: Vec::new(),
+            bench_scene: None,
             left_at: None,
             _save_task: None,
             _subscriptions: subscriptions,
@@ -526,6 +529,11 @@ impl Workspace {
         std::mem::take(&mut self.menu_preview)
     }
 
+    pub(crate) fn show_scene(&mut self, scene: Option<AnyView>, cx: &mut Context<Self>) {
+        self.bench_scene = scene;
+        cx.notify();
+    }
+
     /// Show the "Appearance…" dialog (from the rail's theme menu or Ctrl+K).
     pub(crate) fn open_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog_open() {
@@ -786,7 +794,7 @@ impl Workspace {
 
     /// The active content view.
     #[cfg(test)]
-    pub(crate) fn active_view(&self, _window: &Window, _cx: &App) -> Option<gpui_kit::AnyView> {
+    pub(crate) fn active_view(&self, _window: &Window, _cx: &App) -> Option<AnyView> {
         Some(self.nav.active_entry().view.clone())
     }
 
@@ -1067,6 +1075,7 @@ impl Workspace {
             appearance.map(|o| o.dialog("appearance-backdrop", 48., None)),
             motion::closing_menu(cx),
             self.previewed_menus(),
+            self.bench_scene.clone().map(|scene| deferred(scene).with_priority(3).into_any_element()),
         ]
         .into_iter()
         .flatten()

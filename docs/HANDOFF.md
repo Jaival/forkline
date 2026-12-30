@@ -13,10 +13,13 @@ stack, installer test), `2026-12-24.md` (slow launch, the refresh),
   user publishes it.
 - Plan 3, `docs/design/motion-plan.md`, step 1: the prototype. The user keeps
   all 20 animations; the plan has the chosen versions and durations.
+- Step 2: the tools in `crates/fl-ui/src/motion.rs` (durations, `play`,
+  `stage`, `Line`, `Collapse`) and the bench steps `anim_line`, `anim_row` and
+  `anim_swap`. Nothing in the app uses them yet.
 
 ## Next
 
-1. `motion-plan.md` from step 2 (tools and bench), in a new thread.
+1. `motion-plan.md` from step 3 (the line: A2, A1, A5, A4, A3, A6).
 2. After motion: `release-plan.md` from step 2 (CI on Windows, macOS, Linux).
 3. The merged branches on GitHub are not deleted yet.
 

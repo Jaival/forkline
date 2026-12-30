@@ -19,15 +19,18 @@
 //! yet), run each transition of `motion.rs` (`anim_<name>_fps`: frames per
 //! second while it plays in and, for dialogs, the palette and menus, out;
 //! 6 runs each; `animation_fps`, the budget, is the
-//! lowest), switch to the second account if the data has one
-//! (`account_switch_ms`: switch -> first frame of the new workspace; no
-//! budget). `FORKLINE_REDUCE_MOTION=1` runs the same steps with every
-//! transition off, for A/B runs.
+//! lowest; `line`, `row` and `swap` are drawn by `bench/scene.rs` over the
+//! conversation, the Inbox and the 10k-line diff), switch to the second
+//! account if the data has one (`account_switch_ms`: switch -> first frame of
+//! the new workspace; no budget). `FORKLINE_REDUCE_MOTION=1` runs the same
+//! steps with every transition off, for A/B runs.
 //!
 //! The report also keeps each frame's interval of the fps steps, except
 //! hover, under `frames` (`anim_<name>`, `diff_scroll`, `*_scroll`);
 //! `fl-bench` ignores it. A `-1` in an `anim_` run marks where the exit
 //! starts.
+
+mod scene;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -35,10 +38,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::diff::DiffState;
 use fl_types::QueueKind;
-use gpui_kit::{AnyView, App, AsyncWindowContext, Entity, Focusable as _, Global, ListState, Window, px};
+use gpui_kit::{AnyView, App, AppContext as _, AsyncWindowContext, Entity, Focusable as _, Global, ListState, Window, px};
 use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 
+use self::scene::{Kind, Scene};
 use crate::view_ref::ViewRef;
 use crate::workspace::Workspace;
 
@@ -243,11 +247,18 @@ pub async fn run(ws: Entity<Workspace>, mut cx: AsyncWindowContext) {
 
     let search = search_p95(&ws, &mut cx).await;
 
-    let anims = animations(&ws, &mut cx).await;
+    let mut anims = animations(&ws, &mut cx).await;
+    anims.push(play_scene("row", Kind::Row, &ws, &mut cx).await);
 
     let conversation_fps = scroll_conversation(&ws, &mut cx).await;
+    if conversation_fps.is_some() {
+        anims.push(play_scene("line", Kind::Line, &ws, &mut cx).await);
+    }
 
     let fps = scroll_big_diff(&ws, &mut cx).await;
+    if fps.is_some() {
+        anims.push(play_scene("swap", Kind::Swap, &ws, &mut cx).await);
+    }
 
     // Last: it replaces the workspace.
     let switch = switch_account(&ws, &mut cx).await;
@@ -402,6 +413,30 @@ async fn animations(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Vec<
     }
     out.push(("hover", hover_sweep(ws, cx).await));
     out
+}
+
+/// Frames per second of a [`Scene`] over what is on show, [`ANIM_RUNS`] times.
+async fn play_scene(key: &'static str, kind: Kind, ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> (&'static str, f64) {
+    let scene = cx.new(|_| Scene::new(kind));
+    ws.update(cx, |ws, cx| ws.show_scene(Some(scene.clone().into()), cx));
+    painted(cx).await;
+    let (mut frames, mut ms) = (0, 0.);
+    let mut runs = Vec::with_capacity(ANIM_RUNS);
+    for _ in 0..ANIM_RUNS {
+        let mut intervals = Vec::new();
+        scene.update(cx, |scene, cx| scene.next(cx));
+        let (f, t) = frames_for(kind.duration().as_secs_f64() * 1000., &mut intervals, cx).await;
+        frames += f;
+        ms += t;
+        runs.push(intervals);
+        for _ in 0..3 {
+            painted(cx).await;
+        }
+    }
+    ws.update(cx, |ws, cx| ws.show_scene(None, cx));
+    painted(cx).await;
+    record_frames(format!("anim_{key}"), runs, cx);
+    (key, f64::from(frames) * 1000. / ms)
 }
 
 /// Move the mouse (in-process events, no OS input) down the Inbox rows and
