@@ -121,6 +121,7 @@ impl ReadingPane {
                 let _ = this.update(cx, |this, cx| this.send_approval(cx));
             }),
         });
+        self.show_thread(cx);
         cx.notify();
     }
 
@@ -128,6 +129,7 @@ impl ReadingPane {
     pub(super) fn undo_approval(&mut self, cx: &mut Context<Self>) {
         let Some(approval) = self.approval.take() else { return };
         approval.take_back(cx);
+        self.show_thread(cx);
         cx.notify();
     }
 
@@ -140,9 +142,13 @@ impl ReadingPane {
         let task = store.try_run(cx, async move { engine.enqueue(action).await });
         approval.sending(cx);
         // Not bound to the pane: it may show another item, or be gone.
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let Err(error) = task.await else { return };
             cx.update(|cx| approval.failed(&error, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.show_thread(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -154,7 +160,10 @@ impl ReadingPane {
         let store = approval.store.read(cx);
         match store.run_now(store.sync().enqueue(approval.action())) {
             Ok(_) => approval.sending(cx),
-            Err(e) => approval.failed(&e.to_string(), cx),
+            Err(e) => {
+                approval.failed(&e.to_string(), cx);
+                self.show_thread(cx);
+            }
         }
     }
 

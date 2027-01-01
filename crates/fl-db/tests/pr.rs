@@ -51,6 +51,20 @@ fn get_returns_pr_with_its_parts_in_order() {
 }
 
 #[test]
+fn get_says_who_merged_it() {
+    let (_d, db) = seeded();
+    let merged = || db.read(|c| pr::get(c, 10)).unwrap().unwrap().merged;
+    assert_eq!(merged(), None);
+    db.write(|c| {
+        c.execute_batch(
+            "INSERT INTO timeline_events (issue_id, kind, actor_id, created_at) VALUES (10, 'closed', 1, 8), (10, 'merged', 2, 7);",
+        )
+    })
+    .unwrap();
+    assert_eq!(merged(), Some(("bo".to_owned(), 7)));
+}
+
+#[test]
 fn get_returns_none_for_plain_issues_and_missing_ids() {
     let (_d, db) = seeded();
     assert!(db.read(|c| pr::get(c, 11)).unwrap().is_none());

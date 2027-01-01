@@ -34,6 +34,8 @@ pub struct PrDetail {
     pub review_requests: Vec<String>,
     /// Fields of this PR with an unconfirmed optimistic change (e.g. `state`).
     pub pending_fields: Vec<String>,
+    /// Who merged it and when, once GitHub said so.
+    pub merged: Option<(String, Timestamp)>,
     pub comments: Vec<PrComment>,
     pub reviews: Vec<PrReview>,
     pub checks: Vec<PrCheck>,

@@ -2,12 +2,19 @@
 //! an item on it, oldest first; a pull request's commits and checks come
 //! before them. A divider marks what is new since the last view; the thread
 //! opens scrolled to it.
+//!
+//! The line grows when the thread opens, and a branch when something new comes.
+//! The clock for that is here and not in the rows: a row that leaves the screen
+//! and comes back would play again.
 
 mod branches;
 
+use std::collections::HashSet;
+use std::mem::discriminant;
 use std::rc::Rc;
+use std::time::Duration;
 
-use fl_types::{PrCheck, PrCommit, Timestamp};
+use fl_types::{IssueState, PrCheck, PrCommit, Timestamp};
 use fl_ui::SmoothWheel;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -15,11 +22,12 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement as _, ListAlignment, ListOffset, ListState,
-    ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, div, list, px,
+    ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, Window, div, list, px,
 };
 
-use self::branches::{AVATAR, BRANCH_TOP, TEXT_LEFT};
+use self::branches::{AVATAR, BRANCH_TOP, Grow, TEXT_IN, TEXT_LEFT};
 use super::{Detail, SHEET_PADDING, Seen};
+use crate::motion::{APPROVE, ARRIVE, MERGE, Once, THREAD};
 use crate::theme::{ActivePalette as _, LINE_CODE, Palette, TEXT_CODE, TextScale as _, scaled};
 
 /// The widest column: about 85 characters on a line.
@@ -30,6 +38,10 @@ const COMMENT_GAP: f32 = 15.;
 const RING: f32 = 5.;
 /// Below the last entry: the reply bar floats over this much of the thread.
 const END_GAP: f32 = 104.;
+/// More new entries than this at once are a first load, not news.
+const NEWS: usize = 3;
+/// The key of an approve that can still be taken back.
+const APPROVING: &str = "approving";
 
 /// A part of the line that opens on a click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +98,8 @@ enum Kind {
     Review(&'static str, Tone),
     /// A timeline event: `kind` with spaces.
     Event(String),
+    /// The pull request was merged into this branch.
+    Merged(String),
     /// Comments on GitHub beyond those cached.
     More(u32),
     /// "New since your last view", with what is new.
@@ -99,6 +113,47 @@ struct Entry {
     author: String,
     at: Option<Timestamp>,
     body: Option<Body>,
+}
+
+impl Entry {
+    /// Made here: GitHub's answer puts another entry in its place.
+    fn is_local(&self) -> bool {
+        self.key == APPROVING || self.key.starts_with("c-") || self.key.starts_with("r-")
+    }
+
+    fn is_approval(&self) -> bool {
+        self.kind == Kind::Review("approved", Tone::Success) && self.body.is_none()
+    }
+
+    /// How long it takes to come in.
+    fn arrival(&self) -> Duration {
+        match self.kind {
+            Kind::Merged(_) => MERGE,
+            _ if self.is_approval() => APPROVE,
+            _ => ARRIVE,
+        }
+    }
+}
+
+/// The entries of `new` that were not in `old`.
+fn arrived<'a>(old: &[Entry], new: &'a [Entry]) -> Vec<&'a Entry> {
+    let keys = |entries: &[Entry]| entries.iter().map(|e| e.key.clone()).collect::<HashSet<_>>();
+    let (before, now) = (keys(old), keys(new));
+    let mut confirmed: Vec<&Entry> = old.iter().filter(|e| e.is_local() && !now.contains(&e.key)).collect();
+    new.iter()
+        .filter(|e| matches!(e.kind, Kind::Comment | Kind::Review(..) | Kind::Event(_) | Kind::Merged(_)))
+        .filter(|e| !before.contains(&e.key))
+        .filter(|e| {
+            let same = |c: &&Entry| discriminant(&c.kind) == discriminant(&e.kind) && (c.key == APPROVING || c.author == e.author);
+            match confirmed.iter().position(same) {
+                Some(ix) => {
+                    confirmed.swap_remove(ix);
+                    false
+                }
+                None => true,
+            }
+        })
+        .collect()
 }
 
 /// Code blocks at the diff's code size (the kit's own does not follow the
@@ -143,10 +198,10 @@ fn new_text(comments: usize, reviews: usize, commits: usize) -> String {
 }
 
 /// Commits, checks and the description first, then comments, reviews and events by time (entries
-/// without a time last), then the count of comments not cached. The divider
+/// without a time last), then an approve that is `approving`, and the count of comments not cached. The divider
 /// goes before the first new comment or review (events do not move it), or
 /// last when only commits are new; there is none when nothing is new.
-fn entries(detail: &Detail, seen: &Seen) -> Vec<Entry> {
+fn entries(detail: &Detail, seen: &Seen, approving: bool) -> Vec<Entry> {
     let row = detail.row();
     let (body, created_at) = match detail {
         Detail::Issue { detail, .. } => (Body::new(detail.body_md.as_ref(), detail.body_html.as_ref()), detail.created_at),
@@ -170,7 +225,8 @@ fn entries(detail: &Detail, seen: &Seen) -> Vec<Entry> {
             }
             for e in &thread.timeline {
                 rest.push(Entry {
-                    key: format!("e{}", e.id).into(),
+                    // Each sync gives them other ids.
+                    key: format!("e:{}:{}:{}", e.kind, e.actor, e.created_at).into(),
                     kind: Kind::Event(e.kind.replace('_', " ")),
                     author: e.actor.clone(),
                     at: Some(e.created_at),
@@ -192,6 +248,12 @@ fn entries(detail: &Detail, seen: &Seen) -> Vec<Entry> {
                     at: r.submitted_at,
                     body: Body::new(r.body_md.as_ref(), r.body_html.as_ref()),
                 });
+            }
+            // A merge from here has no event until GitHub answers.
+            if pr.row.state == IssueState::Merged {
+                let (author, at) = pr.merged.clone().unzip();
+                let kind = Kind::Merged(pr.base_ref.clone());
+                rest.push(Entry { key: "merged".into(), kind, author: author.unwrap_or_default(), at, body: None });
             }
             pr.comments.len()
         }
@@ -224,6 +286,10 @@ fn entries(detail: &Detail, seen: &Seen) -> Vec<Entry> {
     }
     out.push(description);
     out.extend(rest);
+    if approving {
+        let author = seen.viewer.clone().unwrap_or_else(|| "You".to_owned());
+        out.push(Entry { key: APPROVING.into(), kind: Kind::Review("approved", Tone::Success), author, at: None, body: None });
+    }
     let more = (row.comments as usize).saturating_sub(loaded);
     if more > 0 {
         out.push(Entry { key: "more".into(), kind: Kind::More(more as u32), author: String::new(), at: None, body: None });
@@ -241,8 +307,17 @@ struct Groups {
     new_checks: bool,
 }
 
+/// What the line does.
+enum Play {
+    /// It grows down: the thread opened.
+    Open,
+    /// It grows to these entries.
+    New(HashSet<SharedString>),
+}
+
 pub(super) struct Conversation {
     entries: Rc<Vec<Entry>>,
+    motion: Option<(Rc<Play>, Once)>,
     groups: Rc<Groups>,
     commits_open: bool,
     checks_open: bool,
@@ -254,6 +329,7 @@ impl Conversation {
     pub(super) fn new() -> Self {
         Self {
             entries: Rc::default(),
+            motion: None,
             groups: Rc::default(),
             commits_open: false,
             checks_open: false,
@@ -297,6 +373,21 @@ impl Conversation {
         self.entries.iter().position(|e| matches!(e.kind, Kind::Divider(_)))
     }
 
+    #[cfg(test)]
+    pub(super) fn plays(&self) -> bool {
+        self.motion.as_ref().is_some_and(|(_, clock)| !clock.is_over())
+    }
+
+    /// The keys of the entries, and of the ones that came last.
+    #[cfg(test)]
+    pub(super) fn keys(&self) -> (Vec<String>, Vec<String>) {
+        let new = match self.motion.as_ref().map(|(play, _)| &**play) {
+            Some(Play::New(keys)) => keys.iter().map(|k| k.to_string()).collect(),
+            _ => Vec::new(),
+        };
+        (self.entries.iter().map(|e| e.key.to_string()).collect(), new)
+    }
+
     /// The first entry on show.
     #[cfg(test)]
     pub(super) fn top_entry(&self) -> usize {
@@ -311,10 +402,26 @@ impl Conversation {
 
     /// Show `detail`. Called again with fresh data for the same item (keep
     /// the scroll position), and once for a new item (start at the
-    /// divider, else at the top).
-    pub(super) fn set(&mut self, detail: &Detail, seen: &Seen, cx: &mut App) {
+    /// divider, else at the top). `approving`: an approve waits for Undo.
+    pub(super) fn set(&mut self, detail: &Detail, seen: &Seen, approving: bool, cx: &mut App) {
         let refresh = !self.entries.is_empty();
-        self.entries = Rc::new(entries(detail, seen));
+        let entries = entries(detail, seen, approving);
+        // At the end of the thread, what the user did must not hide behind the
+        // reply bar.
+        let mut follow = false;
+        if refresh {
+            let new = arrived(&self.entries, &entries);
+            if (1..=NEWS).contains(&new.len()) {
+                let duration = new.iter().map(|e| e.arrival()).max().unwrap_or(ARRIVE);
+                follow = self.state.is_scrolled_to_end() == Some(true)
+                    && new.iter().any(|e| e.key == APPROVING || matches!(e.kind, Kind::Merged(_)));
+                let keys = new.iter().map(|e| e.key.clone()).collect();
+                self.motion = Some((Rc::new(Play::New(keys)), Once::new(duration)));
+            }
+        } else {
+            self.motion = Some((Rc::new(Play::Open), Once::new(THREAD)));
+        }
+        self.entries = Rc::new(entries);
         self.groups = Rc::new(detail.pr().map_or_else(Groups::default, |pr| Groups {
             new_commits: pr.commits.iter().any(|c| seen.is_new(c.author.as_deref(), c.authored_at)),
             new_checks: pr.checks.iter().any(|c| seen.is_new(None, c.at)),
@@ -323,7 +430,9 @@ impl Conversation {
         }));
         let top = self.state.logical_scroll_top();
         self.state.reset(self.entries.len());
-        if refresh {
+        if follow {
+            self.state.scroll_to_end();
+        } else if refresh {
             self.state.scroll_to(top);
         } else if let Some(ix) = self.divider() {
             self.state.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
@@ -332,7 +441,18 @@ impl Conversation {
     }
 
     /// `asking`: newer checks may come. `toggle`: a click on a group.
-    pub(super) fn render(&self, asking: bool, toggle: impl Fn(Group, &mut App) + 'static) -> AnyElement {
+    pub(super) fn render(&self, asking: bool, toggle: impl Fn(Group, &mut App) + 'static, window: &Window, cx: &App) -> AnyElement {
+        let state = self.state.clone();
+        let motion = self.motion.as_ref().map(|(play, clock)| (play.clone(), clock.at(window, cx))).filter(|(_, t)| *t < 1.);
+        let grow = move |entry: &Entry| match &motion {
+            Some((play, t)) => match &**play {
+                Play::Open => Grow::Down(state.clone(), *t),
+                Play::New(keys) if keys.contains(&entry.key) => Grow::New(*t),
+                Play::New(_) => Grow::Whole,
+            },
+            None => Grow::Whole,
+        };
+        let merged = self.entries.iter().position(|e| matches!(e.kind, Kind::Merged(_)));
         let (entries, groups, toggle) = (self.entries.clone(), self.groups.clone(), Rc::new(toggle));
         let (commits_open, checks_open) = (self.commits_open, self.checks_open);
         let list = list(self.state.clone(), move |ix, _, cx| {
@@ -343,41 +463,50 @@ impl Conversation {
                 let toggle = toggle.clone();
                 Box::new(move |cx| toggle(group, cx))
             };
+            let grow = grow(entry);
             let mut top = BRANCH_TOP;
             let content = match &entry.kind {
                 Kind::Group(Group::Commits) => {
-                    branches::commits(&groups.commits, commits_open, groups.new_commits, toggle(Group::Commits), cx)
+                    branches::commits(&groups.commits, commits_open, groups.new_commits, toggle(Group::Commits), &grow, cx)
                 }
                 Kind::Group(Group::Checks) => {
-                    branches::checks(&groups.checks, checks_open, groups.new_checks, asking, toggle(Group::Checks), cx)
+                    branches::checks(&groups.checks, checks_open, groups.new_checks, asking, toggle(Group::Checks), &grow, cx)
                 }
                 Kind::Event(kind) => {
-                    branches::event(&entry.author, div().child(kind.clone()), when, event_color(kind, p), p)
+                    branches::event(&entry.author, div().child(kind.clone()), when, event_color(kind, p), &grow, p)
+                }
+                Kind::Merged(base) => branches::merged(&entry.author, base, when, &grow, p),
+                Kind::Review(verb, tone) if entry.is_approval() => {
+                    branches::approval(&entry.author, div().text_color(tone.color(p)).child(*verb), when, &grow, p)
                 }
                 // Only a verdict: nothing to read under it.
                 Kind::Review(verb, tone) if entry.body.is_none() => {
                     let color = tone.color(p);
                     let dot = if *tone == Tone::Muted { p.stem } else { color };
-                    branches::event(&entry.author, div().text_color(color).child(*verb), when, dot, p)
+                    branches::event(&entry.author, div().text_color(color).child(*verb), when, dot, &grow, p)
                 }
                 Kind::More(n) => aside(p).child(format!("{n} more comments on GitHub")),
                 Kind::Divider(text) => divider(text, p),
                 Kind::Description | Kind::Comment | Kind::Review(..) => {
                     top = COMMENT_GAP;
-                    comment(entry, when, p)
+                    grow.text(comment(entry, when, p), TEXT_IN)
                 }
             };
+            // The line gets longer only at its end.
+            let last = ix + 1 == entries.len();
+            let stem = if last || !matches!(grow, Grow::New(_)) { grow } else { Grow::Whole };
+            let color = if merged.is_some_and(|merged| ix > merged) { p.merged.fg } else { p.stem };
             let column = div()
                 .id("conversation-item")
                 .test_support()
                 .relative()
                 .w_full()
                 .max_w(scaled(COLUMN))
-                .child(branches::stem((ix == 0).then_some(top), p))
+                .child(branches::stem((ix == 0).then_some(top), color, &stem))
                 .child(content);
             div()
                 .px(px(SHEET_PADDING))
-                .when(ix + 1 == entries.len(), |d| d.pb(scaled(END_GAP)))
+                .when(last, |d| d.pb(scaled(END_GAP)))
                 .child(column)
                 .into_any_element()
         })
@@ -500,6 +629,7 @@ mod tests {
             changed_files: 0,
             review_requests: Vec::new(),
             pending_fields: Vec::new(),
+            merged: None,
             comments,
             reviews,
             checks: Vec::new(),
@@ -520,7 +650,7 @@ mod tests {
     }
 
     fn keys_seen(detail: &Detail, seen: &Seen) -> Vec<String> {
-        entries(detail, seen).iter().map(|e| e.key.to_string()).collect()
+        entries(detail, seen, false).iter().map(|e| e.key.to_string()).collect()
     }
 
     fn seen(at: i64) -> Seen {
@@ -528,7 +658,7 @@ mod tests {
     }
 
     fn divider_text(detail: &Detail, seen: &Seen) -> Option<String> {
-        entries(detail, seen).into_iter().find_map(|e| match e.kind {
+        entries(detail, seen, false).into_iter().find_map(|e| match e.kind {
             Kind::Divider(text) => Some(text),
             _ => None,
         })
@@ -538,15 +668,51 @@ mod tests {
     fn description_first_then_by_time_untimed_reviews_last() {
         let detail = pr(vec![comment(1, 30), comment(2, 10)], vec![review(7, "PENDING", None), review(8, "APPROVED", Some(20))], 2);
         assert_eq!(keys(&detail), ["desc", "c2", "r8", "c1", "r7"]);
-        let approved = entries(&detail, &Seen::default()).into_iter().find(|e| e.key == "r8").unwrap();
+        let approved = entries(&detail, &Seen::default(), false).into_iter().find(|e| e.key == "r8").unwrap();
         assert_eq!(approved.kind, Kind::Review("approved", Tone::Success));
         assert!(approved.body.is_none());
+    }
+
+    fn arrivals(old: &Detail, approving: bool, new: &Detail) -> Vec<String> {
+        let (old, new) = (entries(old, &seen(0), approving), entries(new, &seen(0), false));
+        arrived(&old, &new).iter().map(|e| e.key.to_string()).collect()
+    }
+
+    #[test]
+    fn what_github_confirms_does_not_arrive_again() {
+        let none = pr(Vec::new(), Vec::new(), 0);
+        let local = pr(vec![comment(-1, 30)], Vec::new(), 1);
+        let confirmed = pr(vec![comment(7, 31)], Vec::new(), 1);
+        assert_eq!(arrivals(&none, false, &local), ["c-1"]);
+        assert!(arrivals(&local, false, &confirmed).is_empty());
+        // Another one came with the answer.
+        assert_eq!(arrivals(&local, false, &pr(vec![comment(7, 31), comment(8, 32)], Vec::new(), 2)), ["c8"]);
+        // The approve that waited for Undo, in the queue and then on GitHub.
+        let (queued, sent) = (review(-2, "APPROVED", Some(40)), review(9, "APPROVED", Some(41)));
+        let queued = pr(Vec::new(), vec![queued], 0);
+        assert!(arrivals(&none, true, &queued).is_empty());
+        assert!(arrivals(&queued, false, &pr(Vec::new(), vec![sent], 0)).is_empty());
+    }
+
+    #[test]
+    fn a_merge_keeps_its_entry_when_github_names_who_did_it() {
+        let open = pr(vec![comment(1, 10)], Vec::new(), 1);
+        let merged = |by: Option<(&str, i64)>| {
+            let mut detail = pr(vec![comment(1, 10), comment(2, 50)], Vec::new(), 2);
+            let Detail::Pr(d) = &mut detail else { unreachable!() };
+            d.row.state = IssueState::Merged;
+            d.merged = by.map(|(who, at)| (who.to_owned(), at));
+            detail
+        };
+        assert_eq!(arrivals(&open, false, &merged(None)), ["c2", "merged"]);
+        assert_eq!(keys(&merged(Some(("ana", 20)))), ["desc", "c1", "merged", "c2"]);
+        assert!(arrivals(&merged(None), false, &merged(Some(("ana", 20)))).is_empty());
     }
 
     #[test]
     fn counts_comments_not_cached() {
         assert_eq!(keys(&pr(vec![comment(1, 1)], Vec::new(), 1)), ["desc", "c1"]);
-        let all = entries(&pr(vec![comment(1, 1)], Vec::new(), 5), &Seen::default());
+        let all = entries(&pr(vec![comment(1, 1)], Vec::new(), 5), &Seen::default(), false);
         assert_eq!(all.last().unwrap().kind, Kind::More(4));
     }
 
@@ -562,7 +728,7 @@ mod tests {
                 pending_fields: Vec::new(),
             },
         };
-        let all = entries(&detail, &seen(0));
+        let all = entries(&detail, &seen(0), false);
         assert_eq!(all.len(), 1);
         assert!(all[0].body.is_none());
     }
@@ -603,7 +769,7 @@ mod tests {
                 pending_fields: Vec::new(),
             },
         };
-        assert_eq!(keys_seen(&issue, &seen(20)), ["desc", "e5"]);
+        assert_eq!(keys_seen(&issue, &seen(20)), ["desc", "e:labeled:bob:30"]);
     }
 
     #[test]

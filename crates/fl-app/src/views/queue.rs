@@ -20,6 +20,7 @@ use gpui_kit::{
 use rusqlite::Connection;
 
 use super::rows::{self, Fetch, HasRows, RowActions, Rows};
+use crate::motion::{ALL_DONE, Once};
 use crate::store::{self, Store};
 use crate::text::grouped;
 use crate::theme::{GROUP_HEADER, ROW_HEIGHT};
@@ -77,8 +78,8 @@ pub(super) const UNDO_DONE: Duration = Duration::from_secs(6);
 /// What the queue shows beside its rows.
 struct Totals {
     counts: Vec<(QueueGroup, u32)>,
-    /// A pinned repo has not finished its first deep sync.
-    syncing: bool,
+    /// The pinned repos whose first deep sync ended, and all of them.
+    synced: (u32, u32),
     /// Home: the green bot PRs of "Waiting on me" (Merge all green).
     green: Vec<i64>,
     /// The unread rows of the Inbox; 0 for another queue.
@@ -88,7 +89,6 @@ struct Totals {
 /// The totals under the `/` filter text.
 fn totals(conn: &Connection, query: &QueueQuery, filter: &str) -> rusqlite::Result<Totals> {
     let cond = fl_search::queue_filter(conn, filter, query.kind)?;
-    let (synced, pinned) = sync::deep_progress(conn)?;
     let green = if query.kind == QueueKind::Home {
         let ids = queue::merge_candidates(conn, query, cond.as_ref())?;
         queue::merge_batch(conn, &ids)?.into_iter().filter(|p| p.blocker.is_none()).map(|p| p.issue_id).collect()
@@ -101,7 +101,7 @@ fn totals(conn: &Connection, query: &QueueQuery, filter: &str) -> rusqlite::Resu
     } else {
         0
     };
-    Ok(Totals { counts: queue::counts(conn, query, cond.as_ref())?, syncing: synced < pinned, green, unread })
+    Ok(Totals { counts: queue::counts(conn, query, cond.as_ref())?, synced: sync::deep_progress(conn)?, green, unread })
 }
 
 /// `(owner/name, id)` of the pinned repositories.
@@ -146,9 +146,11 @@ pub struct Queue {
     views: Vec<SavedView>,
     /// Groups whose rows are hidden (Home folds its last two).
     collapsed: HashSet<QueueGroup>,
-    /// A pinned repo has not finished its first deep sync: an empty list
-    /// says so.
-    syncing: bool,
+    /// The pinned repos whose first deep sync ended, and all of them. Until
+    /// that is the same number, the reading pane shows it.
+    synced: (u32, u32),
+    /// Runs from when the last row went, for the page that says so.
+    emptied: Option<Once>,
     /// Home: the green bot PRs of "Waiting on me" (Merge all green).
     green: Vec<i64>,
     /// The unread rows of the Inbox, whatever the filter; 0 for another queue.
@@ -216,7 +218,7 @@ impl Queue {
             }),
             // "Still syncing" ends with the first sync, also of an empty repo.
             store::on_change(cx, &store, Scope::SYNC, |this, cx| {
-                if this.syncing {
+                if this.syncing() {
                     this.reload(cx);
                 }
             }),
@@ -252,7 +254,8 @@ impl Queue {
             } else {
                 HashSet::new()
             },
-            syncing: false,
+            synced: (0, 0),
+            emptied: None,
             green: Vec::new(),
             unread: 0,
             pending_done: Vec::new(),
@@ -280,7 +283,7 @@ impl Queue {
         self.counts_ready = totals.is_some();
         if let Some(totals) = totals {
             self.counts = totals.counts;
-            self.syncing = totals.syncing;
+            self.synced = totals.synced;
             self.green = totals.green;
             self.unread = totals.unread;
         }
@@ -301,6 +304,11 @@ impl Queue {
             let selected = self.rows.selected_row().map(|r| r.key.clone());
             self.rows.items.retain(|r| !self.pending_done.contains(&r.key));
             self.rows.selected = selected.and_then(|key| self.rows.items.iter().position(|r| r.key == key));
+        }
+        if !self.rows.items.is_empty() {
+            self.emptied = None;
+        } else if !self.items.is_empty() {
+            self.emptied = Some(Once::new(ALL_DONE));
         }
         self.items = flatten(&self.rows.items, self.query.flat, &self.collapsed);
         self.measure();
@@ -351,6 +359,11 @@ impl Queue {
         cx.notify();
     }
 
+    /// A pinned repo has not finished its first deep sync.
+    fn syncing(&self) -> bool {
+        self.synced.0 < self.synced.1
+    }
+
     fn filtered(&self) -> bool {
         !self.filter.trim().is_empty()
     }
@@ -359,7 +372,7 @@ impl Queue {
     pub(super) fn empty_text(&self) -> &'static str {
         if self.rows.failed {
             "Could not read the local cache."
-        } else if self.syncing {
+        } else if self.syncing() {
             "Still syncing\u{2026}"
         } else if self.filtered() {
             "No items match this filter."
@@ -515,6 +528,8 @@ impl Queue {
         self.counts = Vec::new();
         self.set_totals(totals);
         self.rebuild();
+        // Other rows were asked for; none of them went.
+        self.emptied = None;
         self.tell_selected(cx);
         cx.notify();
     }

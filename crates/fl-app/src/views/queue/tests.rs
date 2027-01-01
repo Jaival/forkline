@@ -981,3 +981,37 @@ fn a_failed_next_page_shows_a_notice(cx: &mut TestAppContext) {
         assert!(!q.rows.is_loading(), "no second try before a reload");
     });
 }
+
+/// The page of the empty inbox plays when the last row goes, not when the inbox
+/// was empty already or other rows were asked for.
+#[gpui_kit::test]
+fn the_empty_page_plays_when_the_last_row_goes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path(), SEED);
+    let queue = queue_of(cx, handle, &ws);
+    let plays = |cx: &mut TestAppContext| cx.read(|cx| queue.read(cx).emptied.is_some());
+    queue.update(cx, |q, cx| q.set_repo(Some(999), cx));
+    assert!(cx.read(|cx| queue.read(cx).keys().is_empty()) && !plays(cx));
+    queue.update(cx, |q, cx| q.set_repo(None, cx));
+    queue.update(cx, |q, cx| q.done_all(None, false, cx));
+    assert!(plays(cx));
+    queue.update(cx, |q, cx| q.undo_done(cx));
+    crate::test_support::wait_for(cx, "the rows", |cx| cx.read(|cx| !queue.read(cx).keys().is_empty()));
+    assert!(!plays(cx));
+}
+
+#[gpui_kit::test]
+fn the_first_sync_says_how_many_repositories_are_in(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, _) = start(
+        cx,
+        dir.path(),
+        "INSERT INTO repos(id, node_id, owner, name, updated_at, pinned) VALUES (1,'R','o','a',0,1), (2,'R','o','b',0,1);",
+    );
+    let status = |cx: &mut TestAppContext| crate::test_support::label(cx, handle, "first-sync");
+    assert_eq!(status(cx).as_deref(), Some("0 of 2 repositories"));
+    crate::test_support::write(cx, "INSERT INTO sync_state(key, last_synced_at) VALUES ('repo:1', 1)", Scope::SYNC);
+    crate::test_support::wait_for(cx, "the next one", |cx| status(cx).as_deref() == Some("1 of 2 repositories"));
+    crate::test_support::write(cx, "INSERT INTO sync_state(key, failed_at) VALUES ('repo:2', 1)", Scope::SYNC);
+    crate::test_support::wait_for(cx, "the end", |cx| status(cx).is_none());
+}

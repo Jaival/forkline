@@ -50,6 +50,9 @@ fn widgets_work_without_an_app_theme(cx: &mut TestAppContext) {
 /// A row that opens and closes above another, and a box that plays once.
 struct Moves {
     open: bool,
+    /// Plays in the element `once`, while that is `shown`.
+    once: motion::Once,
+    shown: bool,
 }
 
 const ROW: f32 = 40.;
@@ -63,6 +66,7 @@ impl Render for Moves {
             .size_full()
             .children(row)
             .child(div().id("below").test_support().h(px(10.)))
+            .children(self.shown.then(|| div().id("once").test_support().h(px(1.)).w(px(100. * self.once.at(window, cx)))))
             .child(motion::play("play", motion::THREAD, bar, |bar, t| bar.w(px(100. * motion::stage(t, 0.5, 0.5)))))
     }
 }
@@ -73,7 +77,7 @@ fn moves(cx: &mut TestAppContext, reduced: bool) -> (AnyWindowHandle, Entity<Mov
         cx.set_reduce_motion(reduced);
         let mut view = None;
         let (handle, _) = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-            let moves = cx.new(|_| Moves { open: false });
+            let moves = cx.new(|_| Moves { open: false, once: motion::Once::new(motion::THREAD), shown: true });
             view = Some(moves.clone());
             moves
         })
@@ -142,4 +146,31 @@ fn reduced_motion_shows_the_end_at_once(cx: &mut TestAppContext) {
         });
         assert_eq!(frame(cx, handle).0 - top, px(height));
     }
+}
+
+/// An element that leaves the screen and comes back goes on where the clock is.
+#[gpui_kit::test]
+fn a_clock_runs_once(cx: &mut TestAppContext) {
+    let (handle, view) = moves(cx, false);
+    let width = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("once").map(|el| el.bounds().size.width)
+        })
+        .unwrap()
+    };
+    assert_eq!(width(cx), Some(px(0.)));
+    cx.executor().advance_clock(motion::THREAD / 2);
+    assert_eq!(width(cx), Some(px(50.)));
+    let show = |shown, cx: &mut TestAppContext| {
+        view.update(cx, |v, cx| {
+            v.shown = shown;
+            cx.notify();
+        })
+    };
+    show(false, cx);
+    assert_eq!(width(cx), None);
+    cx.executor().advance_clock(motion::THREAD);
+    show(true, cx);
+    assert_eq!(width(cx), Some(px(100.)));
 }
