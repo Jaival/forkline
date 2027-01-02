@@ -50,7 +50,7 @@ fn list_width(pane: f32, wanted: f32, dragged: Option<f32>) -> f32 {
 
 pub struct ListView {
     store: Entity<Store>,
-    pub(super) queue: Entity<Queue>,
+    pub(crate) queue: Entity<Queue>,
     pub(super) reading: Entity<ReadingPane>,
     /// Home: how many repos the first sync pinned, until the note is closed.
     pub(super) pin_note: Option<u32>,

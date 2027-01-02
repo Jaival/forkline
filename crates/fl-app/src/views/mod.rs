@@ -3,7 +3,7 @@
 mod empty;
 mod explore;
 pub(crate) mod home;
-mod list_view;
+pub(crate) mod list_view;
 pub(crate) mod queue;
 mod reading;
 mod rows;

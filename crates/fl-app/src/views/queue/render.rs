@@ -8,6 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::animation::Lerp as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -16,10 +17,11 @@ use gpui_kit::{
     Window, div, px,
 };
 
+use super::moving::Gone;
 use super::{Item, OpenSelected, Queue, SaveView, ToggleGrouped, UNREAD, has_term};
 use crate::bench;
 use crate::icons::{self, ListIcons, Mark};
-use crate::motion::{DropdownMenu as _, SYNC_STEP, ease_to};
+use crate::motion::{DropdownMenu as _, READ, ROW_TRAVEL, SYNC_STEP, ease_to};
 use crate::parts::{Floating as _, dot, pill, search_field};
 use crate::theme::{
     ActivePalette as _, GROUP_GAP, GROUP_HEADER, Palette, ROW_HEIGHT, ROW_INSET, ROW_PADDING,
@@ -44,6 +46,17 @@ impl Render for Queue {
             self.sizes_rem = window.rem_size();
             self.measure();
         }
+        if let Some(moving) = &mut self.moving {
+            moving.t = moving.clock.at(window, cx);
+            if moving.clock.is_over() {
+                self.settle();
+            } else {
+                self.measure();
+            }
+        }
+        if self.scroll.offset().y >= px(0.) {
+            self.news = 0;
+        }
         if std::mem::take(&mut self.filter_applied) {
             bench::ready("filter", window, cx);
         }
@@ -65,7 +78,7 @@ impl Render for Queue {
             .child(div().flex_1())
             .when(self.query.kind != QueueKind::Home, |d| d.child(self.filter_button(cx)))
             .child(self.more_menu(cx));
-        let body = if self.rows.items.is_empty() {
+        let body = if self.items.is_empty() {
             // The reading pane says why there is nothing, unless a filter can go.
             v_flex()
                 .flex_1()
@@ -82,22 +95,43 @@ impl Render for Queue {
                 .test_support()
                 .into_any_element()
         } else {
-            let list = v_virtual_list(cx.entity(), "queue-list", self.sizes.clone(), |this, range, _, cx| {
+            let tint = self.rows.gliding(window, cx).zip(self.rows.selected).and_then(|((from, t), selected)| {
+                let to = self.items.iter().position(|item| *item == Item::Row(selected))?;
+                let (from, to) = (self.top_of(from), self.top_of(to));
+                Some(from + (to - from) * t)
+            });
+            let list = v_virtual_list(cx.entity(), "queue-list", self.sizes.clone(), move |this, range, window, cx| {
                 if range.end + LOAD_AHEAD >= this.items.len() {
                     this.rows.load_more(cx);
                 }
+                let first = range.start;
                 range
-                    .map(|ix| match this.items[ix] {
-                        Item::Header(group) => this.header_element(group, cx),
-                        Item::Row(row_ix) => {
-                            let row = |ix: Option<usize>| ix.and_then(|ix| this.items.get(ix)).is_some_and(|i| matches!(i, Item::Row(_)));
-                            this.row_element(row_ix, row(ix.checked_sub(1)), row(Some(ix + 1)), cx)
+                    .map(|at| {
+                        let el = this.item_element(at, window, cx);
+                        // Below every row, so the first one holds it.
+                        match tint.filter(|_| at == first) {
+                            Some(y) => {
+                                let tint = rows::selection(cx)
+                                    .left(px(ROW_INSET))
+                                    .right(px(ROW_INSET))
+                                    .top(y - this.top_of(first))
+                                    .h(scaled(ROW_HEIGHT));
+                                div().relative().w_full().child(tint).child(el).into_any_element()
+                            }
+                            None => el,
                         }
                     })
                     .collect()
             })
             .track_scroll(&self.scroll);
-            div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&self.scroll).into_any_element()
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(list)
+                .vertical_scrollbar(&self.scroll)
+                .when(self.news > 0, |d| d.child(self.news_button(cx)))
+                .into_any_element()
         };
 
         v_flex()
@@ -138,6 +172,28 @@ impl Queue {
         } else {
             empty_state(&[self.empty_text()], cx)
         }
+    }
+
+    /// Over the top of the list while new rows are above what is on screen.
+    fn news_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let p = cx.palette();
+        h_flex().absolute().top(px(8.)).left_0().right_0().justify_center().child(
+            h_flex()
+                .id("queue-news")
+                .test_support()
+                .occlude()
+                .cursor_pointer()
+                .h(scaled(26.))
+                .px(px(10.))
+                .gap(px(6.))
+                .items_center()
+                .floating(p)
+                .text_small()
+                .text_color(p.accent_text)
+                .child(Icon::new(IconName::ArrowUp).with_size(px(12.)).flex_none())
+                .child(format!("{} new", self.news))
+                .on_click(cx.listener(|this, _, _, cx| this.show_news(cx))),
+        )
     }
 
     /// Over the end of the list while "Done all" can be taken back.
@@ -227,50 +283,97 @@ impl Queue {
             .into_any_element()
     }
 
-    /// `up` / `down`: the row above / below is in the same group (the line of
-    /// [`ListIcons::Graph`] goes on).
-    fn row_element(&self, row_ix: usize, up: bool, down: bool, cx: &Context<Self>) -> AnyElement {
-        let row = &self.rows.items[row_ix];
-        let p = cx.palette();
-        let style = ListIcons::get(cx);
-        let mark = Mark::new(row.is_pr, row.state, row.draft);
-        let shell = rows::row_shell("queue-row", row_ix, ROW_HEIGHT, self, cx)
-            .child(mark.icon(style).with_size(px(MARK)).flex_none().text_color(mark.color(p).fg))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(self.title_line(row, row_ix, cx))
-                    .child(h_flex().gap(px(10.)).child(facts_line(row, row_ix, cx)).child(status(row, row_ix, p))),
-            )
-            .when(row.unread, |d| {
-                d.child(div().absolute().left(px(UNREAD_LEFT)).top_0().h_full().flex().items_center().child(dot(UNREAD_DOT, p.accent)))
-            });
+    /// The item at place `at`, as open as it is now.
+    fn item_element(&self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let item = self.items[at];
+        let unread = |row: &QueueRow| if row.unread { 1. } else { 0. };
+        // A header closes and opens but does not slide.
+        let (el, slides) = match item {
+            Item::Header(group) => (self.header_element(group, cx), false),
+            Item::Row(ix) => {
+                let row = &self.rows.items[ix];
+                let unread = ease_to(SharedString::from(format!("queue-read:{}", row.key)), unread(row), READ, window, cx);
+                let shell = rows::row_shell("queue-row", ix, ROW_HEIGHT, self, cx).children(self.row_parts(row, ix, unread, cx));
+                (self.row_frame(at, shell, cx), true)
+            }
+            Item::Gone(ix) => match self.moving.as_ref().map(|moving| &moving.gone[ix]) {
+                Some(Gone { row: Some(row), .. }) => {
+                    // An id that no row has.
+                    let parts = self.row_parts(row, usize::MAX - ix, unread(row), cx);
+                    (self.row_frame(at, rows::row_look(div(), ROW_HEIGHT).children(parts), cx), true)
+                }
+                Some(gone) => (self.header_element(gone.group, cx), false),
+                None => return div().into_any_element(),
+            },
+        };
+        let Some((open, side)) = self.openness(item) else { return el };
+        let travel = if side && slides { ROW_TRAVEL } else { 0. };
+        div()
+            .w_full()
+            .h(self.sizes[at].height)
+            .overflow_hidden()
+            .opacity(open)
+            .child(div().relative().left(px(travel * (1. - open))).child(el))
+            .into_any_element()
+    }
+
+    /// A row's place around its `shell`, with the line of [`ListIcons::Graph`],
+    /// which goes on while the item above or below is a row of the group.
+    fn row_frame(&self, at: usize, shell: impl IntoElement, cx: &App) -> AnyElement {
+        let is_row = |at: Option<usize>| {
+            at.and_then(|at| self.items.get(at)).is_some_and(|item| match item {
+                Item::Header(_) => false,
+                Item::Row(_) => true,
+                Item::Gone(ix) => self.moving.as_ref().is_some_and(|moving| moving.gone[*ix].row.is_some()),
+            })
+        };
+        let (up, down) = (is_row(at.checked_sub(1)), is_row(Some(at + 1)));
         div()
             .relative()
             .w_full()
             .h(scaled(ROW_HEIGHT))
             .px(px(ROW_INSET))
             .child(shell)
-            .when(style == ListIcons::Graph, |d| d.child(icons::graph_line(ROW_INSET + ROW_PADDING + MARK / 2., up, down, p)))
+            .when(ListIcons::get(cx) == ListIcons::Graph, |d| {
+                d.child(icons::graph_line(ROW_INSET + ROW_PADDING + MARK / 2., up, down, cx.palette()))
+            })
             .into_any_element()
+    }
+
+    /// What a row shows. `unread`: 1, down to 0 as it turns to read.
+    fn row_parts(&self, row: &QueueRow, row_ix: usize, unread: f32, cx: &App) -> Vec<AnyElement> {
+        let p = cx.palette();
+        let style = ListIcons::get(cx);
+        let mark = Mark::new(row.is_pr, row.state, row.draft);
+        let mut parts = vec![
+            mark.icon(style).with_size(px(MARK)).flex_none().text_color(mark.color(p).fg).into_any_element(),
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(self.title_line(row, row_ix, unread, cx))
+                .child(h_flex().gap(px(10.)).child(facts_line(row, row_ix, cx)).child(status(row, row_ix, p)))
+                .into_any_element(),
+        ];
+        if unread > 0. {
+            // It shrinks around its middle.
+            let left = UNREAD_LEFT + UNREAD_DOT * (1. - unread) / 2.;
+            let dot = dot(UNREAD_DOT * unread, p.accent);
+            parts.push(div().absolute().left(px(left)).top_0().h_full().flex().items_center().child(dot).into_any_element());
+        }
+        parts
     }
 
     /// The title, and at the right the age. An unread title stands out from a
     /// read one.
-    fn title_line(&self, row: &QueueRow, row_ix: usize, cx: &App) -> Div {
+    fn title_line(&self, row: &QueueRow, row_ix: usize, unread: f32, cx: &App) -> Div {
         let p = cx.palette();
         let drafts = row.issue_id.filter(|_| row.is_pr).is_some_and(|id| self.store.read(cx).drafts().read(cx).count(id) > 0);
         let title = div().flex_1().min_w_0().truncate().text_body().child(row.title.clone());
         h_flex()
             .gap(px(10.))
             .items_center()
-            .child(if row.unread {
-                title.font_weight(FontWeight::SEMIBOLD).text_color(p.text_strong)
-            } else {
-                title.text_color(p.text_read)
-            })
+            .child(title.text_color(p.text_read.lerp(&p.text_strong, unread)).when(row.unread, |d| d.font_weight(FontWeight::SEMIBOLD)))
             .when(drafts, |d| {
                 d.child(
                     pill("drafts")

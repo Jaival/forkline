@@ -4,6 +4,7 @@ use gpui_kit::{AnyWindowHandle, Entity, Focusable as _, TestAppContext};
 use super::*;
 use crate::test_support::{active, click, drop_table, label, press, press_now, start, tabs, type_text, wait_for};
 use crate::view_ref::ViewRef;
+use crate::motion::{NEW_ROW as NEW_TIME, ROW as ROW_TIME, SELECT as SELECT_TIME};
 use crate::views::list_view::ListView;
 use crate::workspace::Workspace;
 
@@ -20,7 +21,7 @@ const SEED: &str = "
       ('sub',1,'Issue',1,'t','subscribed',1,0,100),
       ('rel',2,'Release',NULL,'t','subscribed',1,0,10);";
 
-fn row(key: &str, group: QueueGroup) -> QueueRow {
+pub(super) fn row(key: &str, group: QueueGroup) -> QueueRow {
     QueueRow {
         key: key.into(),
         group,
@@ -1014,4 +1015,157 @@ fn the_first_sync_says_how_many_repositories_are_in(cx: &mut TestAppContext) {
     crate::test_support::wait_for(cx, "the next one", |cx| status(cx).as_deref() == Some("1 of 2 repositories"));
     crate::test_support::write(cx, "INSERT INTO sync_state(key, failed_at) VALUES ('repo:2', 1)", Scope::SYNC);
     crate::test_support::wait_for(cx, "the end", |cx| status(cx).is_none());
+}
+
+/// The heights of the list's items now, after a frame.
+fn heights(cx: &mut TestAppContext, handle: AnyWindowHandle, queue: &Entity<Queue>) -> Vec<f32> {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.read(|cx| queue.read(cx).sizes.iter().map(|s| f32::from(s.height)).collect())
+}
+
+/// The Inbox of [`SEED`] with the animations on.
+fn start_moving(cx: &mut TestAppContext, dir: &std::path::Path, sql: &str) -> (AnyWindowHandle, Entity<Queue>) {
+    let (handle, ws) = start(cx, dir, sql);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let queue = queue_of(cx, handle, &ws);
+    (handle, queue)
+}
+
+const ROW_H: f32 = ROW_HEIGHT;
+const HEAD: f32 = GROUP_HEADER;
+
+/// B1: the row stays as a copy while its height goes to 0, its group's header
+/// with it when it was the last one.
+#[gpui_kit::test]
+fn a_done_row_closes_its_gap(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, queue) = start_moving(cx, dir.path(), SEED);
+    press(cx, handle, "j");
+    press(cx, handle, "e");
+    wait_for(cx, "the next row", |cx| selected(cx, &queue).as_deref() == Some("men1"));
+    assert_eq!(heights(cx, handle, &queue), [HEAD, ROW_H, HEAD, ROW_H, ROW_H, HEAD, ROW_H, ROW_H]);
+    cx.executor().advance_clock(ROW_TIME / 2);
+    let half = heights(cx, handle, &queue);
+    assert!(half[0] > 0. && half[0] < HEAD && half[1] > 0. && half[1] < ROW_H, "{half:?}");
+    assert_eq!(half[2..], [HEAD, ROW_H, ROW_H, HEAD, ROW_H, ROW_H]);
+    cx.executor().advance_clock(ROW_TIME);
+    assert_eq!(heights(cx, handle, &queue), [HEAD, ROW_H, ROW_H, HEAD, ROW_H, ROW_H]);
+}
+
+/// Keys do not wait for a row to leave.
+#[gpui_kit::test]
+fn a_quick_e_e_e_marks_three_items_done(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, queue) = start_moving(cx, dir.path(), SEED);
+    press(cx, handle, "j");
+    for next in ["men1", "men2", "sub"] {
+        press(cx, handle, "e");
+        wait_for(cx, "the next row", |cx| selected(cx, &queue).as_deref() == Some(next));
+    }
+    cx.read(|cx| assert_eq!(queue.read(cx).keys(), ["sub", "rel"]));
+    // The last change shows, the two before it were cut short.
+    assert_eq!(cx.read(|cx| queue.read(cx).moving.as_ref().unwrap().gone.len()), 2, "men2 and its header");
+}
+
+/// B2 in the middle of B1: the rows open again from the height they have.
+#[gpui_kit::test]
+fn undo_while_rows_leave_opens_them_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, queue) = start_moving(cx, dir.path(), SEED);
+    queue.update(cx, |q, cx| q.done_all(Some(QueueGroup::Mentioned), false, cx));
+    heights(cx, handle, &queue);
+    cx.executor().advance_clock(ROW_TIME / 4);
+    let closing = heights(cx, handle, &queue);
+    assert!(closing[3] > 0. && closing[3] < ROW_H, "{closing:?}");
+    queue.update(cx, |q, cx| q.undo_done(cx));
+    wait_for(cx, "the rows", |cx| cx.read(|cx| queue.read(cx).keys().len()) == 5);
+    assert_eq!(heights(cx, handle, &queue), closing, "no jump");
+    cx.read(|cx| assert!(queue.read(cx).openness(Item::Row(1)).is_some_and(|(_, side)| side), "from the side"));
+    cx.executor().advance_clock(ROW_TIME);
+    assert_eq!(heights(cx, handle, &queue), [HEAD, ROW_H, HEAD, ROW_H, ROW_H, HEAD, ROW_H, ROW_H]);
+}
+
+/// More than three rows at once go without an animation.
+#[gpui_kit::test]
+fn a_large_batch_does_not_move(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, queue) = start_moving(cx, dir.path(), SEED);
+    queue.update(cx, |q, cx| q.done_all(None, false, cx));
+    cx.read(|cx| assert!(queue.read(cx).items.is_empty() && queue.read(cx).moving.is_none()));
+    assert!(heights(cx, handle, &queue).is_empty());
+}
+
+/// B4: at the top the new row opens. In a scrolled list the rows on screen stay
+/// where they are, and a count leads to the new ones.
+#[gpui_kit::test]
+fn a_new_notification_opens_or_is_counted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let sql = format!(
+        "{SEED} WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+         INSERT INTO notifications(id,repo_id,subject_type,title,reason,unread,done,updated_at)
+           SELECT 'n' || i, 2, 'Release', 't', 'subscribed', 1, 0, 1000 - i FROM n;"
+    );
+    let (handle, queue) = start_moving(cx, dir.path(), &sql);
+    let insert = |cx: &mut TestAppContext, id: &str| {
+        let sql = format!(
+            "INSERT INTO notifications(id,repo_id,subject_type,issue_id,title,reason,unread,done,updated_at)
+             VALUES ('{id}',2,'PullRequest',3,'t','review_requested',1,0,5000);"
+        );
+        crate::test_support::write(cx, &sql, Scope::INBOX);
+        let id = id.to_owned();
+        wait_for(cx, "the new row", |cx| cx.read(|cx| queue.read(cx).keys().contains(&id.as_str())));
+    };
+    insert(cx, "top");
+    assert_eq!(heights(cx, handle, &queue)[..3], [HEAD, 0., ROW_H]);
+    cx.executor().advance_clock(NEW_TIME);
+    assert_eq!(heights(cx, handle, &queue)[..3], [HEAD, ROW_H, ROW_H]);
+    assert_eq!(cx.read(|cx| queue.read(cx).news), 0);
+
+    queue.update(cx, |q, cx| {
+        q.scroll.scroll_to_item(40, ScrollStrategy::Top);
+        cx.notify();
+    });
+    heights(cx, handle, &queue);
+    // Where the row "n30" is on screen.
+    let on_screen = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.read(|cx| {
+            let q = queue.read(cx);
+            let ix = q.rows.items.iter().position(|r| r.key == "n30").unwrap();
+            q.top_of(q.items.iter().position(|i| *i == Item::Row(ix)).unwrap()) + q.scroll.offset().y
+        })
+    };
+    let before = on_screen(cx);
+    insert(cx, "above");
+    assert_eq!(on_screen(cx), before);
+    cx.read(|cx| assert!(queue.read(cx).moving.is_none() && queue.read(cx).news == 1));
+    click(cx, handle, "queue-news");
+    heights(cx, handle, &queue);
+    cx.read(|cx| assert!(queue.read(cx).news == 0 && queue.read(cx).scroll.offset().y == px(0.)));
+}
+
+/// B3: one press glides, a held key jumps.
+#[gpui_kit::test]
+fn the_selection_glides_and_a_held_key_jumps(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, queue) = start_moving(cx, dir.path(), SEED);
+    let gliding = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.read(|cx| queue.read(cx).rows.glides_from())
+    };
+    press(cx, handle, "j");
+    assert_eq!(gliding(cx), None, "nothing to come from");
+    cx.executor().advance_clock(SELECT_TIME * 3);
+    press(cx, handle, "j");
+    // From the place of "rev", below its header.
+    assert_eq!(gliding(cx), Some(1));
+    cx.executor().advance_clock(SELECT_TIME / 3);
+    press(cx, handle, "j");
+    assert_eq!(gliding(cx), None, "a held key");
+    assert_eq!(selected(cx, &queue).as_deref(), Some("men2"));
+    cx.executor().advance_clock(SELECT_TIME * 3);
+    press(cx, handle, "k");
+    assert!(gliding(cx).is_some());
+    cx.executor().advance_clock(SELECT_TIME);
+    assert_eq!(gliding(cx), None, "it is there");
 }
