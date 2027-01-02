@@ -17,14 +17,15 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
-    WeakEntity, Window, div, px, uniform_list,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, UniformListScrollHandle,
+    WeakEntity, Window, div, px, relative, uniform_list,
 };
 use rusqlite::Connection;
 
 use super::TogglePin;
 use super::queue::{OpenSelected, SelectNext, SelectPrev};
 use crate::github::github_url;
+use crate::motion::{Once, SELECT, stage};
 use crate::store::Store;
 use crate::text::grouped;
 use crate::theme::{ActivePalette as _, PANE_HEADER, RADIUS_LG, ROW_INSET, ROW_PADDING, TextScale as _, scaled};
@@ -57,6 +58,10 @@ pub struct Rows<T> {
     pub failed: bool,
     /// Milliseconds from [`Rows::reset`] to its first page.
     pub first_page_ms: Option<f64>,
+    /// The selection glides here from this place in the list (B3).
+    glide: Option<(usize, Once)>,
+    /// When the selection last moved.
+    moved: Option<Instant>,
 }
 
 /// A view that shows a [`Rows`].
@@ -64,8 +69,9 @@ pub trait HasRows: Sized + 'static {
     type Row: Send + 'static;
     fn rows(&self) -> &Rows<Self::Row>;
     fn rows_mut(&mut self) -> &mut Rows<Self::Row>;
-    /// A read replaced the rows or added a page.
-    fn rows_changed(&mut self, _cx: &mut Context<Self>) {}
+    /// A read replaced the rows or added a page. `old`: the rows a reload of
+    /// the same list replaced.
+    fn rows_changed(&mut self, _old: Option<Vec<Self::Row>>, _cx: &mut Context<Self>) {}
 }
 
 /// What the mouse and `Enter` do on a row (see [`row_shell`]).
@@ -76,7 +82,9 @@ pub trait RowActions: HasRows {
     fn menu(&self, row: &Self::Row, menu: PopupMenu, view: &WeakEntity<Self>, cx: &App) -> PopupMenu;
     /// Select row `ix`.
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.rows_mut().selected = Some(ix);
+        let rows = self.rows_mut();
+        rows.glide(rows.selected, ix, cx);
+        rows.selected = Some(ix);
         cx.notify();
     }
 }
@@ -153,6 +161,8 @@ impl<T: Send + 'static> Rows<T> {
             loaded: false,
             failed: false,
             first_page_ms: None,
+            glide: None,
+            moved: None,
         }
     }
 
@@ -207,16 +217,46 @@ impl<T: Send + 'static> Rows<T> {
     }
 
     /// Move the selection `step` rows; returns whether it changed.
-    pub fn move_by(&mut self, step: isize) -> bool {
+    pub fn move_by(&mut self, step: isize, cx: &App) -> bool {
         let next = super::step(self.selected, self.items.len(), step);
         if next == self.selected {
             return false;
         }
-        self.selected = next;
         if let Some(ix) = next {
+            self.glide(self.selected, ix, cx);
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
+        self.selected = next;
         true
+    }
+
+    /// The selection goes from place `from` in the list to `to`: glide there,
+    /// or jump while a held key moves it faster than that.
+    pub fn glide(&mut self, from: Option<usize>, to: usize, cx: &App) {
+        if from == Some(to) {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let held = self.moved.replace(now).is_some_and(|last| now - last < SELECT);
+        self.glide = from.filter(|_| !held).map(|from| (from, Once::new(SELECT)));
+    }
+
+    /// The places in the list have changed: show the selection where it is.
+    pub fn stop_glide(&mut self) {
+        self.glide = None;
+    }
+
+    /// Where the selection came from, while it glides.
+    pub fn glides_from(&self) -> Option<usize> {
+        self.glide.as_ref().filter(|(_, clock)| !clock.is_over()).map(|(from, _)| *from)
+    }
+
+    /// Where the selection came from and how far it is (0 to 1) while it glides.
+    /// The view then draws it with [`selection`].
+    pub fn gliding(&self, window: &Window, cx: &App) -> Option<(usize, f32)> {
+        let (from, clock) = self.glide.as_ref().filter(|_| self.selected.is_some())?;
+        let t = stage(clock.at(window, cx), 0., 1.);
+        (!clock.is_over()).then_some((*from, t))
     }
 
     /// Show the rows of `fetch` instead: no selection, first page in the
@@ -305,10 +345,10 @@ impl<T: Send + 'static> Rows<T> {
                             let last = items.len().checked_sub(1)?;
                             Some(items.iter().position(|r| (rows.same)(r, before)).unwrap_or(ix.min(last)))
                         });
-                        rows.items = items;
+                        let old = std::mem::replace(&mut rows.items, items);
                         rows.next = next;
                         rows.failed = false;
-                        v.rows_changed(cx);
+                        v.rows_changed(keep.then_some(old), cx);
                         done(v, extra, cx);
                     }
                     Err(_) => rows.failed = true,
@@ -341,7 +381,7 @@ impl<T: Send + 'static> Rows<T> {
                     Ok(page) => {
                         rows.items.extend(page.items);
                         rows.next = page.next;
-                        v.rows_changed(cx);
+                        v.rows_changed(None, cx);
                         cx.notify();
                     }
                     Err(e) => {
@@ -376,27 +416,21 @@ pub fn open<V: RowActions>(v: &V, window: &mut Window, cx: &mut App) {
 /// Attach the list keys (`j` / `k` / arrows / `Enter`) to the view root.
 pub fn list_keys<V: RowActions>(root: Div, cx: &mut Context<V>) -> Div {
     root.on_action(cx.listener(|v: &mut V, _: &SelectNext, _, cx| {
-        if v.rows_mut().move_by(1) {
+        if v.rows_mut().move_by(1, cx) {
             cx.notify();
         }
     }))
     .on_action(cx.listener(|v: &mut V, _: &SelectPrev, _, cx| {
-        if v.rows_mut().move_by(-1) {
+        if v.rows_mut().move_by(-1, cx) {
             cx.notify();
         }
     }))
     .on_action(cx.listener(|v: &mut V, _: &OpenSelected, window, cx| open(v, window, cx)))
 }
 
-/// One row: fixed height, selection tint, hover, click selects,
-/// double-click opens and right-click shows [`RowActions::menu`].
-pub fn row_shell<V: RowActions>(id: &'static str, ix: usize, height: f32, v: &V, cx: &Context<V>) -> impl gpui_kit::ParentElement + IntoElement + use<V> {
-    let p = cx.palette();
-    let selected = v.rows().selected == Some(ix);
-    let row = div()
-        .id(ElementId::NamedInteger(id.into(), ix as u64))
-        .test_support()
-        .relative()
+/// The look all rows share, at `height`.
+pub fn row_look<E: Styled>(row: E, height: f32) -> E {
+    row.relative()
         .flex()
         .w_full()
         .h(scaled(height))
@@ -405,6 +439,21 @@ pub fn row_shell<V: RowActions>(id: &'static str, ix: usize, height: f32, v: &V,
         .items_center()
         .rounded(RADIUS_LG)
         .text_body()
+}
+
+/// The selection tint on its own, for while it glides over the rows.
+pub fn selection(cx: &App) -> Div {
+    div().absolute().rounded(RADIUS_LG).bg(cx.palette().selected)
+}
+
+/// One row: fixed height, selection tint, hover, click selects,
+/// double-click opens and right-click shows [`RowActions::menu`].
+pub fn row_shell<V: RowActions>(id: &'static str, ix: usize, height: f32, v: &V, cx: &Context<V>) -> impl gpui_kit::ParentElement + IntoElement + use<V> {
+    let p = cx.palette();
+    let selected = v.rows().selected == Some(ix);
+    // While the selection glides, it is drawn below the rows.
+    let gliding = v.rows().glides_from().is_some();
+    let row = row_look(div().id(ElementId::NamedInteger(id.into(), ix as u64)).test_support(), height)
         .on_click(cx.listener(move |v: &mut V, ev: &ClickEvent, window, cx| {
             v.select(ix, cx);
             if ev.click_count() >= 2 {
@@ -413,7 +462,11 @@ pub fn row_shell<V: RowActions>(id: &'static str, ix: usize, height: f32, v: &V,
         }))
         // Before the menu opens, so it is this row's menu.
         .on_mouse_down(MouseButton::Right, cx.listener(move |v: &mut V, _, _, cx| v.select(ix, cx)));
-    let (rest, hover) = if selected { (p.selected, None) } else { (p.hover.opacity(0.), Some(p.hover)) };
+    let (rest, hover) = match selected {
+        true if gliding => (p.selected.opacity(0.), None),
+        true => (p.selected, None),
+        false => (p.hover.opacity(0.), Some(p.hover)),
+    };
     let view = cx.weak_entity();
     crate::motion::hover_bg(row, rest, hover).context_menu(move |menu, _, cx| {
         let Some(entity) = view.upgrade() else { return menu };
@@ -438,11 +491,25 @@ pub fn list<V: HasRows>(
     let list = uniform_list(
         id,
         count,
-        cx.processor(move |v: &mut V, range: std::ops::Range<usize>, _, cx| {
+        cx.processor(move |v: &mut V, range: std::ops::Range<usize>, window, cx| {
             if range.end + LOAD_AHEAD >= v.rows().items.len() {
                 v.rows_mut().load_more(cx);
             }
-            range.map(|ix| row(v, ix, cx)).collect::<Vec<_>>()
+            // All rows have one height, so places in it count in rows.
+            let at = v.rows().gliding(window, cx).zip(v.rows().selected).map(|((from, t), to)| from as f32 + (to as f32 - from as f32) * t);
+            let first = range.start;
+            range
+                .map(|ix| {
+                    let el = row(v, ix, cx);
+                    match at.filter(|_| ix == first) {
+                        Some(at) => {
+                            let tint = selection(cx).left_0().w_full().h_full().top(relative(at - first as f32));
+                            div().relative().w_full().child(tint).child(el).into_any_element()
+                        }
+                        None => el,
+                    }
+                })
+                .collect::<Vec<_>>()
         }),
     )
     .size_full()

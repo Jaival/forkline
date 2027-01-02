@@ -18,10 +18,12 @@ stack, installer test), `2026-12-24.md` (slow launch, the refresh),
   `anim_swap`.
 - Step 3: the line (A1 to A6) in the timeline, the empty page and the first
   sync page. "As built" in the plan has the details.
+- Step 4: the lists (B1 to B5), in `views/queue/moving.rs` and `views/rows.rs`,
+  and the bench step `hold_j`.
 
 ## Next
 
-1. `motion-plan.md` from step 4 (lists).
+1. `motion-plan.md` from step 5 (places and small ones).
 2. After motion: `release-plan.md` from step 2 (CI on Windows, macOS, Linux).
 3. The merged branches on GitHub are not deleted yet.
 

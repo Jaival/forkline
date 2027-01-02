@@ -15,18 +15,20 @@ use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollStrategy, SharedString, Size,
-    Subscription, Task, WeakEntity, Window, actions, px, size,
+    Subscription, Task, WeakEntity, Window, actions, point, px, size,
 };
 use rusqlite::Connection;
 
 use super::rows::{self, Fetch, HasRows, RowActions, Rows};
 use crate::motion::{ALL_DONE, Once};
+use moving::Moving;
 use crate::store::{self, Store};
 use crate::text::grouped;
 use crate::theme::{GROUP_HEADER, ROW_HEIGHT};
 use crate::view_ref::ViewRef;
 use crate::workspace::{SaveLayout, SetViewRef};
 
+mod moving;
 mod render;
 pub use render::repo_filter_menu;
 
@@ -41,6 +43,8 @@ enum Item {
     Header(QueueGroup),
     /// Index into the items of `Queue::rows`.
     Row(usize),
+    /// Index into the copies of `Queue::moving`, of what is on its way out.
+    Gone(usize),
 }
 
 /// One header before the first row of each group. Rows arrive ordered by
@@ -151,6 +155,13 @@ pub struct Queue {
     synced: (u32, u32),
     /// Runs from when the last row went, for the page that says so.
     emptied: Option<Once>,
+    /// The rows that leave or arrive now.
+    moving: Option<Moving>,
+    /// The keys Undo brings back with the next read.
+    returning: Vec<String>,
+    /// Inbox: how many rows arrived above what is on screen, since the list
+    /// was last at the top.
+    news: usize,
     /// Home: the green bot PRs of "Waiting on me" (Merge all green).
     green: Vec<i64>,
     /// The unread rows of the Inbox, whatever the filter; 0 for another queue.
@@ -176,8 +187,8 @@ impl HasRows for Queue {
 
     super::rows::rows_field!();
 
-    fn rows_changed(&mut self, cx: &mut Context<Self>) {
-        self.rebuild();
+    fn rows_changed(&mut self, old: Option<Vec<QueueRow>>, cx: &mut Context<Self>) {
+        self.rebuild(old.as_deref(), cx);
         self.tell_selected(cx);
     }
 }
@@ -195,6 +206,11 @@ impl RowActions for Queue {
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let place = |row: usize| self.items.iter().position(|item| *item == Item::Row(row));
+        let from = self.rows.selected.and_then(place);
+        if let Some(to) = place(ix) {
+            self.rows.glide(from, to, cx);
+        }
         self.rows.selected = Some(ix);
         self.tell_selected(cx);
     }
@@ -258,6 +274,9 @@ impl Queue {
             },
             synced: (0, 0),
             emptied: None,
+            moving: None,
+            returning: Vec::new(),
+            news: 0,
             green: Vec::new(),
             unread: 0,
             pending_done: Vec::new(),
@@ -276,7 +295,7 @@ impl Queue {
             store,
         };
         this.set_totals(first_totals);
-        this.rebuild();
+        this.rebuild(None, cx);
         this
     }
 
@@ -301,7 +320,9 @@ impl Queue {
         }
     }
 
-    fn rebuild(&mut self) {
+    /// `old`: the rows that the present ones replace in the same list. What
+    /// left and arrived since shows (see [`Self::change`]).
+    fn rebuild(&mut self, old: Option<&[QueueRow]>, cx: &App) {
         if !self.pending_done.is_empty() {
             let selected = self.rows.selected_row().map(|r| r.key.clone());
             self.rows.items.retain(|r| !self.pending_done.contains(&r.key));
@@ -309,10 +330,79 @@ impl Queue {
         }
         if !self.rows.items.is_empty() {
             self.emptied = None;
-        } else if !self.items.is_empty() {
+        } else if self.items.iter().any(|item| !matches!(item, Item::Gone(_))) {
             self.emptied = Some(Once::new(ALL_DONE));
         }
-        self.items = flatten(&self.rows.items, self.query.flat, &self.collapsed);
+        let items = flatten(&self.rows.items, self.query.flat, &self.collapsed);
+        match old {
+            Some(old) => self.change(old, items, cx),
+            None => self.items = self.with_copies(items),
+        }
+        self.measure();
+    }
+
+    /// `items` and the copies of what is on its way out.
+    fn with_copies(&self, items: Vec<Item>) -> Vec<Item> {
+        match &self.moving {
+            Some(moving) => moving.place(items, &self.rows.items),
+            None => items,
+        }
+    }
+
+    /// Show `items` of the present rows instead of those of `old`. A few rows
+    /// that leave or arrive move; what is on screen in a scrolled list stays
+    /// where it is, and nothing above it moves.
+    fn change(&mut self, old: &[QueueRow], items: Vec<Item>, cx: &App) {
+        let back = std::mem::take(&mut self.returning);
+        let moving::Diff { stays, mut came } = moving::diff(&self.items, old, &items, &self.rows.items);
+        let mut gone: Vec<usize> = (0..stays.len()).filter(|at| stays[*at].is_none() && !matches!(self.items[*at], Item::Gone(_))).collect();
+        if gone.is_empty() && came.is_empty() {
+            self.items = self.with_copies(items);
+            return;
+        }
+        let offset = self.scroll.offset();
+        let top = -offset.y;
+        if top > px(0.) {
+            // `closing`: the height of what leaves between the top of the
+            // view and the first item that stays.
+            let (mut y, mut closing, mut first) = (px(0.), px(0.), None);
+            for (at, size) in self.sizes.iter().enumerate() {
+                if y + size.height > top {
+                    let first = *first.get_or_insert(at);
+                    if let Some(to) = stays[at] {
+                        let above: Pixels = items[..to].iter().map(|item| self.full_height(*item)).sum();
+                        self.scroll.set_offset(point(offset.x, y - top - above - closing));
+                        if self.query.kind == QueueKind::Inbox {
+                            let new = |at: &&usize| matches!(items[**at], Item::Row(ix) if !back.contains(&self.rows.items[ix].key));
+                            self.news += came.iter().take_while(|at| **at < to).filter(new).count();
+                        }
+                        came.retain(|at| *at >= to);
+                        gone.retain(|at| *at >= first);
+                        break;
+                    }
+                    closing += size.height;
+                }
+                y += size.height;
+            }
+        }
+        self.moving = Moving::new((&self.items, old), (&items, &self.rows.items), &stays, (&gone, &came), &back, self.moving.as_ref());
+        self.items = self.with_copies(items);
+        self.rows.stop_glide();
+        // The selection goes on from the row that left.
+        if let (Some(moving), Some(told), Some(to)) = (&self.moving, &self.told, self.rows.selected) {
+            let copy = moving.gone.iter().position(|gone| gone.row.as_ref().is_some_and(|row| row.key == told.key));
+            let place = |item: Item| self.items.iter().position(|i| *i == item);
+            if let (Some(from), Some(to)) = (copy.and_then(|ix| place(Item::Gone(ix))), place(Item::Row(to))) {
+                self.rows.glide(Some(from), to, cx);
+            }
+        }
+    }
+
+    /// End what moves now: the list shows its rows as they are.
+    fn settle(&mut self) {
+        self.moving = None;
+        self.items.retain(|item| !matches!(item, Item::Gone(_)));
+        self.rows.stop_glide();
         self.measure();
     }
 
@@ -325,7 +415,8 @@ impl Queue {
                 self.tell_selected(cx);
             }
         }
-        self.rebuild();
+        self.settle();
+        self.rebuild(None, cx);
         cx.notify();
     }
 
@@ -352,7 +443,8 @@ impl Queue {
         let undos = self.store.read(cx).undos().clone();
         self.undo = Some(undos.update(cx, |u, cx| u.hold(action, total, "Inbox".into(), UNDO_DONE, take_back, cx)));
         self.pending_done = keys;
-        self.rebuild();
+        let old = self.rows.items.clone();
+        self.rebuild(Some(&old), cx);
         self.tell_selected(cx);
         self._done_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNDO_DONE).await;
@@ -463,7 +555,7 @@ impl Queue {
     /// Undo a pending "Done all": nothing was sent; read the rows again.
     fn undo_done(&mut self, cx: &mut Context<Self>) {
         self._done_timer = None;
-        self.pending_done.clear();
+        self.returning = std::mem::take(&mut self.pending_done);
         if let Some(id) = self.undo.take() {
             self.store.read(cx).undos().clone().update(cx, |u, cx| u.remove(id, cx));
         }
@@ -471,14 +563,55 @@ impl Queue {
         cx.notify();
     }
 
-    /// The rows' heights at `sizes_rem` (they hold text: see `theme::scaled`).
+    /// The height of `item` at `sizes_rem` (it holds text: see `theme::scaled`).
+    fn full_height(&self, item: Item) -> Pixels {
+        let header = match item {
+            Item::Header(_) => true,
+            Item::Row(_) => false,
+            Item::Gone(ix) => self.moving.as_ref().is_some_and(|m| m.gone[ix].row.is_none()),
+        };
+        px(if header { GROUP_HEADER } else { ROW_HEIGHT } * (self.sizes_rem / crate::theme::TEXT_BODY))
+    }
+
+    /// How open `item` is while it leaves or arrives, and whether that is at
+    /// the side. `None`: it does neither.
+    fn openness(&self, item: Item) -> Option<(f32, bool)> {
+        let moving = self.moving.as_ref()?;
+        match item {
+            Item::Gone(ix) => Some((moving.gone(ix), true)),
+            _ => moving.came(moving::id(item, &self.rows.items)?),
+        }
+    }
+
+    /// The items' heights at this time.
     fn measure(&mut self) {
-        let scale = self.sizes_rem / crate::theme::TEXT_BODY;
         let sizes = self.items.iter().map(|item| {
-            let height = if matches!(item, Item::Header(_)) { GROUP_HEADER } else { ROW_HEIGHT };
-            size(px(0.), px(height * scale))
+            let open = self.openness(*item).map_or(1., |(open, _)| open);
+            size(px(0.), self.full_height(*item) * open)
         });
         self.sizes = Rc::new(sizes.collect());
+    }
+
+    /// Where the item at place `at` starts.
+    fn top_of(&self, at: usize) -> Pixels {
+        self.sizes.iter().take(at).map(|size| size.height).sum()
+    }
+
+    /// The count of new rows: back to the top, where they are.
+    fn show_news(&mut self, cx: &mut Context<Self>) {
+        self.news = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// For the bench: repeat the loaded rows until there are `count`. False
+    /// when no row is loaded.
+    pub fn fill(&mut self, count: usize, cx: &mut Context<Self>) -> bool {
+        let loaded = self.rows.items.clone();
+        self.rows.items = loaded.iter().cycle().take(count).cloned().collect();
+        self.rebuild(None, cx);
+        cx.notify();
+        !loaded.is_empty()
     }
 
     /// j / k: the next shown row (rows of folded groups are skipped).
@@ -489,7 +622,7 @@ impl Queue {
             .enumerate()
             .filter_map(|(item_ix, item)| match item {
                 Item::Row(ix) => Some((item_ix, *ix)),
-                Item::Header(_) => None,
+                Item::Header(_) | Item::Gone(_) => None,
             })
             .collect();
         let at = self.rows.selected.and_then(|sel| shown.iter().position(|(_, ix)| *ix == sel));
@@ -525,11 +658,13 @@ impl Queue {
 
     fn set_repo(&mut self, repo_id: Option<i64>, cx: &mut Context<Self>) {
         self.query.repo_id = repo_id;
+        self.settle();
+        self.news = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         let totals = self.rows.show_now(fetch(self.query, self.filter.clone()), cx, |c| totals(c, &self.query, &self.filter));
         self.counts = Vec::new();
         self.set_totals(totals);
-        self.rebuild();
+        self.rebuild(None, cx);
         // Other rows were asked for; none of them went.
         self.emptied = None;
         self.tell_selected(cx);
@@ -566,6 +701,8 @@ impl Queue {
     fn change_filter(&mut self, filter: String, cx: &mut Context<Self>) {
         self.filter = filter;
         self.counts_ready = false;
+        self.settle();
+        self.news = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.rows.reset_then(fetch(self.query, self.filter.clone()), cx, |this, cx| {
             this.filter_applied = true;
@@ -679,7 +816,7 @@ impl Queue {
             .iter()
             .filter_map(|item| match item {
                 Item::Row(ix) => Some(self.rows.items[*ix].key.as_str()),
-                Item::Header(_) => None,
+                Item::Header(_) | Item::Gone(_) => None,
             })
             .collect()
     }

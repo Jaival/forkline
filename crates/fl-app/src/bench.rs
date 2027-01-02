@@ -20,7 +20,8 @@
 //! second while it plays in and, for dialogs, the palette and menus, out;
 //! 6 runs each; `animation_fps`, the budget, is the
 //! lowest; `line`, `row` and `swap` are drawn by `bench/scene.rs` over the
-//! conversation, the Inbox and the 10k-line diff), switch to the second
+//! conversation, the Inbox and the 10k-line diff; `hold_j` holds `j` in a list
+//! of 10,000 rows), switch to the second
 //! account if the data has one (`account_switch_ms`: switch -> first frame of
 //! the new workspace; no budget). `FORKLINE_REDUCE_MOTION=1` runs the same
 //! steps with every transition off, for A/B runs.
@@ -77,6 +78,10 @@ const ANIM_RUNS: usize = 6;
 /// The hover sweep: mouse moves over the Inbox rows, one per frame.
 const HOVER_SWEEP_MS: f64 = 1_000.;
 const HOVER_STEP_PX: f32 = 7.;
+/// `j` held: the rows of the list, how long, and the time between two presses.
+const HOLD_ROWS: usize = 10_000;
+const HOLD_MS: f64 = 1_500.;
+const KEY_REPEAT_MS: f64 = 33.;
 
 #[derive(Default, Serialize)]
 struct Report {
@@ -141,7 +146,8 @@ pub fn ready(key: &'static str, window: &Window, cx: &App) {
     });
 }
 
-/// A queue list view was built: keep the Issues one for the search step.
+/// A queue list view was built: keep the Issues one for the search and
+/// `hold_j` steps.
 /// No-op outside bench mode.
 pub fn list_built(kind: QueueKind, view: AnyView, cx: &mut App) {
     if kind == QueueKind::Issues && cx.has_global::<Bench>() {
@@ -253,6 +259,10 @@ pub async fn run(ws: Entity<Workspace>, mut cx: AsyncWindowContext) {
     let conversation_fps = scroll_conversation(&ws, &mut cx).await;
     if conversation_fps.is_some() {
         anims.push(play_scene("line", Kind::Line, &ws, &mut cx).await);
+    }
+
+    if let Some(fps) = hold_j(&ws, &mut cx).await {
+        anims.push(("hold_j", fps));
     }
 
     let fps = scroll_big_diff(&ws, &mut cx).await;
@@ -465,6 +475,41 @@ async fn hover_sweep(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> f64
         }
     }
     f64::from(frames) * 1000. / (epoch_ms() - start)
+}
+
+/// Hold `j` in a list of [`HOLD_ROWS`] rows, at the repeat rate of a
+/// keyboard; frames per second. `None` when the list is empty.
+async fn hold_j(ws: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Option<f64> {
+    use crate::views::list_view::ListView;
+    use crate::views::queue::SelectNext;
+    let queue = cx
+        .update(|window, cx| {
+            ws.update(cx, |ws, cx| ws.open(ViewRef::Issues { repo_id: None }, window, cx));
+            let list = cx.global::<Bench>().issues.clone()?.downcast::<ListView>().ok()?;
+            let queue = list.read(cx).queue.clone();
+            window.focus(&queue.read(cx).focus.clone(), cx);
+            Some(queue)
+        })
+        .ok()??;
+    // No list of the fake data is this long.
+    if !queue.update(cx, |q, cx| q.fill(HOLD_ROWS, cx)) {
+        return None;
+    }
+    painted(cx).await;
+    let (mut frames, mut pressed) = (0u32, 0.);
+    let mut intervals = Vec::new();
+    let start = epoch_ms();
+    while epoch_ms() - start < HOLD_MS {
+        if epoch_ms() - pressed >= KEY_REPEAT_MS {
+            pressed = epoch_ms();
+            let _ = cx.update(|window, cx| window.dispatch_action(Box::new(SelectNext), cx));
+        }
+        let (f, _) = frames_for(1., &mut intervals, cx).await;
+        frames += f;
+    }
+    let ms = epoch_ms() - start;
+    record_frames("hold_j".into(), vec![intervals], cx);
+    Some(f64::from(frames) * 1000. / ms)
 }
 
 /// Open each step 7 view in a new tab; time open -> its rows painted.

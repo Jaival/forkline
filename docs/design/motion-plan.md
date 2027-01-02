@@ -1,7 +1,7 @@
 # Plan 3 of 3: motion
 
 Date: 2026-12-24. Status: approved on 2026-12-29 with the prototype
-(`prototypes/motion.html`); steps 1 to 3 are done, step 4 is next. It animates the
+(`prototypes/motion.html`); steps 1 to 4 are done, step 5 is next. It animates the
 timeline of plan 1 and the sync ring of plan 2.
 
 Background: `docs/research/gpui-animation.md`. Current helpers:
@@ -159,7 +159,7 @@ does not play again. A merge says "Merged into main" until GitHub's event
 names who did it. The first sync page (A6) shows while nothing is selected,
 and goes away with the last repository.
 
-### 4. Lists (B)
+### 4. Lists (B) (done)
 
 The list is virtual and its rows come from the database. A removed row stays
 as a copy for 140 ms while its height goes to 0. More than three rows at once
@@ -167,6 +167,15 @@ as a copy for 140 ms while its height goes to 0. More than three rows at once
 
 **Verify:** quick `e e e` handles three different items; Undo in the middle of
 B1; holding `j` on 10,000 rows stays at the display rate.
+
+As built: `queue/moving.rs` compares the old and new list and keeps what left
+(`Gone`) and what came, on one clock. A new change starts from the present
+heights, so `e e e` and Undo do not jump. A scrolled list keeps what is on
+screen in place: rows above it change without motion, and new notifications
+count in the "N new" button, which goes to the top. The selection tint (B3) is
+drawn once for the whole list, not per row, and glides in every list, not only
+the inbox. A second move within 90 ms jumps. The bench step `hold_j` holds `j`
+on 10,000 rows.
 
 ### 5. Places and small ones (C, D)
 
