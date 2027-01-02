@@ -7,6 +7,7 @@
 
 mod collapse;
 mod line;
+mod once;
 
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use gpui_kit::{
 
 pub use collapse::Collapse;
 pub use line::Line;
+pub use once::Once;
 
 /// Hover tint fade in and out.
 pub const HOVER: Duration = Duration::from_millis(90);
@@ -74,6 +76,8 @@ pub const NUMBER: Duration = Duration::from_millis(120);
 pub const SWAP_TRAVEL: f32 = 40.;
 /// How far a row slides in [`ROW`].
 pub const ROW_TRAVEL: f32 = 28.;
+/// How far the text beside a new branch slides in.
+pub const TEXT_TRAVEL: f32 = 6.;
 
 /// Play `el` once, each time it mounts under `id`. `animator` gets the plain
 /// time (0 to 1): split it with [`stage`] or [`stage_join`].

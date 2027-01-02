@@ -232,7 +232,13 @@ impl Github {
         if good {
             return Ok(Resp { status: code, headers, body });
         }
-        let message = body["message"].as_str().unwrap_or("request failed").to_owned();
+        let mut message = body["message"].as_str().unwrap_or("request failed").to_owned();
+        // The reason of a 422 is here, as text or as an object with a message.
+        let reasons = body["errors"].as_array().into_iter().flatten();
+        let reasons: Vec<_> = reasons.filter_map(|e| e.as_str().or(e["message"].as_str())).collect();
+        if !reasons.is_empty() {
+            message = format!("{message}: {}", reasons.join("; "));
+        }
         if status == StatusCode::UNAUTHORIZED {
             return Err(Error::Unauthorized);
         }

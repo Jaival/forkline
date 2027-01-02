@@ -1,7 +1,7 @@
 # Plan 3 of 3: motion
 
 Date: 2026-12-24. Status: approved on 2026-12-29 with the prototype
-(`prototypes/motion.html`); steps 1 and 2 are done, step 3 is next. It animates the
+(`prototypes/motion.html`); steps 1 to 3 are done, step 4 is next. It animates the
 timeline of plan 1 and the sync ring of plan 2.
 
 Background: `docs/research/gpui-animation.md`. Current helpers:
@@ -141,13 +141,23 @@ call `remeasure_items` on each frame. The bench draws a scene over the app
 (`fl-app/src/bench/scene.rs`); a step that ships the real animation can start
 that one instead.
 
-### 3. The line (A)
+### 3. The line (A) (done)
 
 Order: A2 and A1 (timeline), A5, A4, A3, A6. The dot and text of A1 must be
 readable from the first frame: only the line grows, the text does not wait.
 
 **Verify:** scrolling away and back plays nothing; `open_cached_item_ms` is
 not worse (the first frame already has the text).
+
+As built: `Once` (`fl-ui/src/motion/once.rs`) is a clock for drawings that
+span several rows: it starts at the first draw and never plays twice. The
+conversation keeps one for the opening (A1) or for the keys of the new entries
+(A2); more than 3 new entries at once do not play. The key of an event is its
+kind, actor and time, because its row ID changes with each sync. An approve or
+a merge is drawn from the local state, and the entry that GitHub sends later
+does not play again. A merge says "Merged into main" until GitHub's event
+names who did it. The first sync page (A6) shows while nothing is selected,
+and goes away with the last repository.
 
 ### 4. Lists (B)
 

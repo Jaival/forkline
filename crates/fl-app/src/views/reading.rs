@@ -344,18 +344,23 @@ impl ReadingPane {
                 this.shown.assignees = assignees;
                 this.shown.merge_method = merge_method.unwrap_or(MergeMethod::Merge);
                 this.shown.missing = detail.is_none();
-                if let Some(detail) = &detail {
-                    this.shown.conversation.set(detail, this.shown.seen.as_ref().unwrap_or(&Seen::default()), cx);
-                    if detail.row().unread {
-                        this.mark_viewed(id, is_pr, cx);
-                    }
+                if detail.as_ref().is_some_and(|d| d.row().unread) {
+                    this.mark_viewed(id, is_pr, cx);
                 }
                 this.shown.detail = detail;
+                this.show_thread(cx);
                 this.plan_ask(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Show the details in the thread, and an approve that waits for Undo.
+    fn show_thread(&mut self, cx: &mut App) {
+        let Some(detail) = &self.shown.detail else { return };
+        let seen = self.shown.seen.clone().unwrap_or_default();
+        self.shown.conversation.set(detail, &seen, self.approval.is_some(), cx);
     }
 
     /// Clear the unread mark (local only), then tell the lists.
@@ -609,12 +614,13 @@ impl ReadingPane {
             };
         }
         let pane = cx.weak_entity();
-        self.shown.conversation.render(self.shown.asking.is_some(), move |group, cx| {
+        let toggle = move |group, cx: &mut App| {
             let _ = pane.update(cx, |this, cx| {
                 this.shown.conversation.toggle(group);
                 cx.notify();
             });
-        })
+        };
+        self.shown.conversation.render(self.shown.asking.is_some(), toggle, window, cx)
     }
 }
 
@@ -654,7 +660,8 @@ impl Render for ReadingPane {
             .relative()
             .size_full();
         if self.item.is_none() && self.target.is_none() {
-            return root.children(self.queue.as_ref().map(|queue| queue.read(cx).nothing_selected(cx)));
+            let queue = self.queue.clone();
+            return root.children(queue.map(|queue| queue.update(cx, |queue, cx| queue.nothing_selected(window, cx))));
         }
         let extra = self.header_extra(window, cx);
         let root = root

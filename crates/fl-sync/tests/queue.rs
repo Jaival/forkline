@@ -41,7 +41,7 @@ async fn validation_error_rolls_back_and_keeps_failed_row() {
     let env = common::env().await;
     Mock::given(method("PATCH"))
         .and(path("/repos/o/r/issues/1"))
-        .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "message": "Validation Failed" })))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "message": "Validation Failed", "errors": ["no", { "message": "not now" }] })))
         .expect(2)
         .mount(&env.server)
         .await;
@@ -55,7 +55,7 @@ async fn validation_error_rolls_back_and_keeps_failed_row() {
     let failed = env.engine.failed_actions().await.unwrap();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].summary, "Close o/r#1");
-    assert!(failed[0].error.contains("422"), "{}", failed[0].error);
+    assert_eq!(failed[0].error, "GitHub 422: Validation Failed: no; not now");
     assert_eq!(env.engine.status().await.unwrap().failed_actions, 1);
 
     // Retry re-applies the change; discard removes the row.

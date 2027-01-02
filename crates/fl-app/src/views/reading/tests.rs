@@ -381,6 +381,31 @@ fn a_approves_the_pull_request(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_own_pull_request_has_no_approve(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    crate::test_support::write(
+        cx,
+        "INSERT INTO settings(key, value_json)
+           SELECT 'viewer', json_object('id', u.id, 'login', u.login) FROM issues i JOIN users u ON u.id = i.author_id WHERE i.id = 3;",
+        Scope::ISSUES,
+    );
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    assert_eq!((count(cx, handle, "action-approve"), count(cx, handle, "action-merge")), (0, 1));
+    press_now(cx, handle, "a");
+    assert!(cx.read(|cx| reading.read(cx).approval.is_none() && reading.read(cx).shown.notice.is_some()));
+    press_now(cx, handle, "r");
+    assert_eq!((count(cx, handle, "review-approve"), count(cx, handle, "review-request-changes")), (0, 0));
+    assert_eq!(count(cx, handle, "reply-send"), 1);
+    press_now(cx, handle, "escape");
+    // Nor has its row menu: Close is where an issue has it.
+    right_click(cx, handle, 0);
+    wait_for(cx, "detail", |cx| detail_id(cx, &reading) == Some(3));
+    pick_item(cx, handle, ISSUE_CLOSE);
+    wait_for(cx, "close queued", |cx| !payloads(cx, "set_state").is_empty());
+}
+
+#[gpui_kit::test]
 fn undo_takes_an_approve_back(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());
@@ -1485,4 +1510,69 @@ fn a_switch_within_the_undo_time_sends_the_approve_as_the_first_account(cx: &mut
     cx.executor().advance_clock(UNDO_DONE);
     cx.run_until_parked();
     assert_eq!(reviews(kinds(&first, cx)), 1);
+}
+
+// ---- what the line of the thread does (motion plan, A) ---------------------
+
+fn thread_keys(cx: &mut TestAppContext, reading: &Entity<ReadingPane>) -> (Vec<String>, Vec<String>) {
+    cx.read(|cx| reading.read(cx).shown.conversation.keys())
+}
+
+#[gpui_kit::test]
+fn an_approve_is_on_the_line_until_undo(cx: &mut TestAppContext) {
+    let (handle, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    let before = thread_keys(cx, &reading).0;
+    press_now(cx, handle, "a");
+    let (keys, new) = thread_keys(cx, &reading);
+    assert_eq!((keys.last().map(String::as_str), new), (Some("approving"), vec!["approving".to_owned()]));
+    click_now(cx, handle, "action-approve-undo");
+    assert_eq!(thread_keys(cx, &reading).0, before);
+
+    // Sent, its review takes the place.
+    press_now(cx, handle, "a");
+    cx.executor().advance_clock(UNDO_DONE);
+    wait_for(cx, "the review", |cx| thread_keys(cx, &reading).0.last().is_some_and(|k| k.starts_with('r')));
+    let keys = thread_keys(cx, &reading).0;
+    assert_eq!(keys.len(), before.len() + 1, "{keys:?}");
+}
+
+#[gpui_kit::test]
+fn a_merge_is_on_the_line_and_goes_when_github_refuses(cx: &mut TestAppContext) {
+    let (_, reading, _dir) = open_item(cx, ViewRef::Pr { id: 3 }, 3);
+    let before = thread_keys(cx, &reading).0;
+    crate::test_support::write(cx, "UPDATE issues SET state = 'merged' WHERE id = 3", Scope::ISSUES);
+    wait_for(cx, "merged", |cx| thread_keys(cx, &reading).1 == ["merged"]);
+    crate::test_support::write(cx, "UPDATE issues SET state = 'open' WHERE id = 3", Scope::ISSUES);
+    wait_for(cx, "open again", |cx| thread_keys(cx, &reading).0 == before);
+}
+
+/// Each motion runs once, by the clock of the thread and not of a row, and the
+/// rows are there from its first frame.
+#[gpui_kit::test]
+fn the_line_plays_once(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let (handle, reading, _dir) = open_item(cx, ViewRef::Issue { id: 1 }, 1);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let plays = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!window.find_all("conversation-item").is_empty());
+            reading.read(cx).shown.conversation.plays()
+        })
+        .unwrap()
+    };
+    plays(cx);
+    cx.executor().advance_clock(crate::motion::THREAD * 2);
+    assert!(!plays(cx));
+    crate::test_support::write(cx, "INSERT INTO comments(id,issue_id,author_id,body_md,created_at,updated_at) VALUES (9,1,2,'more',5,5)", Scope::ISSUES);
+    wait_for(cx, "the comment", |cx| thread_keys(cx, &reading).1 == ["c9"]);
+    assert!(plays(cx));
+    cx.executor().advance_clock(crate::motion::ARRIVE / 2);
+    assert!(plays(cx));
+    cx.executor().advance_clock(crate::motion::ARRIVE);
+    assert!(!plays(cx));
+    // The same rows again, as after each sync.
+    crate::test_support::write(cx, "UPDATE issues SET updated_at = 11 WHERE id = 1", Scope::ISSUES);
+    cx.run_until_parked();
+    assert!(!plays(cx));
 }

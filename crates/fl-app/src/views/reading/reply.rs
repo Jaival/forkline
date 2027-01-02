@@ -241,7 +241,7 @@ impl ReadingPane {
                     .into_any_element(),
             );
         }
-        self.open_pr()?;
+        self.open_pr().filter(|_| !self.is_own())?;
         Some(
             Button::new("action-approve")
                 .primary()
@@ -275,7 +275,7 @@ impl ReadingPane {
                         .child(format!("{drafts} inline comment{s} go with it")),
                 )
             })
-            .when(review, |d| {
+            .when(review && !self.is_own(), |d| {
                 d.child(
                     Button::new("review-request-changes")
                         .small()

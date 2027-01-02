@@ -73,7 +73,7 @@ pub trait RowActions: HasRows {
     /// The tab `Enter` and double-click open for a row.
     fn open_ref(&self, row: &Self::Row) -> Option<ViewRef>;
     /// The right-click menu of a row. `view`: this view, for the items.
-    fn menu(&self, row: &Self::Row, menu: PopupMenu, view: &WeakEntity<Self>) -> PopupMenu;
+    fn menu(&self, row: &Self::Row, menu: PopupMenu, view: &WeakEntity<Self>, cx: &App) -> PopupMenu;
     /// Select row `ix`.
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.rows_mut().selected = Some(ix);
@@ -419,7 +419,7 @@ pub fn row_shell<V: RowActions>(id: &'static str, ix: usize, height: f32, v: &V,
         let Some(entity) = view.upgrade() else { return menu };
         let v = entity.read(cx);
         match v.rows().selected_row() {
-            Some(row) => v.menu(row, menu, &view),
+            Some(row) => v.menu(row, menu, &view, cx),
             None => menu,
         }
     })

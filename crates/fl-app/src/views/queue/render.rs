@@ -19,13 +19,13 @@ use gpui_kit::{
 use super::{Item, OpenSelected, Queue, SaveView, ToggleGrouped, UNREAD, has_term};
 use crate::bench;
 use crate::icons::{self, ListIcons, Mark};
-use crate::motion::DropdownMenu as _;
+use crate::motion::{DropdownMenu as _, SYNC_STEP, ease_to};
 use crate::parts::{Floating as _, dot, pill, search_field};
 use crate::theme::{
     ActivePalette as _, GROUP_GAP, GROUP_HEADER, Palette, ROW_HEIGHT, ROW_INSET, ROW_PADDING,
     TextScale as _, scaled,
 };
-use crate::views::empty::{all_done, empty_state, silent, unselected};
+use crate::views::empty::{all_done, empty_state, first_sync, silent, unselected};
 use crate::views::reading::{
     Approve, CopyLink, Done, EditAssignees, EditLabels, OpenOnGitHub, Reply, Snooze, ToggleState,
 };
@@ -121,14 +121,20 @@ impl Render for Queue {
 
 impl Queue {
     /// The reading pane while no row is selected.
-    pub(in crate::views) fn nothing_selected(&self, cx: &App) -> Div {
-        if !self.rows.items.is_empty() {
+    pub(in crate::views) fn nothing_selected(&self, window: &mut Window, cx: &mut App) -> Div {
+        if self.syncing() && !self.rows.failed && !self.filtered() {
+            let (done, all) = self.synced;
+            // It moves to what is done and never ahead of it.
+            let part = ease_to("first-sync", done as f32 / all as f32, SYNC_STEP, window, cx);
+            first_sync(done, all, part, cx)
+        } else if !self.rows.items.is_empty() {
             unselected(self.summary(), cx)
         } else if self.filtered() || !self.rows.loaded {
             // The list says it, or its rows are on their way.
             silent(cx)
-        } else if self.query.kind == QueueKind::Inbox && !self.rows.failed && !self.syncing {
-            all_done(self.empty_text(), cx)
+        } else if self.query.kind == QueueKind::Inbox && !self.rows.failed {
+            let t = self.emptied.as_ref().map_or(1., |clock| clock.at(window, cx));
+            all_done(self.empty_text(), t, cx)
         } else {
             empty_state(&[self.empty_text()], cx)
         }
@@ -486,8 +492,8 @@ fn author(login: &str, bot: bool, row_ix: usize, p: &Palette) -> Div {
 }
 
 /// The right-click menu of a row: the actions of the reading pane that apply
-/// to it.
-pub(super) fn row_menu(kind: QueueKind, row: &QueueRow, menu: PopupMenu, queue: &WeakEntity<Queue>) -> PopupMenu {
+/// to it. `own`: the viewer wrote it, so GitHub refuses their approval.
+pub(super) fn row_menu(kind: QueueKind, row: &QueueRow, own: bool, menu: PopupMenu, queue: &WeakEntity<Queue>) -> PopupMenu {
     let item = |label: &'static str, action: &dyn gpui_kit::Action| {
         let (queue, key, action) = (queue.clone(), row.key.clone(), action.boxed_clone());
         PopupMenuItem::new(label).action(action.boxed_clone()).on_click(move |_, window, cx| {
@@ -510,7 +516,7 @@ pub(super) fn row_menu(kind: QueueKind, row: &QueueRow, menu: PopupMenu, queue: 
         .item(item("Copy link", &CopyLink))
         .when(cached, |m| {
             m.separator()
-                .when(row.is_pr && row.state == Some(IssueState::Open), |m| m.item(item("Approve", &Approve)))
+                .when(row.is_pr && !own && row.state == Some(IssueState::Open), |m| m.item(item("Approve", &Approve)))
                 .item(item("Reply", &Reply))
                 .item(item("Labels\u{2026}", &EditLabels))
                 .item(item("Assignees\u{2026}", &EditAssignees))

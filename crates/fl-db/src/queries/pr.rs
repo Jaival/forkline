@@ -66,6 +66,7 @@ pub fn get(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<PrDetail>>
                 labels: Vec::new(),
                 review_requests: Vec::new(),
                 pending_fields: Vec::new(),
+                merged: None,
                 comments: Vec::new(),
                 reviews: Vec::new(),
                 checks: Vec::new(),
@@ -84,6 +85,14 @@ pub fn get(conn: &Connection, id: IssueId) -> rusqlite::Result<Option<PrDetail>>
         .query_map([id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     d.pending_fields = pending_fields(conn, id)?;
+    d.merged = conn
+        .prepare_cached(
+            "SELECT COALESCE(u.login, 'ghost'), t.created_at
+             FROM timeline_events t LEFT JOIN users u ON u.id = t.actor_id
+             WHERE t.issue_id = ?1 AND t.kind = 'merged' ORDER BY t.created_at DESC LIMIT 1",
+        )?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
     d.comments = conn
         .prepare_cached(
             "SELECT c.id, COALESCE(u.login, 'ghost'), c.body_html, c.body_md, c.created_at

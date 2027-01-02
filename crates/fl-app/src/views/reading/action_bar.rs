@@ -90,6 +90,13 @@ impl ReadingPane {
         (pr.row.state == IssueState::Open).then_some(pr.row.id)
     }
 
+    /// The viewer wrote the item on show. GitHub refuses an approval or a
+    /// request for changes on an own pull request.
+    pub(super) fn is_own(&self) -> bool {
+        let viewer = self.shown.seen.as_ref().and_then(|seen| seen.viewer.as_ref());
+        self.shown.detail.as_ref().is_some_and(|d| Some(&d.row().author) == viewer)
+    }
+
     /// The notification thread id of the Inbox row on show.
     fn notification(&self) -> Option<String> {
         self.inbox.then(|| self.item.as_ref().map(|row| row.key.clone())).flatten()
@@ -98,6 +105,11 @@ impl ReadingPane {
     pub(crate) fn approve(&mut self, _: &Approve, _: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.shown.detail.as_ref().and_then(Detail::pr).map(|pr| &pr.row) else { return };
         if row.state != IssueState::Open || self.approval.is_some() {
+            return;
+        }
+        if self.is_own() {
+            self.shown.notice = Some("You cannot approve your own pull request.".into());
+            cx.notify();
             return;
         }
         let (pr_id, name) = (row.id, format!("{}#{}", row.repo, row.number));
@@ -121,6 +133,7 @@ impl ReadingPane {
                 let _ = this.update(cx, |this, cx| this.send_approval(cx));
             }),
         });
+        self.show_thread(cx);
         cx.notify();
     }
 
@@ -128,6 +141,7 @@ impl ReadingPane {
     pub(super) fn undo_approval(&mut self, cx: &mut Context<Self>) {
         let Some(approval) = self.approval.take() else { return };
         approval.take_back(cx);
+        self.show_thread(cx);
         cx.notify();
     }
 
@@ -140,9 +154,13 @@ impl ReadingPane {
         let task = store.try_run(cx, async move { engine.enqueue(action).await });
         approval.sending(cx);
         // Not bound to the pane: it may show another item, or be gone.
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let Err(error) = task.await else { return };
             cx.update(|cx| approval.failed(&error, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.show_thread(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -154,7 +172,10 @@ impl ReadingPane {
         let store = approval.store.read(cx);
         match store.run_now(store.sync().enqueue(approval.action())) {
             Ok(_) => approval.sending(cx),
-            Err(e) => approval.failed(&e.to_string(), cx),
+            Err(e) => {
+                approval.failed(&e.to_string(), cx);
+                self.show_thread(cx);
+            }
         }
     }
 

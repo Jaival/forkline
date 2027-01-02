@@ -220,7 +220,7 @@ impl RowActions for SearchView {
         Some(item_ref(&hit.row))
     }
 
-    fn menu(&self, hit: &SearchHit, menu: PopupMenu, _: &WeakEntity<Self>) -> PopupMenu {
+    fn menu(&self, hit: &SearchHit, menu: PopupMenu, _: &WeakEntity<Self>, _: &App) -> PopupMenu {
         rows::link_items(menu, github_url(&hit.row.repo, Some(hit.row.number), hit.row.is_pr))
     }
 }

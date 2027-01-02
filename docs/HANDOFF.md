@@ -1,4 +1,4 @@
-# Handoff: 0.2.1 is released, motion is next (2026-12-29)
+# Handoff: 0.2.1 is released, motion is in progress (2027-01-01)
 
 Current state only. Older notes: `docs/handoff/archive/2026-12-26.md` (the sync
 stack, installer test), `2026-12-24.md` (slow launch, the refresh),
@@ -15,11 +15,13 @@ stack, installer test), `2026-12-24.md` (slow launch, the refresh),
   all 20 animations; the plan has the chosen versions and durations.
 - Step 2: the tools in `crates/fl-ui/src/motion.rs` (durations, `play`,
   `stage`, `Line`, `Collapse`) and the bench steps `anim_line`, `anim_row` and
-  `anim_swap`. Nothing in the app uses them yet.
+  `anim_swap`.
+- Step 3: the line (A1 to A6) in the timeline, the empty page and the first
+  sync page. "As built" in the plan has the details.
 
 ## Next
 
-1. `motion-plan.md` from step 3 (the line: A2, A1, A5, A4, A3, A6).
+1. `motion-plan.md` from step 4 (lists).
 2. After motion: `release-plan.md` from step 2 (CI on Windows, macOS, Linux).
 3. The merged branches on GitHub are not deleted yet.
 
