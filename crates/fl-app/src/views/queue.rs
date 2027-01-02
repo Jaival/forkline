@@ -188,8 +188,10 @@ impl RowActions for Queue {
         Some(if row.is_pr { ViewRef::Pr { id } } else { ViewRef::Issue { id } })
     }
 
-    fn menu(&self, row: &QueueRow, menu: PopupMenu, view: &WeakEntity<Self>) -> PopupMenu {
-        render::row_menu(self.query.kind, row, menu, view)
+    fn menu(&self, row: &QueueRow, menu: PopupMenu, view: &WeakEntity<Self>, cx: &App) -> PopupMenu {
+        let viewer = self.store.read(cx).db().read(fl_sync::sync::viewer).ok().flatten();
+        let own = viewer.is_some_and(|v| row.author.as_ref() == Some(&v.login));
+        render::row_menu(self.query.kind, row, own, menu, view)
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {

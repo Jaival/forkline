@@ -227,7 +227,7 @@ impl RowActions for ReposView {
         Some(ViewRef::Repo { repo_id: row.id })
     }
 
-    fn menu(&self, row: &RepoRow, menu: PopupMenu, _: &WeakEntity<Self>) -> PopupMenu {
+    fn menu(&self, row: &RepoRow, menu: PopupMenu, _: &WeakEntity<Self>, _: &App) -> PopupMenu {
         rows::repo_menu(menu, &row.owner, &row.name, row.pinned)
     }
 }

@@ -381,6 +381,31 @@ fn a_approves_the_pull_request(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_own_pull_request_has_no_approve(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, ws) = start(cx, dir.path());
+    crate::test_support::write(
+        cx,
+        "INSERT INTO settings(key, value_json)
+           SELECT 'viewer', json_object('id', u.id, 'login', u.login) FROM issues i JOIN users u ON u.id = i.author_id WHERE i.id = 3;",
+        Scope::ISSUES,
+    );
+    let (_, reading) = show(cx, handle, &ws, "101", 3);
+    assert_eq!((count(cx, handle, "action-approve"), count(cx, handle, "action-merge")), (0, 1));
+    press_now(cx, handle, "a");
+    assert!(cx.read(|cx| reading.read(cx).approval.is_none() && reading.read(cx).shown.notice.is_some()));
+    press_now(cx, handle, "r");
+    assert_eq!((count(cx, handle, "review-approve"), count(cx, handle, "review-request-changes")), (0, 0));
+    assert_eq!(count(cx, handle, "reply-send"), 1);
+    press_now(cx, handle, "escape");
+    // Nor has its row menu: Close is where an issue has it.
+    right_click(cx, handle, 0);
+    wait_for(cx, "detail", |cx| detail_id(cx, &reading) == Some(3));
+    pick_item(cx, handle, ISSUE_CLOSE);
+    wait_for(cx, "close queued", |cx| !payloads(cx, "set_state").is_empty());
+}
+
+#[gpui_kit::test]
 fn undo_takes_an_approve_back(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, ws) = start(cx, dir.path());

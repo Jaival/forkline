@@ -492,8 +492,8 @@ fn author(login: &str, bot: bool, row_ix: usize, p: &Palette) -> Div {
 }
 
 /// The right-click menu of a row: the actions of the reading pane that apply
-/// to it.
-pub(super) fn row_menu(kind: QueueKind, row: &QueueRow, menu: PopupMenu, queue: &WeakEntity<Queue>) -> PopupMenu {
+/// to it. `own`: the viewer wrote it, so GitHub refuses their approval.
+pub(super) fn row_menu(kind: QueueKind, row: &QueueRow, own: bool, menu: PopupMenu, queue: &WeakEntity<Queue>) -> PopupMenu {
     let item = |label: &'static str, action: &dyn gpui_kit::Action| {
         let (queue, key, action) = (queue.clone(), row.key.clone(), action.boxed_clone());
         PopupMenuItem::new(label).action(action.boxed_clone()).on_click(move |_, window, cx| {
@@ -516,7 +516,7 @@ pub(super) fn row_menu(kind: QueueKind, row: &QueueRow, menu: PopupMenu, queue: 
         .item(item("Copy link", &CopyLink))
         .when(cached, |m| {
             m.separator()
-                .when(row.is_pr && row.state == Some(IssueState::Open), |m| m.item(item("Approve", &Approve)))
+                .when(row.is_pr && !own && row.state == Some(IssueState::Open), |m| m.item(item("Approve", &Approve)))
                 .item(item("Reply", &Reply))
                 .item(item("Labels\u{2026}", &EditLabels))
                 .item(item("Assignees\u{2026}", &EditAssignees))
